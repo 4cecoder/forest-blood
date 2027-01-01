@@ -1,0 +1,189 @@
+namespace viewer
+
+test "the axe moves with the wrist and returns to the same grip" {
+    let idle = grip_point(0.0)
+    assert grip_point(0.65).x < idle.x-0.12
+    assert grip_point(1.0).sub(idle).length() < 0.001
+}
+
+test "cabin passengers leave with the cabin even when the opening is skipped" {
+    assert seated(.Seat) && seated(.Book) && seated(.Fall)
+    assert !seated(.Skipped) && !seated(.Wake) && !seated(.Over) && !seated(.Taken)
+}
+
+fn seated(act:forest.rules.Act) -> bool { act == .Seat || act == .Book || act == .Fall }
+
+fn grip_point(phase:f32) -> be.core.Vec3 {
+    let (x,y) = held_place(phase)
+    be.core.Vec3.new(0.035+x*0.51,y*0.42,0.54)
+}
+
+fn unit_limb(d:be.core.Vec3) -> be.core.Vec3 { d.scale(1.0/be.core.max(d.length(),0.00001)) }
+
+/// Closed, tapered segments between joints. The end rings share the same basis.
+fn segment(mut v:Vec<f32>,a:be.core.Vec3,b:be.core.Vec3,r:f32,t:f32,color:be.core.Vec3) {
+    let axis = unit_limb(b.sub(a))
+    let u = unit_limb(axis.cross(if be.core.abs(axis.y) > 0.95 { be.core.Vec3.new(1.0,0.0,0.0) } else { be.core.Vec3.new(0.0,1.0,0.0) }))
+    let w = axis.cross(u)
+    let p = a.add(u.scale(r))
+    let q = b.add(u.scale(t))
+    for i in 1..9 {
+        let angle = i.to_f32()*0.78539816
+        let n = u.scale(be.core.cos(angle)).add(w.scale(be.core.sin(angle)))
+        let j = a.add(n.scale(r))
+        let k = b.add(n.scale(t))
+        for point in [p,j,k,p,k,q,a,j,p,b,q,k] {
+            v.push(point.x); v.push(point.y); v.push(point.z)
+            v.push(color.x); v.push(color.y); v.push(color.z)
+        }
+        p = j
+        q = k
+    }
+}
+
+fn camera_point(s:Sight,p:be.core.Vec3) -> be.core.Vec3 {
+    s.eye.add(s.right.scale(p.x)).add(s.up.scale(p.y)).add(s.ahead.scale(p.z))
+}
+
+fn hand_mesh(mut v:Vec<f32>,s:Sight,side:f32,phase:f32,axe:bool,carry:bool) {
+    let skin = be.core.Vec3.new(0.53,0.255,0.145)
+    let coat = be.core.Vec3.new(0.045,0.107,0.125)
+    let grip = if axe { grip_point(phase) } else if carry { be.core.Vec3.new(side*0.28,-0.095,0.53) } else { be.core.Vec3.new(side*0.237,-0.295,0.54) }
+    let palm = camera_point(s,grip)
+    let wrist = palm.add(s.right.scale(side*0.035)).sub(s.up.scale(0.055)).sub(s.ahead.scale(0.08))
+    let arm = camera_point(s,be.core.Vec3.new(side*0.37,-0.46,0.12))
+    let cuff = wrist.lerp(arm,be.core.Vec3.splat(0.31))
+    segment(mut v,arm,cuff,0.088,0.059,coat)
+    segment(mut v,cuff,wrist,0.051,0.035,skin)
+    segment(mut v,wrist,palm,0.034,0.048,skin)
+    let sweep = be.core.sin(be.core.saturate((phase-0.3)/0.7)*3.1415927)
+    let up = unit_limb(s.up.add(s.right.scale(0.18-0.62*sweep)).add(s.ahead.scale(0.22+1.2*sweep)))
+    let across = s.right.scale(side)
+    for i in 0..4 {
+        let knuckle = palm.add(up.scale(0.029-i.to_f32()*0.019)).add(s.ahead.scale(0.032))
+        let joint = knuckle.sub(across.scale(0.052)).add(s.ahead.scale(if axe || carry { 0.0 } else { 0.044 }))
+        segment(mut v,knuckle,joint,0.013,0.011,skin)
+        segment(mut v,joint,joint.sub(s.ahead.scale(if axe || carry { 0.039 } else { 0.014 })).sub(across.scale(0.012)),0.011,0.009,skin)
+    }
+    segment(mut v,palm.sub(s.ahead.scale(0.022)),palm.sub(across.scale(0.05)).add(up.scale(0.042)),0.021,0.014,skin)
+    if !axe { return }
+    let handle = palm.sub(across.scale(0.028))
+    let head = handle.add(up.scale(0.316))
+    let steel = be.core.Vec3.new(0.29,0.34,0.36)
+    segment(mut v,handle.sub(up.scale(0.108)),head,0.018,0.016,be.core.Vec3.new(0.32,0.135,0.048))
+    segment(mut v,handle.sub(up.scale(0.1)),handle.add(up.scale(0.075)),0.021,0.021,coat)
+    let cut = unit_limb(s.ahead.sub(s.right.scale(0.82)))
+    segment(mut v,head.sub(cut.scale(0.045)),head.add(cut.scale(0.04)),0.034,0.037,steel)
+    let edge = head.add(cut.scale(0.137))
+    let normal = unit_limb(cut.cross(up))
+    for sign in [-1.0f32,1.0f32] {
+        let root = head.add(normal.scale(sign*0.023))
+        let a = root.add(up.scale(0.031))
+        let b = root.sub(up.scale(0.031))
+        let c = edge.sub(up.scale(0.078))
+        let d = edge.add(up.scale(0.045))
+        for p in [a,b,c,a,c,d,head.add(up.scale(0.031)),a,d,head.sub(up.scale(0.031)),c,b] {
+            v.push(p.x); v.push(p.y); v.push(p.z)
+            v.push(steel.x); v.push(steel.y); v.push(steel.z)
+        }
+    }
+}
+
+/// Build the seated mesh once in model space, with hips at the origin.
+fn seated_mesh(seat_side:f32) -> Vec<f32> {
+    let v:Vec<f32> = []
+    let hips = be.core.Vec3.ZERO
+    let up = be.core.Vec3.new(0.0,1.0,0.0)
+    let right = be.core.Vec3.new(1.0,0.0,0.0)
+    let front = be.core.Vec3.new(0.0,0.0,1.0)
+    let skin = be.core.Vec3.new(0.47,0.216,0.11)
+    let jacket = if seat_side < 0.0 { be.core.Vec3.new(0.16,0.29,0.27) } else { be.core.Vec3.new(0.38,0.125,0.05) }
+    let dark = be.core.Vec3.new(0.046,0.053,0.069)
+    let neck = hips.add(up.scale(0.52)).add(front.scale(0.06))
+    segment(mut v,hips,neck,0.159,0.18,jacket)
+    segment(mut v,neck,neck.add(up.scale(0.12)),0.067,0.073,skin)
+    segment(mut v,neck.add(up.scale(0.095)),neck.add(up.scale(0.264)),0.085,0.116,skin)
+    segment(mut v,neck.add(up.scale(0.18)).sub(front.scale(0.03)),neck.add(up.scale(0.31)),0.107,0.087,dark)
+    for side in [-1.0f32,1.0f32] {
+        let shoulder = neck.add(right.scale(side*0.18)).sub(up.scale(0.035))
+        let elbow = shoulder.sub(up.scale(0.293)).add(front.scale(0.06))
+        let hand = hips.add(right.scale(side*0.115)).add(front.scale(0.345)).add(up.scale(0.117))
+        segment(mut v,shoulder,elbow,0.074,0.05,jacket)
+        segment(mut v,elbow,hand,0.054,0.038,jacket)
+        segment(mut v,hand,hand.add(front.scale(0.09)),0.049,0.034,skin)
+        let hip = hips.add(right.scale(side*0.095))
+        let knee = hip.add(front.scale(0.42))
+        segment(mut v,hip,knee,0.094,0.073,dark)
+        segment(mut v,knee,knee.sub(up.scale(0.43)),0.072,0.05,dark)
+    }
+    v
+}
+
+/// A small original clip with one translation track for the upper spine.
+fn seated_clip() -> forest.unity.Clip {
+    forest.unity.sampled_clip("Seated breathing",1.0,true,[(4,1,1)],
+        [[0.0,0.52,0.06],[0.0,0.532,0.078],[0.0,0.52,0.06],[0.0,0.516,0.05],[0.0,0.52,0.06]])
+}
+
+fn seated_palette(at:be.core.Float4x4,clip:forest.unity.Clip,time:f32) -> Vec<be.core.Float4x4> {
+    let t = time%clip.stop
+    let top = be.core.Vec3.new(clip.at(0,t),clip.at(1,t),clip.at(2,t))
+    let spine = be.core.Float4x4.trs_quat(top,be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
+    let hip_bind:[f32;16] = [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]
+    let spine_bind = hip_bind
+    spine_bind[13] = -0.52
+    spine_bind[14] = -0.06
+    forest.unity.bone_palette([at,be.core.Float4x4.mul(at,spine)],[hip_bind,spine_bind])
+}
+
+fn seat_vertex(palette:Vec<be.core.Float4x4>,p:be.core.Vec3) -> be.core.Vec3 {
+    let w = be.core.saturate(p.y/0.52)
+    forest.unity.deform_point(palette,forest.unity.Influence { weights:[1.0-w,w,0.0,0.0],bones:[0,1,0,0] },p)
+}
+
+test "seated breathing keeps the hips still and blends the spine across repeated playback" {
+    let clip = seated_clip()
+    let p = be.core.Vec3.new(0.0,0.26,0.0)
+    for t in [1.0f32,5.0f32,401.0f32] {
+        let pal = seated_palette(be.core.Float4x4.IDENTITY,clip,t)
+        assert seat_vertex(pal,be.core.Vec3.ZERO).length() < 0.0001
+        assert seat_vertex(pal,p).sub(be.core.Vec3.new(0.0,0.266,0.009)).length() < 0.0001
+    }
+}
+
+fn passenger(mut v:Vec<f32>,mesh:[f32],at:be.core.Float4x4,clip:forest.unity.Clip,time:f32) {
+    let palette = seated_palette(at,clip,time)
+    for i in 0..mesh.len()/6 {
+        let k = i*6
+        let p = seat_vertex(palette,be.core.Vec3.new(mesh[k],mesh[k+1],mesh[k+2]))
+        v.push(p.x); v.push(p.y); v.push(p.z)
+        v.push(mesh[k+3]); v.push(mesh[k+4]); v.push(mesh[k+5])
+    }
+}
+
+fn prepare_hands(mut card:FigureCard,g:Game,s:Sight) {
+    card.hands.clear()
+    if care_dozes(g) || g.building.placing.is_some() { return }
+    let carry = g.trees.shoulder.logs > 0
+    let axe = !scene_busy(g) && !carry && g.wood.item == 80 && g.wood.tool.is_some()
+    if !axe { hand_mesh(mut card.hands,s,-1.0,0.0,false,carry) }
+    hand_mesh(mut card.hands,s,1.0,if axe { held_phase(g) } else { 0.0 },axe,carry)
+}
+
+test "first person meshes contain visible triangles at narrow and wide field of view" {
+    for fov in [60.0f32,95.0f32] {
+        let s = sight(be.core.Vec3.ZERO,0.8,-0.45,fov,1.33)
+        for axe in [false,true] {
+            let mesh:Vec<f32> = []
+            hand_mesh(mut mesh,s,1.0,0.0,axe,false)
+            assert mesh.len()%18 == 0
+            let visible:u64 = 0
+            for i in 0..mesh.len()/6 {
+                let k = i*6
+                let p = be.core.Vec3.new(mesh[k],mesh[k+1],mesh[k+2])
+                if in_sight(s,p,0.0) && p.dot(s.ahead) > 0.08 { visible += 1 }
+            }
+            assert visible > 100
+        }
+    }
+}
