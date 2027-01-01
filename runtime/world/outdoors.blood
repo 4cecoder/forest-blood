@@ -85,5 +85,6 @@ fn furnish(data:str,s:Stock,fresh:bool) -> (Outdoors,Vec<(u64,str)>,Vec<(u64,str
     read_litter(s,mut w,c,casts,names,index)?
     read_trees(s,mut w,casts,names)?
     let flown:Vec<(u64,str)> = if fresh { (try read_flight(s,mut w,casts)).ok() ?? [] } else { [] } // without a flight the game begins in the wreck
+    if fresh && w.out.figures.report.passengers == 0 { gap(mut w.out.figures,"N101","level2","passengers","check cabin hierarchy and bone links") }
     (w.out,w.wanted,flown)
 }

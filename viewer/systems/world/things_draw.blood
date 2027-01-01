@@ -15,6 +15,7 @@ struct Crowd { counts:Vec<u32>, starts:Vec<u32>, picks:Vec<(u32,u32)>, rows:Vec<
 fn gather(o:forest.host.Outdoors,eye:be.core.Vec3,s:Sight,far:f32) -> Crowd {
     let c = Crowd { counts:Vec.filled<u32>(o.models.len(),0),starts:Vec.filled<u32>(o.models.len(),0),picks:[],rows:[] }
     for i in 0..o.things.len() {
+        if s.half > 0.0 && o.figures.hand_slot != o.figures.tool_slot && (i == o.figures.hand_slot || i == o.figures.tool_slot) { continue }
         let t = o.things[i]
         let d = t.middle.sub(eye)
         let m = model_at(t,root(d.x*d.x+d.z*d.z)/far)

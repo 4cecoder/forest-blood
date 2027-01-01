@@ -1,0 +1,51 @@
+namespace forest.unity
+
+test "skinned renderer keeps material order and resolves transform links separately from mesh" {
+    let b:[u8;180] = [0;180]
+    b[4]=9
+    b[12]=1
+    b[56]=1
+    b[60]=2
+    b[64]=12
+    b[128]=1
+    b[132]=41
+    b[140]=2
+    b[148]=71
+    b[160]=33
+    let entry = Entry { name:"",offset:0,size:b.len(),class_id:137,flags:0 }
+    let .Some(r) = skinned_renderer(b,entry)? else { assert false; return }
+    assert r.owner == "9" && r.materials[0].file == 2 && r.materials[0].path == "12"
+    assert r.mesh.file == 1 && r.mesh.path == "41"
+    assert r.bones.len() == 2 && r.bones[0].path == "71" && r.bones[1].path == "33"
+    b[12]=0
+    assert skinned_renderer(b,entry)?.is_none()
+    b[12]=1
+    b[140]=255
+    assert (try skinned_renderer(b,entry)).is_err()
+}
+
+pub struct SkinnedRenderer { pub owner:str, pub materials:Vec<Link>, pub mesh:Link, pub bones:Vec<Link> }
+
+/// Read enabled class 137 renderers without converting signed path IDs into array offsets.
+pub fn skinned_renderer(b:[u8],e:Entry) -> Option<SkinnedRenderer> fails { std.Malformed } {
+    check_range(e.offset,e.size,b.len())?
+    if b.len() < 17 || e.class_id != 137 { fail std.Malformed { at:e.offset } }
+    let c = Cursor { pos:e.offset,end:e.offset+e.size,be:b[16]==1 }
+    let owner = link(b,mut c)?
+    let enabled = number(b,mut c,1)?
+    if enabled > 1 { fail std.Malformed { at:c.pos-1 } }
+    if enabled == 0 || owner.file != 0 || owner.path == "0" { return .None }
+    advance(mut c,43)?
+    let materials:Vec<Link> = []
+    let count = records(b,mut c,12)?
+    if count > 65536 { fail std.Malformed { at:c.pos } }
+    for _ in 0..count { materials.push(link(b,mut c)?) }
+    // Static batch, three references, sorting, quality and update flags.
+    advance(mut c,56)?
+    let mesh = link(b,mut c)?
+    let bones:Vec<Link> = []
+    let n = records(b,mut c,12)?
+    if n > 65536 { fail std.Malformed { at:c.pos } }
+    for _ in 0..n { bones.push(link(b,mut c)?) }
+    .Some(SkinnedRenderer { owner:owner.path,materials,mesh,bones })
+}

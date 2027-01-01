@@ -28,6 +28,7 @@ struct FigureVert { at:be.core.Vec3, bone:u32 }
 struct FigureCard {
     seats:Vec<Vec<f32>>, breath:forest.unity.Clip, lamps:i32, count:i32,
     cabin_center:be.core.Vec3 = be.core.Vec3.ZERO,
+    updates:Vec<u32> = [],
     hands:Vec<f32> = [], cabin:Vec<f32> = [],
     shade:Shade, array:u32, buffer:u32,
     verts:Vec<FigureVert>, faces:Vec<u32>, anchor:Option<be.core.Vec3> = .None,

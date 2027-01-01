@@ -4,6 +4,7 @@ namespace viewer
 // rules/scene, where everything is then in runtime/scene; here it is played, looked at and skipped.
 
 struct Scene {
+    passengers:u64 = 0,
     o:forest.rules.Opening = forest.rules.Opening {},
     flight:Vec<forest.host.Flight> = [],
     site:u64 = 0, landing:forest.host.Landing = forest.host.Landing {},
@@ -47,6 +48,7 @@ fn bring_wreck(mut ui:Ui,mut g:Game) {
 
 // All that only the opening needs goes, from here and from the card.
 fn end_scene(mut ui:Ui,mut g:Game) needs { Gl } {
+    g.scene.passengers = 0
     if !ui.cards.is_empty() { ui.cards[0].figures.cabin.clear() }
     bring_wreck(mut ui,mut g)
     if !ui.cards.is_empty() { free_flight(mut ui.cards[0]) }
@@ -103,7 +105,7 @@ fn joint_turn(m:be.core.Float4x4) -> be.core.Quat {
 }
 
 // Put the plane, its lamps and the eye where they are now.
-fn place_scene(mut ui:Ui,mut g:Game,dt:f32) {
+fn place_scene(mut ui:Ui,mut g:Game,dt:f32) needs { Gl } {
     let o = g.scene.o
     let f = std.mem.take(mut g.scene.flight)
     if f.is_empty() || ui.cards.is_empty() { return }
@@ -114,7 +116,7 @@ fn place_scene(mut ui:Ui,mut g:Game,dt:f32) {
     let fallen = o.act == .Taken
     let held:Option<be.core.Float4x4> = if fallen { .Some(ui.cards[0].out.hull_from) } else { .None }
     let at = forest.host.flight_places(f[0],pose,top,held,forest.host.rising_from(f[0],g.scene.feet,g.scene.yaw))
-    scene_people(mut ui.cards[0].figures,o,at[points.seat.to_u64()])
+    if ui.preview_figure { scene_people(mut ui.cards[0].figures,o,at[points.seat.to_u64()]) }
     let from = at[(if o.act == .Wake { points.head } else if fallen { points.aisle } else { points.seat }).to_u64()]
     g.scene.eye = from.transform(be.core.Vec3.ZERO)
     g.scene.turn = joint_turn(from).mul(forest.host.flight_shake(f[0],o))
@@ -133,6 +135,7 @@ fn place_scene(mut ui:Ui,mut g:Game,dt:f32) {
         let card = move taken
         card.wreck = fallen
         card.posed = if fallen { posed_wreck(ui.cards[0].out,g.scene.wreck,g.scene.eye) } else { posed_flight(f[0],o,at) }
+        g.scene.passengers = if fallen { 0 } else { update_skins(mut card,f[0],o,at) }
         card.lamps = lamp_rows(f[0],o,at)
         if f[0].wild is .Some(n) { let (x,y) = forest.rules.wild_picture(o.all); card.out.covers[n].tile = [0.25,0.25,x,y] }
         ui.cards[0].flight = .Some(card)

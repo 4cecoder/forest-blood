@@ -104,3 +104,35 @@ Crunch, FModBankParser, libvorbis and Unity's Post Processing Stack: [the full l
 
 [MIT](LICENSE) for this project's own code. Ported and vendored parts keep their licences, in `licenses/` and `vendor/bloodengine/`. The licence covers
 nothing of The Forest itself, which belongs to Endnight Games.
+
+### Figure diagnostics
+
+A world load writes `figure-report.json` in the save directory, normally
+`~/.local/share/forest-blood/`. A brief warning appears when links are missing.
+Press **F8** during play to toggle the details. The cabin counter compares
+submitted passengers with loaded meshes. An animal placement is a zone marker
+with a model and does not indicate movement or AI.
+Each entry in `links` identifies the owning object, source archive and mesh,
+vertex and material counts, and how many renderer bones were linked.
+The report covers the first-person arm rig, axe, cabin passengers and the
+rabbit, deer and tortoise prefabs. Other scene objects are outside this audit.
+
+| Code | What to check |
+| --- | --- |
+| A101 | Archive availability or hierarchy decoding |
+| R101 | Enabled skinned renderer under the prefab root |
+| M101 | Missing local or external mesh reference |
+| M102 | Mesh reference, vertex layout and material slots |
+| B103 | Renderer bone order and local transform references |
+| B104 | Bind, transform and vertex counts disagree |
+| T101 | Material for a submesh is unavailable |
+| N101 | No passenger meshes loaded for a requested flight |
+| P101, P102 | Player arms or held axe model unavailable |
+| Z101 | No dry terrain at the animal's zone markers |
+| C101, C102 | Missing animation binding for the grip or animal |
+| G101 | No graphics card available for figure rendering |
+| D101 | Save directory cannot receive the diagnostic report |
+
+Run `python3 tests/figure_links.py` with a local install and built viewer to
+check the report against a new game and the transition out of the opening.
+The test uses a temporary save directory.
