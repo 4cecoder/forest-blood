@@ -229,6 +229,7 @@ def keep_alive(state, o):
 class Game:
     def __init__(self, o):
         self.o, self.lines, self.trace, self.seen = o, [], {}, 0
+        self.frames = self.frame_ns = 0
         self.tmp = tempfile.mkdtemp(prefix="forest-play-")
         self.saves = o["saves"] or self.tmp + "/saves"
         os.makedirs(self.saves, exist_ok=True)
@@ -289,10 +290,21 @@ class Game:
         if o["size"]:
             self.x("windowsize", "--sync", self.window, *o["size"].split("x"))
 
+    def record_frame(self, elapsed):
+        if self.frames:  # the first draw belongs to world loading
+            self.frame_ns += elapsed
+        self.frames += 1
+
+    def frame_stats(self):
+        count = max(0, self.frames - 1)
+        return {"frames": count, "frame_ms": self.frame_ns / count / 1e6 if count else None}
+
     def listen(self):
         for line in self.game.stderr:
             line = line.rstrip()
-            if line.startswith("TRACE "):
+            if line.startswith("FRAME_NS ") and line[9:].isdigit():
+                self.record_frame(int(line[9:]))
+            elif line.startswith("TRACE "):
                 try:
                     self.trace = json.loads(line[6:])
                     self.seen += 1
@@ -414,7 +426,7 @@ class Game:
         elif verb == "idle":
             a = self.cpu()
             time.sleep(1)
-            return {"idle_cpu_percent": round((self.cpu() - a) * 100, 1), "idle_limit": float(rest or 5)}
+            return {"idle_cpu_percent": round((self.cpu() - a) * 100, 1), "idle_limit": float(rest or IDLE_CPU)}
         elif verb == "mem":
             time.sleep(0.5)
             assert self.game.poll() is None, "the game ended"
@@ -541,8 +553,12 @@ def play(steps, o):
         return {"ok": False, "error": f"could not start: {e}", "fatal": True}
     out["window_ms"] = g.start_ms
     for i, s in enumerate(steps):
+        if steps[i+1:i+2] == ["until:world"] and "load_ms" not in out:
+            load_start = time.monotonic()
         try:
             got = g.step(s)
+            if s == "until:world" and i and "load_ms" not in out:
+                out["load_ms"] = (time.monotonic() - load_start) * 1000
         except (AssertionError, OSError, ValueError, subprocess.SubprocessError, struct.error) as e:
             out.update(ok=False, failed_step=f"{i + 1}: {s}", error=str(e))
             break
@@ -553,6 +569,7 @@ def play(steps, o):
             out["steps"].append(dict(step=s, **got))
     out["state"] = g.trace
     running, code, peak = g.close()
+    out.update(g.frame_stats())
     out.update(log=g.lines[-40:], still_running=running, peak_mb=peak)
     if not running:
         out["exit_code"] = code
@@ -580,7 +597,10 @@ PIXEL_TURN = (0.0070904, 0.0056723)
 
 # Name -> steps. Each starts from a fresh save folder unless it makes its own saves.
 NEW = ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "Return", "until:world"]
-PEAK_MB = 3500  # the whole game's limit
+PEAK_MB = 3500
+LOAD_MS = 15000  # final selection through first world trace, with two concurrent games
+FRAME_MS = 1000 / 30  # mean time spent drawing a full world frame
+IDLE_CPU = 5
 SMOKE = {
     "body": NEW + ["wait:1", 'expect:"grounded": true', "shot:stand", "hold:w:1", "shot:walked", "body:w:speed:5.0:7.9", "body:shift+w:speed:10:16", "body:ctrl:eyes:2.5:3.2", "wait:1", "body:space:rising:-14:13",
                     "wait:1.5", 'expect:"grounded": true', "idle:15"],
@@ -643,24 +663,41 @@ SMOKE = {
 }
 
 
+def budget_errors(result, world):
+    limits = {"peak_mb": PEAK_MB}
+    if world:
+        limits.update(load_ms=LOAD_MS, frame_ms=FRAME_MS)
+    errors = []
+    for name, limit in limits.items():
+        value = result.get(name)
+        if not value or not math.isfinite(value) or value < 0 or (name == "frame_ms" and not result.get("frames")):
+            errors.append(f"missing {name} measurement")
+        elif value > limit:
+            errors.append(f"{name} {value:.3f} exceeds {limit:.3f}")
+    for step in result.get("steps", []):
+        limit = step.get("idle_limit", IDLE_CPU)
+        if step.get("idle_cpu_percent", 0) > limit:
+            errors.append(f"idle CPU {step['idle_cpu_percent']}% exceeds {limit}%")
+    return errors
+
+
 def smoke(o):
     def one(item):
         name, steps = item
         mine = dict(o, out=os.path.join(o["out"], name))
         r = play(steps, mine)
-        if r.get("peak_mb", 0) > PEAK_MB:
-            r.update(ok=False, error=f"too much memory: {r['peak_mb']} MB, more than {PEAK_MB}")
-        for s in r.get("steps", []):
-            if s.get("idle_cpu_percent", 0) > s.get("idle_limit", 5):
-                r.update(ok=False, error=f"busy while idle: {s['idle_cpu_percent']}% CPU")
-            if s.get("colors", 99) < 8:
-                r.update(ok=False, error=f"blank picture: {s['shot']}")
+        if r["ok"]:
+            errors = budget_errors(r, "until:world" in steps)
+            errors.extend(f"blank picture: {s['shot']}" for s in r["steps"] if s.get("colors", 99) < 8)
+            if errors:
+                r.update(ok=False, error="; ".join(errors))
         return name, r
     # Two at once, or the machine runs hot: each game may use many threads while it loads.
     with ThreadPoolExecutor(2) as pool:
         runs = dict(pool.map(one, SMOKE.items()))
     bad = {n: {k: r.get(k) for k in ("failed_step", "error", "log")} for n, r in runs.items() if not r["ok"]}
-    numbers = {n: {"window_ms": r.get("window_ms"), "peak_mb": r.get("peak_mb"), "idle": [s["idle_cpu_percent"] for s in r.get("steps", []) if "idle_cpu_percent" in s],
+    numbers = {n: {"load_ms": r.get("load_ms"), "frame_ms": r.get("frame_ms"), "frames": r.get("frames"),
+                   "window_ms": r.get("window_ms"), "peak_mb": r.get("peak_mb"), "idle": [s["idle_cpu_percent"] for s in r.get("steps", []) if "idle_cpu_percent" in s],
                    "shots": [s["shot"] for s in r.get("steps", []) if "shot" in s]} for n, r in runs.items()}
     return {"ok": not bad, "passed": len(runs) - len(bad), "failed": bad, "runs": numbers}
 
@@ -717,16 +754,17 @@ def check(_):
         env.setdefault("CLANG_NO_DEFAULT_CONFIG", "1")
     jobs = {"test": ["test", "--engine", "native"], "lint": ["lint"], "build": ["build", "viewer.main", "--release", "-o", HOME + "/forest-view"]}
 
+    jobs["budgets"] = [sys.executable, HOME + "/tests/smoke_budgets.py"]
     jobs["parity"] = [sys.executable, HOME + "/tests/parity_command.py"]
 
     def one(item):
         name, args = item
         began = time.time()
-        command = args if name == "parity" else [HOME + "/tools/inspector.sh", *args]
+        command = args if name in ("parity", "budgets") else [HOME + "/tools/inspector.sh", *args]
         r = subprocess.run(["nice", "-n", "5", *command], env=env, capture_output=True, text=True)
         text = (r.stdout + r.stderr).splitlines()
         wrong = [l[:300] for l in text if re.search(r"rejected|^error|^fail| error | warning lint|refused=[1-9]", l)][:20]
-        if name == "parity" and r.returncode:
+        if name in ("parity", "budgets") and r.returncode:
             wrong = text[-20:]
         last = next((l for l in reversed(text) if l.strip()), "")
         ok = r.returncode == 0 and not (name == "lint" and wrong)
