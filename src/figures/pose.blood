@@ -1,0 +1,49 @@
+namespace forest.unity
+
+// Bone palette and CPU skinning for skinned figures: people, the player, animals.
+// A vertex is moved by the palette entries of its influences, each weighted.
+
+/// A column-major 4x4 from a Unity skin buffer's 16 numbers.
+pub fn mat_from_array(a:[f32;16]) -> be.core.Float4x4 {
+    be.core.Float4x4 {
+        c0: be.core.Float4 { x:a[0], y:a[1], z:a[2], w:a[3] },
+        c1: be.core.Float4 { x:a[4], y:a[5], z:a[6], w:a[7] },
+        c2: be.core.Float4 { x:a[8], y:a[9], z:a[10], w:a[11] },
+        c3: be.core.Float4 { x:a[12], y:a[13], z:a[14], w:a[15] },
+    }
+}
+
+/// The palette a pose makes: current bone transforms times the inverse bind transforms.
+pub fn bone_palette(current:Vec<be.core.Float4x4>, bind:Vec<[f32;16]>) -> Vec<be.core.Float4x4> {
+    let out = Vec.with_capacity<be.core.Float4x4>(current.len())
+    for i in 0..current.len() {
+        out.push(be.core.Float4x4.mul(current[i], be.core.Float4x4.inverse(mat_from_array(bind[i]))))
+    }
+    out
+}
+
+/// One vertex moved by its four influences. Weights past the used ones are zero.
+pub fn deform_point(palette:Vec<be.core.Float4x4>, inf:forest.unity.Influence, p:be.core.Vec3) -> be.core.Vec3 {
+    let out = be.core.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for k in 0..4 {
+        if inf.weights[k] == 0.0 { continue }
+        let m = palette[inf.bones[k].to_u64()]
+        let v = m.mul_vec(be.core.Float4 { x:p.x, y:p.y, z:p.z, w:1.0 })
+        out = out.add(be.core.Vec3 { x:v.x, y:v.y, z:v.z }.mul(be.core.Vec3.splat(inf.weights[k])))
+    }
+    out
+}
+
+test "the palette keeps a bind-pose vertex still and moves a translated bone" {
+    let bind = Vec.with_capacity<[f32; 16]>(1)
+    bind.push([1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])
+    let inf = forest.unity.Influence { weights:[1.0,0.0,0.0,0.0], bones:[0,0,0,0] }
+    let p = be.core.Vec3 { x:1.0, y:2.0, z:3.0 }
+    let still = bone_palette([be.core.Float4x4.IDENTITY], bind)
+    let moved = deform_point(still, inf, p)
+    assert be.core.abs(moved.x-1.0) < 0.001 && be.core.abs(moved.y-2.0) < 0.001 && be.core.abs(moved.z-3.0) < 0.001
+    let shifted = be.core.Float4x4.trs_quat(be.core.Vec3 { x:5.0, y:0.0, z:0.0 }, be.core.Quat.IDENTITY, be.core.Vec3 { x:1.0, y:1.0, z:1.0 })
+    let pal = bone_palette([shifted], bind)
+    let r = deform_point(pal, inf, p)
+    assert be.core.abs(r.x-6.0) < 0.001 && be.core.abs(r.y-2.0) < 0.001 && be.core.abs(r.z-3.0) < 0.001
+}

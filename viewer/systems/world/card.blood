@@ -151,7 +151,7 @@ fn build_card(move out:forest.host.Outdoors,mut made:Made) -> Option<Card> needs
     Gl.textures(6,mut p)
     note(mut made.textures,p)
     for k in 4..6 { shadow_map(p[k],t[k-1]) }
-    let .Some(figures) = make_figure_card(mut out) else { return .None }
+    let .Some(figures) = make_figure_card(mut made, mut out) else { return .None }
     let .Some(ghosts) = make_ghost_card(mut made) else { return .None }
     let look_side = if out.look >= 0 { out.sheets[out.look.cast_unsigned()].h } else { 0 }
     // The corners and pictures live on the card now.
