@@ -110,8 +110,8 @@ nothing of The Forest itself, which belongs to Endnight Games.
 A world load writes `figure-report.json` in the save directory, normally
 `~/.local/share/forest-blood/`. A brief warning appears when links are missing.
 Press **F8** during play to toggle the details. The cabin counter compares
-submitted passengers with seated instances. Four extra seats reuse installed
-passenger rigs. The link report counts each source separately.
+submitted passengers with loaded passenger rigs. Each renderer uses its own
+scene skeleton. Empty seatbelt markers do not create occupants.
 
 Run `python3 tests/cabin.py` with a local install and built viewer to check
 passenger draws, cabin effects, skip cleanup and outdoor audio after waking.

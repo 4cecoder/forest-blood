@@ -27,8 +27,9 @@ def main():
         assert report["ok"], (report.get("failed_step"), report.get("error"), report.get("log"))
         states = {Path(s["shot"]).stem: s["state"] for s in report["steps"] if "shot" in s}
         seat = states["seat"]
-        sources = sum(link["role"] == "passenger" for link in seat["figures"]["links"])
-        assert seat["passenger_draws"] == sources + 4 and sources > 0
+        sources = {(link["archive"], link["owner"]) for link in seat["figures"]["links"]
+                   if link["role"] == "passenger"}
+        assert seat["passenger_draws"] == len(sources) > 0, (seat["passenger_draws"], sources)
         sounds = {name: state["sound"] for name, state in states.items()}
         for name in ("seat", "steady", "reading", "skip"):
             assert sounds[name]["places"] == 0 and sounds[name]["steps"] == 0, sounds

@@ -157,25 +157,6 @@ fn update_skins(mut card:FlightCard,f:forest.host.Flight,o:forest.rules.Opening,
         Gl.part_of_words(ARRAY,(start*4).to_i64(),(card.scratch.len()*4).to_i64(),card.scratch)
         card.posed.push(Posed { model:part.model,at:be.core.Float4x4.IDENTITY })
         count += 1
-        for (model,origin,seat) in f.seating {
-            if model != part.model { continue }
-            let delta = seat_offset(at[origin.to_u64()],at[seat.to_u64()])
-            card.posed.push(Posed { model,at:delta })
-            count += 1
-        }
     }
     count
-}
-
-// Posed skin vertices are already in world space. Seat belts can have mirrored axes.
-fn seat_offset(origin:be.core.Float4x4,seat:be.core.Float4x4) -> be.core.Float4x4 {
-    let offset = seat.transform(be.core.Vec3.ZERO).sub(origin.transform(be.core.Vec3.ZERO))
-    be.core.Float4x4.trs_quat(offset,be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
-}
-
-test "a seated skin follows a second seat without inheriting mirrored belt scale" {
-    let origin = be.core.Float4x4.trs_quat(be.core.Vec3.new(10.0,5.0,8.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(2.0))
-    let seat = be.core.Float4x4.trs_quat(be.core.Vec3.new(8.0,5.0,4.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(-1.0))
-    let head = seat_offset(origin,seat).transform(be.core.Vec3.new(10.0,6.0,8.0))
-    assert head == be.core.Vec3.new(8.0,6.0,4.0)
 }
