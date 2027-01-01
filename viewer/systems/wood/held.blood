@@ -1,7 +1,6 @@
 namespace viewer
 
-// The held thing, until the arms are there: its picture at the right hand, which dips through a swing. To replace it,
-// draw from `held_phase` instead and drop the call in `draw_systems`.
+// Tools without a 3D grip and the software renderer still use the inventory image.
 
 const HELD_X:f32 = 0.34
 const HELD_Y:f32 = -0.62
@@ -16,6 +15,7 @@ fn held_place(phase:f32) -> (f32,f32) {
 }
 
 fn draw_held(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
+    if !ui.cards.is_empty() && (g.wood.item == 80 || g.trees.shoulder.logs > 0) { return }
     if g.wood.item == 0 || g.wood.tool.is_none() || care_dozes(g) { return }
     let .Some(mat) = std.mem.take(mut ui.mat) else { return }
     let half = TALL*0.5

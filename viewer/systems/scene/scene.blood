@@ -47,6 +47,7 @@ fn bring_wreck(mut ui:Ui,mut g:Game) {
 
 // All that only the opening needs goes, from here and from the card.
 fn end_scene(mut ui:Ui,mut g:Game) needs { Gl } {
+    if !ui.cards.is_empty() { ui.cards[0].figures.cabin.clear() }
     bring_wreck(mut ui,mut g)
     if !ui.cards.is_empty() { free_flight(mut ui.cards[0]) }
     g.scene.flight = []
@@ -72,7 +73,6 @@ fn step_scene(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Cl
     }
     hold_gaze(mut g)
     place_scene(mut ui,mut g,dt)
-    scene_people(mut ui,g)
     true
 }
 
@@ -114,6 +114,7 @@ fn place_scene(mut ui:Ui,mut g:Game,dt:f32) {
     let fallen = o.act == .Taken
     let held:Option<be.core.Float4x4> = if fallen { .Some(ui.cards[0].out.hull_from) } else { .None }
     let at = forest.host.flight_places(f[0],pose,top,held,forest.host.rising_from(f[0],g.scene.feet,g.scene.yaw))
+    scene_people(mut ui.cards[0].figures,o,at[points.seat.to_u64()])
     let from = at[(if o.act == .Wake { points.head } else if fallen { points.aisle } else { points.seat }).to_u64()]
     g.scene.eye = from.transform(be.core.Vec3.ZERO)
     g.scene.turn = joint_turn(from).mul(forest.host.flight_shake(f[0],o))

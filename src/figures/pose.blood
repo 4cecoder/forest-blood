@@ -16,8 +16,9 @@ pub fn mat_from_array(a:[f32;16]) -> be.core.Float4x4 {
 /// The palette a pose makes: current bone transforms times the inverse bind transforms.
 pub fn bone_palette(current:Vec<be.core.Float4x4>, bind:Vec<[f32;16]>) -> Vec<be.core.Float4x4> {
     let out = Vec.with_capacity<be.core.Float4x4>(current.len())
+    if current.len() != bind.len() { return out }
     for i in 0..current.len() {
-        out.push(be.core.Float4x4.mul(current[i], be.core.Float4x4.inverse(mat_from_array(bind[i]))))
+        out.push(be.core.Float4x4.mul(current[i], mat_from_array(bind[i])))
     }
     out
 }
@@ -26,7 +27,7 @@ pub fn bone_palette(current:Vec<be.core.Float4x4>, bind:Vec<[f32;16]>) -> Vec<be
 pub fn deform_point(palette:Vec<be.core.Float4x4>, inf:forest.unity.Influence, p:be.core.Vec3) -> be.core.Vec3 {
     let out = be.core.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     for k in 0..4 {
-        if inf.weights[k] == 0.0 { continue }
+        if inf.weights[k] == 0.0 || inf.bones[k].to_u64() >= palette.len() { continue }
         let m = palette[inf.bones[k].to_u64()]
         let v = m.mul_vec(be.core.Float4 { x:p.x, y:p.y, z:p.z, w:1.0 })
         out = out.add(be.core.Vec3 { x:v.x, y:v.y, z:v.z }.mul(be.core.Vec3.splat(inf.weights[k])))
@@ -46,4 +47,13 @@ test "the palette keeps a bind-pose vertex still and moves a translated bone" {
     let pal = bone_palette([shifted], bind)
     let r = deform_point(pal, inf, p)
     assert be.core.abs(r.x-6.0) < 0.001 && be.core.abs(r.y-2.0) < 0.001 && be.core.abs(r.z-3.0) < 0.001
+}
+
+test "imported inverse binds cancel rest translations and blend two animated bones" {
+    let b:[f32;16] = [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, -2.0,0.0,0.0,1.0]
+    let rest = be.core.Float4x4.trs_quat(be.core.Vec3.new(2.0,0.0,0.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
+    let move_up = be.core.Float4x4.trs_quat(be.core.Vec3.new(2.0,4.0,0.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
+    let inf = Influence { weights:[0.75,0.25,0.0,0.0],bones:[0,1,0,0] }
+    let moved = deform_point(bone_palette([rest,move_up],[b,b]),inf,be.core.Vec3.new(2.0,1.0,0.0))
+    assert be.core.abs(moved.x-2.0) < 0.001 && be.core.abs(moved.y-2.0) < 0.001
 }

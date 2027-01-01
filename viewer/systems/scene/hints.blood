@@ -34,6 +34,17 @@ fn scene_noise(mut ui:Ui,sound:forest.rules.OpeningSound) {
     }
 }
 
-/// The son, the player's own arms, the passengers and whoever takes the son belong here, once there are figures: the plane's
-/// joints and the time in each act are known by now.
-fn scene_people(mut ui:Ui,g:Game) { }
+/// Seat-relative actors move with the cabin, independent of the player looking around.
+fn scene_people(mut card:FigureCard,o:forest.rules.Opening,seat:be.core.Float4x4) {
+    card.cabin.clear()
+    if !seated(o.act) { return }
+    let turn = joint_turn(seat)
+    let origin = seat.transform(be.core.Vec3.ZERO)
+    card.cabin_center = origin.add(turn.rotate(be.core.Vec3.new(1.95,-0.58,1.0)))
+    // Two in front and one across the aisle. Leave the book interaction clear.
+    for (i,x,z) in [(0u64,0.0f32,1.90f32),(1,1.39,1.90),(0,3.9,0.1)] {
+        let offset = be.core.Vec3.new(x,-0.52,z)
+        let at = be.core.Float4x4.trs_quat(origin.add(turn.rotate(offset)),turn,be.core.Vec3.splat(1.0))
+        passenger(mut card.cabin,card.seats[i],at,card.breath,o.all+i.to_f32())
+    }
+}
