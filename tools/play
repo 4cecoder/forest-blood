@@ -45,20 +45,8 @@ import fcntl, hashlib, json, math, os, random, re, shutil, signal, struct, subpr
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def default_install():
-    roots = ("~/.local/share/Steam", "~/.steam/steam", "~/.steam/root",
-             "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
-             "~/snap/steam/common/.local/share/Steam")
-    games = [os.path.join(os.path.expanduser(root), "steamapps/common/The Forest") for root in roots]
-    for game in games:
-        if os.path.isfile(os.path.join(game, "TheForest_Data/globalgamemanagers")):
-            return game
-    return games[0]
-
-
-STEAM = default_install()
+# An empty root lets the viewer resolve Steam library manifests on every launch.
+STEAM = ""
 
 
 def read_xwd(raw):
@@ -715,7 +703,7 @@ def check(_):
 def doctor(o):
     """The viewer's own preflight on the caller's DISPLAY, and the tools that playing by script needs."""
     try:
-        args = [o["binary"], "--preflight"] + ([o["install"]] if os.path.isdir(o["install"]) else [])
+        args = [o["binary"], "--preflight"] + ([o["install"]] if o["install"] else [])
         raw = subprocess.run(args, capture_output=True, text=True, timeout=30)
         out = json.loads(raw.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as e:

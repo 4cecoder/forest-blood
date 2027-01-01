@@ -22,7 +22,19 @@ class SteamDiscovery(unittest.TestCase):
                 data.mkdir(parents=True)
                 (data / "globalgamemanagers").touch()
                 with patch.dict(os.environ, HOME=home):
-                    self.assertEqual(runpy.run_path(str(ROOT / "tools/play"))["STEAM"], str(game))
+                    install = runpy.run_path(str(ROOT / "tools/play"))["STEAM"]
+                    result = subprocess.run([ROOT / "unity", "preflight", install],
+                                            capture_output=True, text=True)
+                    self.assertIn(str(data), json.loads(result.stdout)["candidates"])
+
+    def test_doctor_preserves_explicit_missing_root(self):
+        doctor = runpy.run_path(str(ROOT / "tools/play"))["doctor"]
+        with tempfile.TemporaryDirectory() as home, patch("subprocess.run") as launch:
+            missing = str(Path(home, "missing"))
+            launch.return_value.stdout = "{}"
+            launch.return_value.returncode = 0
+            doctor({"binary": "forest-view", "install": missing})
+            self.assertEqual(launch.call_args.args[0], ["forest-view", "--preflight", missing])
 
     def test_snap_manifest(self):
         with tempfile.TemporaryDirectory() as home:
@@ -33,7 +45,9 @@ class SteamDiscovery(unittest.TestCase):
             data.mkdir(parents=True)
             (data / "globalgamemanagers").touch()
             (steam / "libraryfolders.vdf").write_text(f'"libraryfolders" {{ "1" {{ "path" "{lib}" }} }}')
-            result = subprocess.run([ROOT / "unity", "preflight"], env=dict(os.environ, HOME=home),
+            with patch.dict(os.environ, HOME=home):
+                install = runpy.run_path(str(ROOT / "tools/play"))["STEAM"]
+            result = subprocess.run([ROOT / "unity", "preflight", install], env=dict(os.environ, HOME=home),
                                     capture_output=True, text=True)
             self.assertIn(str(data), json.loads(result.stdout)["candidates"])
 
