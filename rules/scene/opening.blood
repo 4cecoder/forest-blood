@@ -82,16 +82,16 @@ pub fn skip_opening(mut o:Opening) -> bool {
     true
 }
 
-fn part_of(t:f32,from:f32,long:f32) -> f32 { be.core.saturate((t-from)/long) }
+fn share_of_act(t:f32,from:f32,long:f32) -> f32 { be.core.saturate((t-from)/long) }
 
 /// How black the picture is, 0 to 1. The original's fades are even ones.
 pub fn opening_dark(o:Opening) -> f32 {
     match o.act {
-        .Seat | .Book => 1.0-part_of(o.all,0.6,5.0),
+        .Seat | .Book => 1.0-share_of_act(o.all,0.6,5.0),
         .Fall => if o.at >= KNOCKED { 1.0 } else { 0.0 },
-        .Taken => if o.at < 12.3 { 1.0-part_of(o.at,1.0,3.0) } else { part_of(o.at,12.3,4.5) },
+        .Taken => if o.at < 12.3 { 1.0-share_of_act(o.at,1.0,3.0) } else { share_of_act(o.at,12.3,4.5) },
         .Skipped => 1.0,
-        .Wake => 1.0-part_of(o.at,2.4,5.0),
+        .Wake => 1.0-share_of_act(o.at,2.4,5.0),
         .Over => 0.0
     }
 }
@@ -104,12 +104,12 @@ pub const WAKING_VIEW:f32 = 76.0
 
 pub fn waking_view(o:Opening,own:f32) -> f32 {
     if o.act != .Wake { return own }
-    let t = part_of(o.at,RISING+5.3,2.0)
+    let t = share_of_act(o.at,RISING+5.3,2.0)
     WAKING_VIEW+(own-WAKING_VIEW)*t*t*(3.0-2.0*t)
 }
 
 /// How far the eye has gone from the clip's head to the player's own, 0 to 1.
-pub fn waking_done(o:Opening) -> f32 { if o.act == .Wake { part_of(o.at,RISING+LYING+STANDING,LETTING_GO) } else { 1.0 } }
+pub fn waking_done(o:Opening) -> f32 { if o.act == .Wake { share_of_act(o.at,RISING+LYING+STANDING,LETTING_GO) } else { 1.0 } }
 
 /// Whether the front half of the plane is still there: it goes ten seconds after the shaking begins.
 pub fn front_holds(o:Opening) -> bool { match o.act { .Seat | .Book => true, .Fall => o.at < 10.1, .Taken | .Skipped | .Wake | .Over => false } }

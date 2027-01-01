@@ -1,0 +1,79 @@
+namespace forest.rules
+
+// Meat that rots, from DecayingInventoryItemView and its serialized delays. It rots wherever it's carried, also in hand.
+
+pub const ROT_FRESH:u64 = 1
+pub const ROT_EDIBLE:u64 = 2
+pub const ROT_SPOILT:u64 = 3
+/// Dried meat keeps. It's as good as it was when it was hung up: fresh, edible or spoilt.
+pub const ROT_DRIED:u64 = 4
+
+// What rots: meat, small meat, arm, leg, rabbit, lizard, cod, oyster.
+const ROTS:[u64;8] = [123,207,90,47,76,35,127,181]
+
+/// Seconds from fresh to edible, and again to spoilt. 0 for what keeps.
+pub fn rot_seconds(item:u64) -> f64 { for r in ROTS { if r == item { return if item == 181 { 500.0 } else { 1385.0 } } }; 0.0 }
+/// How big a meal it makes. The original doesn't count an arm or a leg as a person's here: its `_isLimb` is off on both.
+fn meal_size(item:u64) -> f32 { match item { 207 => 0.5, 181 => 0.15, _ => 1.0 } }
+
+/// Time passes for all the meat. What just came into the bag is fresh.
+pub fn age_meat(mut s:Satchel,dt:f32) {
+    for item in ROTS {
+        for at in [Where.Bag,Where.Mat,Where.Hand] {
+            for _ in marks_at(s,item,at)..count_at(s,item,at) { s.marks.push(Mark { item,at,bonus:BONUS_RAW,rot:ROT_FRESH }) }
+        }
+    }
+    for i in 0..s.marks.len() {
+        let m = s.marks[i]
+        if m.rot == 0 || m.rot >= ROT_SPOILT { continue }
+        m.age += dt.to_f64()
+        let lasts = rot_seconds(m.item)
+        while m.rot < ROT_SPOILT && m.age >= lasts { m.rot += 1; m.age -= lasts }
+        if m.rot == ROT_SPOILT { m.age = 0.0 }
+        s.marks[i] = m
+    }
+}
+
+/// Put a piece in the bag as it was elsewhere: `rot` 4 to 6 for dried meat. False when it can't be carried.
+pub fn gain_meat(c:Catalog,mut s:Satchel,item:u64,rot:u64) -> bool {
+    if rot_seconds(item) == 0.0 || rot < ROT_FRESH || rot > ROT_DRIED+2 || gain_item(c,mut s,item,1) == 0 { return false }
+    s.marks.push(Mark { item,rot,bonus:if rot >= ROT_DRIED { BONUS_DRIED } else { BONUS_RAW } })
+    true
+}
+
+/// Spoilt raw meat is dropped with the right button. All meat is of a kind that can be.
+pub fn droppable(c:Catalog,s:Satchel,item:u64,nth:u64) -> bool {
+    let .Some(m) = mark_of(s,item,.Bag,nth) else { return false }
+    let .Some(i) = fact_of(c,item) else { return false }
+    (m.rot == ROT_SPOILT || m.rot == ROT_DRIED+2) && (c.items[i].kinds & KIND_DROPPABLE) != 0
+}
+const KIND_DROPPABLE:u64 = 16
+
+// Eat one piece. Its calories are the item's own effect, so the meal's general ones don't count.
+fn eat_kept(c:Catalog,mut p:Vitals,item:u64,rot:u64) {
+    let eaten = p.fit.eaten
+    match rot {
+        3 => { hurt_later(mut p,be.core.ceil(2.0*toll(p.mode).poison),.Poison,2.0) }
+        5 => { eat_meat(mut p,.Edible,false,false,meal_size(item)) }
+        6 => { eat_meat(mut p,.Spoilt,false,false,meal_size(item)) }
+        _ => { eat_meat(mut p,.Fresh,false,false,meal_size(item)) }
+    }
+    if rot >= ROT_DRIED { p.thirst = be.core.saturate(p.thirst+0.05*toll(p.mode).dried) }
+    p.fit.eaten = eaten
+    if fact_of(c,item) is .Some(i) { for e in c.items[i].used { let _ = take_effect(mut p,e) } }
+}
+
+test "meat rots after 1385 seconds and again after as many, an oyster sooner, and dried meat never" {
+    let s = Satchel { owned:[forest.unity.Stock { item:123,quantity:2 },forest.unity.Stock { item:181,quantity:1 },forest.unity.Stock { item:57,quantity:3 }],
+        marks:[Mark { item:123,bonus:BONUS_DRIED,rot:ROT_DRIED }] }
+    age_meat(mut s,499.0)
+    assert s.marks.len() == 3 && mark_of(s,123,.Bag,1).map_or(false,{ move m => m.rot == ROT_FRESH && m.age == 499.0 })
+    age_meat(mut s,2.0)
+    assert mark_of(s,181,.Bag,0).map_or(false,{ move m => m.rot == ROT_EDIBLE && m.age == 1.0 })
+    age_meat(mut s,880.0)
+    assert mark_of(s,123,.Bag,1).map_or(false,{ move m => m.rot == ROT_FRESH })
+    age_meat(mut s,20.0)
+    assert mark_of(s,123,.Bag,1).map_or(false,{ move m => m.rot == ROT_EDIBLE }) && mark_of(s,181,.Bag,0).map_or(false,{ move m => m.rot == ROT_SPOILT })
+    age_meat(mut s,1400.0)
+    assert mark_of(s,123,.Bag,1).map_or(false,{ move m => m.rot == ROT_SPOILT }) && mark_of(s,123,.Bag,0).map_or(false,{ move m => m.rot == ROT_DRIED })
+}

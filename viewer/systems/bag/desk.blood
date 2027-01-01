@@ -1,0 +1,214 @@
+namespace viewer
+
+// The open bag between two pictures: what the pointer is on and since when, what is held down, what moves. Every time
+// here is measured on the clock.
+
+/// One copy under the pointer.
+@derive(Copy, Eq)
+struct Held { item:u64 = 0, at:forest.rules.Where = .Bag, nth:u64 = 0, bonus:i64 = forest.rules.PLAIN, rot:u64 = 0 }
+
+/// A group on its way: from one share of the way out to another, and when it's to start back.
+@derive(Copy)
+struct Opening { fan:u32, member:u32, from:f32, to:f32, since:u64, back:Option<u64> = .None }
+
+/// A fresh thing that jumps.
+@derive(Copy)
+struct Jump { item:u64, since:u64 }
+
+struct OpenBag {
+    frame:forest.host.MatFrame = forest.host.MatFrame {}, shows:Vec<forest.host.Showing> = [], spots:Vec<Place> = [],
+    x:i32 = -1, y:i32 = -1, hot:u32 = NO_VIEW, held:Held = Held {}, hot_since:u64 = 0, info:bool = false,
+    grip:forest.rules.Grip = forest.rules.Grip {}, gripped:u64 = 0, batch:bool = false, batched:u64 = 0,
+    fans:Vec<Opening> = [], spin:f32 = 0.0, angle:f32 = 0.0, jump:Option<Jump> = .None, fitting:Option<forest.rules.Fitting> = .None,
+    /// Something moved in the last picture: one more is due once it lies still, with its shadow.
+    moving:bool = false,
+    /// The cog could be turned.
+    ready:bool = false,
+    /// What lies there has changed, or only the words over it have.
+    stale:bool = true, dirty:bool = true,
+    /// When time last passed here and in the world, and when a moving picture was last drawn.
+    before:u64, lived:u64, drawn:u64 = 0,
+    say:str = "", cues:Vec<Cue> = []
+}
+
+/// The original waits this long before it says what a thing is.
+const INFO_WAIT:u64 = 200000000
+const MAT_FRAME_NS:u64 = 16666667
+/// The cog comes up to this speed, two degrees a frame, by this share of the rest each second.
+const COG_SPEED:f32 = 2.0943951
+const COG_PULL:f32 = 2.5
+const COG_STOPS:f32 = 0.05
+
+fn seconds(ns:u64) -> f32 { ns.to_f32()/SECOND.to_f32() }
+fn since(at:u64,now:u64) -> f32 { seconds(std.u64.saturating_sub(now,at)) }
+
+/// What a shown copy is. None for the cog and the scenery.
+fn held_at(m:forest.host.MatScene,shows:Vec<forest.host.Showing>,bag:forest.rules.Satchel,view:u32) -> Option<Held> {
+    if view == NO_VIEW || view == m.cog { return .None }
+    for s in shows {
+        if s.view != view { continue }
+        let v = m.views[view.to_u64()]
+        let at:forest.rules.Where = if s.worn { .Hand } else if v.craft { .Mat } else { .Bag }
+        return .Some(Held { item:v.item,at,nth:s.nth,bonus:forest.rules.bonus_of(bag,v.item,at,s.nth),rot:s.rot })
+    }
+    .None
+}
+
+/// The pointer is on `view` now. Moving on to another copy of the same kind keeps its words and the hold on it.
+fn point_to(m:forest.host.MatScene,mut d:OpenBag,bag:forest.rules.Satchel,view:u32,now:u64) {
+    let next = if d.fitting.is_some() { NO_VIEW } else { view }
+    let held = held_at(m,d.shows,bag,next) ?? Held {}
+    if next == d.hot && held == d.held { return }
+    let same = d.hot != NO_VIEW && next != NO_VIEW && next != m.cog && d.hot != m.cog && held.item == d.held.item && held.at == d.held.at && held.bonus == d.held.bonus && held.rot == d.held.rot
+    if !same { d.info = false; d.hot_since = now; d.say = "" }
+    if held.item != 0 && !same { forest.rules.grip_over(mut d.grip,grip_key(held),held.bonus) }
+    d.hot = next
+    d.held = held
+    d.dirty = true
+    fan_under(m,mut d,next,now)
+}
+
+// The same item in the bag and on the mat are two things to hold.
+fn grip_key(h:Held) -> u64 { h.item*2+(if h.at == .Mat { 1 } else { 0 }) }
+
+fn open_share(o:Opening,now:u64) -> f32 { o.to+(o.from-o.to)*forest.rules.fan_rest(since(o.since,now)) }
+
+fn fan_under(m:forest.host.MatScene,mut d:OpenBag,view:u32,now:u64) {
+    let fan = if view == NO_VIEW { NO_VIEW } else { m.views[view.to_u64()].fan }
+    let member = NO_VIEW
+    if fan != NO_VIEW {
+        let kind = m.fans[fan.to_u64()]
+        let there:u64 = 0
+        for s in d.shows { if m.views[s.view.to_u64()].fan == fan { there += 1 } }
+        if there < kind.least { fan = NO_VIEW }
+        else if kind.alone { member = m.views[view.to_u64()].member }
+    }
+    let found = false
+    for i in 0..d.fans.len() {
+        let o = d.fans[i]
+        if fan != NO_VIEW && o.fan == fan && o.member == member {
+            found = true
+            o.back = .None
+            if o.to < 1.0 { o.from = open_share(o,now); o.to = 1.0; o.since = now }
+        } else if o.to > 0.0 && o.back.is_none() {
+            let kind = m.fans[o.fan.to_u64()]
+            o.back = .Some(now+(forest.rules.fan_waits(kind.alone,kind.single)*1.0e9).to_u64())
+        }
+        d.fans[i] = o
+    }
+    if fan != NO_VIEW && !found { d.fans.push(Opening { fan,member,from:0.0,to:1.0,since:now }) }
+}
+
+/// Time passes for what moves by itself.
+fn step_desk(m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,now:u64) {
+    let dt = since(d.before,now)
+    d.before = now
+    for i in 0..d.fans.len() {
+        let o = d.fans[i]
+        if o.back is .Some(at) { if now >= at { d.fans[i] = Opening { fan:o.fan,member:o.member,from:open_share(o,now),to:0.0,since:now } } }
+    }
+    d.fans = [o for o in d.fans if o.to > 0.0 || since(o.since,now) < forest.rules.FAN_SECONDS]
+    if d.jump is .Some(j) { if since(j.since,now) >= forest.host.JUMP_SECONDS { d.jump = .None } }
+    let over = d.ready && d.hot == m.cog && m.cog != NO_VIEW
+    d.spin += ((if over { COG_SPEED } else { 0.0 })-d.spin)*be.core.min(dt*COG_PULL,1.0)
+    if !over && d.spin < COG_STOPS { d.spin = 0.0 }
+    d.angle += d.spin*dt
+    if d.angle > 6.283185307 { d.angle -= 6.283185307 }
+    if d.fitting is .Some(f) {
+        let g = f
+        let put = g.done
+        let over = forest.rules.step_fitting(mut bag,mut g,dt)
+        if g.done != put { d.cues.push(.AddPiece); d.dirty = true }
+        d.fitting = if over { .None } else { .Some(g) }
+        if over { d.stale = true }
+    }
+    if !d.info && d.held.item != 0 && now >= d.hot_since+INFO_WAIT { d.info = true; d.dirty = true }
+}
+
+fn motion_of(m:forest.host.MatScene,d:OpenBag,now:u64) -> forest.host.Motion {
+    let out = forest.host.Motion {}
+    for o in d.fans { out.spreads.push(forest.host.Spread { fan:o.fan,member:o.member,open:open_share(o,now) }) }
+    if d.ready && d.angle != 0.0 { out.lifts.push(forest.host.cog_lift(m,d.angle)) }
+    for s in d.shows {
+        let v = m.views[s.view.to_u64()]
+        if !v.craft || s.view == m.cog { continue }
+        if d.jump is .Some(j) { if j.item == v.item { out.lifts.push(forest.host.jump_lift(s.view,since(j.since,now))) } }
+        if d.fitting is .Some(f) { if f.item == v.item && s.nth == 0 { let (up,turn) = forest.rules.fitting_pose(f); out.lifts.push(forest.host.fitting_lift(m,s.view,up,turn)) } }
+    }
+    out
+}
+
+/// Something is under way that wants a new picture every frame.
+fn desk_moves(d:OpenBag,now:u64) -> bool {
+    for o in d.fans { if since(o.since,now) < forest.rules.FAN_SECONDS { return true } }
+    d.jump.is_some() || d.fitting.is_some() || (d.ready && d.spin > 0.0)
+}
+
+fn earlier(a:Option<u64>,b:u64) -> Option<u64> { if a is .Some(x) { .Some(std.num.min(x,b)) } else { .Some(b) } }
+
+/// When the bag next has something to do by itself. None: not before a key or the mouse.
+fn desk_due(m:forest.host.MatScene,d:OpenBag,now:u64,lives:bool) -> Option<u64> {
+    let out:Option<u64> = .None
+    let over_cog = d.ready && d.hot == m.cog && m.cog != NO_VIEW
+    if d.moving || desk_moves(d,now) || over_cog { out = .Some(d.drawn+MAT_FRAME_NS) }
+    for o in d.fans { if o.back is .Some(at) { out = earlier(out,at) } }
+    if !d.info && d.held.item != 0 { out = earlier(out,d.hot_since+INFO_WAIT) }
+    if gripping(d) { out = earlier(out,if d.batch { d.batched+MAT_FRAME_NS } else { d.gripped+(forest.rules.grip_due(d.grip)*1.0e9).to_u64()+1000000 }) }
+    if lives { out = earlier(out,d.lived+LIFE_NS) }
+    out
+}
+/// In the harder games the world goes on behind the bag, ten times a second.
+const LIFE_NS:u64 = 100000000
+
+/// The button is down on what it was pressed on.
+fn gripping(d:OpenBag) -> bool { d.grip.down && d.held.item != 0 && d.grip.item == grip_key(d.held) && d.grip.look == d.held.bonus }
+
+test "a group opens at once, waits before it closes, and a return keeps it open" {
+    let m = bag_sample()
+    let d = OpenBag { before:0,lived:0,shows:[forest.host.Showing { view:0 },forest.host.Showing { view:1,nth:1 },forest.host.Showing { view:2 }] }
+    let bag = forest.rules.Satchel { owned:[forest.unity.Stock { item:57,quantity:2 },forest.unity.Stock { item:53,quantity:1 }] }
+    let ms:u64 = 1000000
+    point_to(m,mut d,bag,0,1000*ms)
+    step_desk(m,mut d,mut bag,1100*ms)
+    assert d.fans.len() == 1 && !d.info && desk_moves(d,1100*ms)
+    let open = motion_of(m,d,1100*ms).spreads[0].open
+    assert open > 0.4 && open < 0.6
+    // Another copy of the same keeps the wait for its words.
+    point_to(m,mut d,bag,1,1150*ms)
+    step_desk(m,mut d,mut bag,1199*ms)
+    assert !d.info
+    step_desk(m,mut d,mut bag,1201*ms)
+    assert d.info && d.held.nth == 1
+    assert !desk_moves(d,1600*ms) && desk_due(m,d,1600*ms,false).is_none() && desk_due(m,d,1600*ms,true).is_some()
+    point_to(m,mut d,bag,NO_VIEW,2000*ms)
+    step_desk(m,mut d,mut bag,2200*ms)
+    assert d.fans[0].to == 1.0 && !d.info
+    point_to(m,mut d,bag,0,2210*ms)
+    step_desk(m,mut d,mut bag,2400*ms)
+    assert d.fans[0].to == 1.0 && !desk_moves(d,2400*ms)
+    point_to(m,mut d,bag,2,3000*ms)
+    step_desk(m,mut d,mut bag,3260*ms)
+    assert d.fans[0].to == 0.0 && desk_moves(d,3300*ms)
+    step_desk(m,mut d,mut bag,3770*ms)
+    assert d.fans.is_empty()
+}
+
+test "the cog gathers speed under the pointer and runs out after it" {
+    let m = bag_sample()
+    m.cog = 2
+    let d = OpenBag { before:0,lived:0,ready:true,hot:2 }
+    let bag = forest.rules.Satchel {}
+    for k in 1..121 { step_desk(m,mut d,mut bag,k*MAT_FRAME_NS) }
+    assert d.spin > COG_SPEED*0.98 && d.spin <= COG_SPEED
+    d.hot = NO_VIEW
+    for k in 121..361 { step_desk(m,mut d,mut bag,k*MAT_FRAME_NS) }
+    assert d.spin == 0.0 && desk_due(m,d,361*MAT_FRAME_NS,false).is_none()
+}
+
+test "one more picture is due after the last movement, and then none" {
+    let m = bag_sample()
+    let d = OpenBag { before:0,lived:0,moving:true }
+    assert desk_due(m,d,SECOND,false).is_some()
+    d.moving = false
+    assert desk_due(m,d,SECOND,false).is_none()
+}

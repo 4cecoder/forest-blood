@@ -5,9 +5,13 @@ namespace forest.host
 
 /// One item's copy to draw. Things that pile up on the mat say how many lie there.
 @derive(Copy, Eq)
-pub struct Showing { pub view:u32, pub copies:u64 = 1 }
+pub struct Showing { pub view:u32, pub copies:u64 = 1,
+    /// Which of the item's copies in its place this is, and how rotten: see rules/bag/marks.blood.
+    pub nth:u64 = 0, pub rot:u64 = 0,
+    /// It's on the body.
+    pub worn:bool = false }
 
-pub struct MatFrame { pub w:u64, pub h:u64, pub px:Vec<u32>, pub who:Vec<u32> }
+pub struct MatFrame { pub w:u64 = 0, pub h:u64 = 0, pub px:Vec<u32> = [], pub who:Vec<u32> = [] }
 
 @derive(Copy)
 struct Nail { p:be.core.Vec3, n:be.core.Vec3, t:be.core.Vec3, side:f32, u:f32, v:f32 }
@@ -26,7 +30,7 @@ struct Span { piece:u32, copy:u32, base:u32 }
 
 // What was last gathered, and the sun's mat_picture of it: turning a fan reuses both.
 @derive(std.Default)
-struct Kept { world:MatWorld = MatWorld {}, show:Vec<Showing> = [], dark:Vec<MatHit> = [], fan:u32 = 0xffffffff, open:f32 = 0.0 }
+struct Kept { world:MatWorld = MatWorld {}, show:Vec<Showing> = [], dark:Vec<MatHit> = [], shaded:bool = false, motion:Motion = Motion {} }
 
 const NOTHING:MatHit = MatHit { near:0.0,id:0xffffffff,s:0.0,t:0.0 }
 const BLANK:u32 = 0xffffffff
@@ -50,17 +54,6 @@ fn strewn(v:MatView,k:u64) -> be.core.Float4x4 {
 
 fn ease(a:be.core.Float4x4,b:be.core.Float4x4,k:f32) -> be.core.Float4x4 { a.scale(1.0-k).add(b.scale(k)) }
 
-fn place_of(m:MatScene,p:Piece,fan:u32,open:f32) -> be.core.Float4x4 {
-    let out = p.place
-    if open <= 0.0 { return out }
-    for k in 0..p.movers.len() {
-        let v = m.movers[p.movers[p.movers.len()-1-k].to_u64()]
-        if v.fan != fan { continue }
-        out = v.home.mul(ease(v.start,v.goal,open)).mul(v.start.inverse()).mul(v.home.inverse()).mul(out)
-    }
-    out
-}
-
 // The winding is settled when a piece is gathered, and a fan never mirrors it.
 fn nail(g:forest.unity.Geometry,k:u64,place:be.core.Float4x4,mirrored:bool) -> Nail {
     let n = if k < g.normals.len() { xyz(g.normals[k]) } else { be.core.Vec3.new(0.0,1.0,0.0) }
@@ -74,21 +67,6 @@ fn nail(g:forest.unity.Geometry,k:u64,place:be.core.Float4x4,mirrored:bool) -> N
     Nail { p:place.transform(xyz(g.positions[k])),n:mat_unit(if mirrored { turned.neg() } else { turned }),t,side:if mirrored { -side } else { side },u,v }
 }
 fn xyz3(c:be.core.Float4) -> be.core.Vec3 { be.core.Vec3.new(c.x,c.y,c.z) }
-
-// Move the pieces of two groups: the one that closes and the one that opens.
-fn turn_fan(m:MatScene,mut world:MatWorld,was:u32,fan:u32,open:f32) {
-    for s in world.spans {
-        let p = m.pieces[s.piece.to_u64()]
-        let mine = false
-        for k in p.movers { let f = m.movers[k.to_u64()].fan; mine = mine || f == was || f == fan }
-        if !mine { continue }
-        let .Some(g) = m.shapes.get_view(p.mesh) else { continue }
-        let place = place_of(m,p,fan,open)
-        if s.copy > 0 { place = strewn(m.views[p.view.to_u64()],s.copy.to_u64()).mul(place) }
-        let mirrored = place.determinant() < 0.0
-        for k in 0..g.positions.len() { world.nails[s.base.to_u64()+k] = nail(g,k,place,mirrored) }
-    }
-}
 
 struct MatRaw { id:u64, w:u64, h:u64, px:Vec<u32>, t:forest.unity.Texture, bytes:Vec<u8>, done:Option<MatPicture> }
 
@@ -176,9 +154,23 @@ fn load_sheens(mut m:MatScene,ids:Vec<u64>) needs { std.sys.Fs,std.tasks.Tasks }
     }
 }
 
+// Meat changes its look as it rots: its list goes by the same numbers as `rot`.
+fn rotten_look(m:MatScene,s:Showing) -> Option<u64> {
+    if s.rot == 0 { return .None }
+    let at = s.view.to_u64()
+    let n = m.views[at].rots.len()
+    if n == 0 { return .None }
+    let coat = m.views[at].rots[std.num.min(s.rot,n-1)]
+    if coat == 0 { .None } else { .Some(coat) }
+}
+
 fn mat_gather(mut m:MatScene,showing:Vec<Showing>) -> MatWorld needs { std.sys.Fs,std.tasks.Tasks } {
     let copies = Map.new<u32,u64>()
-    for s in showing { copies.insert(s.view,s.copies) }
+    let looks = Map.new<u32,u64>()
+    for s in showing {
+        copies.insert(s.view,s.copies)
+        if rotten_look(m,s) is .Some(coat) { looks.insert(s.view,coat) }
+    }
     copies.insert(SCENERY,1)
     let ids:Vec<u64> = []
     for p in m.pieces {
@@ -186,6 +178,7 @@ fn mat_gather(mut m:MatScene,showing:Vec<Showing>) -> MatWorld needs { std.sys.F
         for c in p.coats { ids.push(c) }
         if p.lit != 0 { ids.push(p.lit) }
     }
+    for coat in looks.values_view() { ids.push(coat) }
     load_sheens(mut m,ids)
     let out = MatWorld {}
     let known = Map.new<u64,u32>()
@@ -209,7 +202,7 @@ fn mat_gather(mut m:MatScene,showing:Vec<Showing>) -> MatWorld needs { std.sys.F
             for k in 0..g.sections.len() {
                 let part = g.sections[k]
                 if part.topology != 0 { continue }
-                let coat = p.coats[std.num.min(k,p.coats.len()-1)]
+                let coat = looks.lookup(p.view) ?? p.coats[std.num.min(k,p.coats.len()-1)]
                 let .Some(s) = m.sheens.lookup(coat) else { continue }
                 if !known.contains(coat) { known.insert(coat,out.sheens.len().to_u32()); out.sheens.push(s) }
                 let sheen = known.lookup(coat) ?? 0
@@ -497,35 +490,58 @@ fn mat_eye(m:MatScene,w:u64,h:u64) -> MatAim {
     a
 }
 
-/// Draw the inventory. The copies of `fan`'s group are `open` (0 to 1) of the way to where they fan out to.
-pub fn draw_mat(mut m:MatScene,showing:Vec<Showing>,w:u64,h:u64,fan:u32,open:f32) -> MatFrame needs { std.sys.Fs,std.tasks.Tasks } {
+/// Draw the inventory into `f`. While only a few things move, only their part of the picture is drawn again, and shadows
+/// wait until they lie still. True when anything was drawn.
+pub fn draw_mat(mut m:MatScene,mut f:MatFrame,showing:Vec<Showing>,w:u64,h:u64,motion:Motion,still:bool) -> bool needs { std.sys.Fs,std.tasks.Tasks } {
     let kept = std.mem.take(mut m.kept)
-    let from = sun_aim(m)
-    let fresh = kept.dark.is_empty() || kept.show != showing
-    if fresh {
-        kept = Kept { world:mat_gather(mut m,showing),show:showing.clone() }
-    }
-    let moved = kept.fan != fan || kept.open != open
-    if moved { turn_fan(m,mut kept.world,kept.fan,fan,open) }
-    kept.fan = fan
-    kept.open = open
-    // While a fan moves its shadow waits: it's drawn again once the fan has settled.
-    if fresh || (moved && (open <= 0.0 || open >= 1.0)) {
-        kept.dark = nearest_hits(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,true),SUN_SIDE,SUN_SIDE)
-    }
     let eye = mat_eye(m,w,h)
-    let zoom = h.to_f32()*0.5/eye.tangent
-    let hits = nearest_hits(m,kept.world,joined(kept.world,eye,w,h,false),w,h)
-    let light = Vec.filled<be.core.Vec3>(w*h,be.core.Vec3.ZERO)
+    let fresh = kept.dark.is_empty() || kept.show != showing
+    if fresh { kept = Kept { world:mat_gather(mut m,showing),show:showing.clone() } }
+    let moved = kept.motion != motion
+    let part = Window { x:0,y:0,w,h }
+    if moved {
+        let box = move_pieces(m,mut kept.world,kept.motion,motion,eye,w,h)
+        kept.shaded = false
+        kept.motion = motion.clone()
+        if !fresh && !still && f.w == w && f.h == h { part = box }
+    }
+    let shade = fresh || (still && !kept.shaded)
+    if !shade && !moved && f.w == w && f.h == h { m.kept = kept; return false }
+    let from = sun_aim(m)
+    if shade {
+        kept.dark = nearest_hits(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,true),SUN_SIDE,SUN_SIDE)
+        kept.shaded = still
+    }
+    if f.w != w || f.h != h { f = MatFrame { w,h,px:Vec.filled<u32>(w*h,0),who:Vec.filled<u32>(w*h,SCENERY) } }
+    if part.w > 0 && part.h > 0 { draw_part(mut m,kept,mut f,part,from,eye) }
+    m.kept = kept
+    true
+}
+
+fn draw_part(mut m:MatScene,kept:Kept,mut f:MatFrame,part:Window,from:MatAim,eye:MatAim) needs { std.tasks.Tasks } {
+    let flats = joined(kept.world,eye,f.w,f.h,false)
+    for i in 0..flats.len() {
+        flats[i].top -= part.y.to_f32()
+        flats[i].low -= part.y.to_f32()
+        for k in 0..3 { flats[i].x[k] -= part.x.to_f32(); flats[i].y[k] -= part.y.to_f32() }
+    }
+    let hits = nearest_hits(m,kept.world,flats,part.w,part.h)
+    let light = Vec.filled<be.core.Vec3>(part.w*part.h,be.core.Vec3.ZERO)
+    let zoom = f.h.to_f32()*0.5/eye.tangent
     let scene:view MatScene = m
-    std.tasks.par_for_chunks_mut(mut light,w*8,{ strip,mut out =>
-        for k in 0..out.len() { out[k] = lit_point(scene,kept.world,hits[strip*w*8+k],kept.dark,from,eye.eye,zoom) }
+    std.tasks.par_for_chunks_mut(mut light,part.w*8,{ strip,mut out =>
+        for k in 0..out.len() { out[k] = lit_point(scene,kept.world,hits[strip*part.w*8+k],kept.dark,from,eye.eye,zoom) }
     })
     if m.gain == 0.0 { m.gain = mat_exposure(light) }
-    let who = Vec.with_capacity<u32>(w*h)
-    for hit in hits { who.push(if hit.id == BLANK { SCENERY } else { kept.world.tiles[hit.id.to_u64()].view }) }
-    m.kept = kept
-    MatFrame { w,h,px:finish_film(light,w,h,m.gain,m.lut),who }
+    let px = finish_film(light,part,f.w,f.h,m.gain,m.lut)
+    for y in 0..part.h {
+        for x in 0..part.w {
+            let hit = hits[y*part.w+x]
+            let to = (part.y+y)*f.w+part.x+x
+            f.px[to] = px[y*part.w+x]
+            f.who[to] = if hit.id == BLANK { SCENERY } else { kept.world.tiles[hit.id.to_u64()].view }
+        }
+    }
 }
 
 // The numbers of the original's Post_Inventory settings.
@@ -557,19 +573,19 @@ fn mat_exposure(light:Vec<be.core.Vec3>) -> f32 {
 // John Hable's mat_film curve with the settings' black and white points.
 fn mat_film(x:f32) -> f32 { (x*(0.2*x+0.24*0.29)+0.272*0.02)/(x*(0.2*x+0.29)+0.272*0.3)-0.02/0.3 }
 
-fn finish_film(light:Vec<be.core.Vec3>,w:u64,h:u64,gain:f32,lut:Vec<u32>) -> Vec<u32> needs { std.tasks.Tasks } {
+fn finish_film(light:Vec<be.core.Vec3>,part:Window,w:u64,h:u64,gain:f32,lut:Vec<u32>) -> Vec<u32> needs { std.tasks.Tasks } {
     let white = 1.0/mat_film(5.3)
     let curve = Vec.with_capacity<f32>(4097)
     for i in 0..4097 {
         let x = i.to_f32()/256.0
         curve.push(be.core.pow(be.core.saturate(mat_film(x*white)*white),0.4545))
     }
-    let out = Vec.filled<u32>(w*h,0)
-    std.tasks.par_for_chunks_mut(mut out,w*16,{ strip,mut row =>
+    let out = Vec.filled<u32>(part.w*part.h,0)
+    std.tasks.par_for_chunks_mut(mut out,part.w*16,{ strip,mut row =>
         for k in 0..row.len() {
-            let c = light[strip*w*16+k]
-            let dx = ((k%w).to_f32()/w.to_f32()-0.5)*0.951
-            let dy = ((strip*16+k/w).to_f32()/h.to_f32()-0.5)*0.951
+            let c = light[strip*part.w*16+k]
+            let dx = ((part.x+k%part.w).to_f32()/w.to_f32()-0.5)*0.951
+            let dy = ((part.y+strip*16+k/part.w).to_f32()/h.to_f32()-0.5)*0.951
             let g = gain*POST_GAIN*(1.0-dx*dx-dy*dy)*256.0
             let r:[f32;3] = [curve[be.core.clamp(c.x*g,0.0,4096.0).to_u64()],curve[be.core.clamp(c.y*g,0.0,4096.0).to_u64()],curve[be.core.clamp(c.z*g,0.0,4096.0).to_u64()]]
             row[k] = graded(r,lut)
@@ -596,4 +612,11 @@ fn graded(c:[f32;3],lut:Vec<u32>) -> u32 {
         for k in 0..3 { out[k] = c[k]*0.482+sum[k]*0.518 }
     }
     0xff000000 | (out[0]*255.0+0.5).to_u32() | ((out[1]*255.0+0.5).to_u32() << 8) | ((out[2]*255.0+0.5).to_u32() << 16)
+}
+
+test "meat looks as rotten as it is, and everything else as it always does" {
+    let m = plain_scene([(123u64,false),(57,false)])
+    m.views[0].rots = [5,6,7]
+    assert rotten_look(m,Showing { view:0,rot:2 }) == .Some(7) && rotten_look(m,Showing { view:0,rot:6 }) == .Some(7) && rotten_look(m,Showing { view:0,rot:1 }) == .Some(6)
+    assert rotten_look(m,Showing { view:0 }).is_none() && rotten_look(m,Showing { view:1,rot:2 }).is_none()
 }

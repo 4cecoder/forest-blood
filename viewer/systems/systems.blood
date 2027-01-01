@@ -19,6 +19,7 @@ fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.
 fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let moved = step_scene(mut ui,mut g,dt)
     if scene_busy(g) { step_noises(mut ui,mut g,dt); return true }
+    moved = step_bag(mut ui,mut g,dt) || moved
     moved = step_care(mut ui,mut g,dt) || moved
     moved = step_building(mut ui,mut g,dt) || moved
     moved = step_things(mut ui,mut g,dt) || moved
@@ -53,4 +54,4 @@ fn save_systems(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
 }
 
 /// More of the state for tools/play: each gives "" or a piece like `,"name":{...}`.
-fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_sound(ui)}${trace_story(ui,g)}${trace_wood(ui,g)}" }
+fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_bag(g)}${trace_sound(ui)}${trace_story(ui,g)}${trace_wood(ui,g)}" }

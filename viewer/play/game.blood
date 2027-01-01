@@ -91,7 +91,7 @@ fn open_over(mut ui:Ui,mut g:Game,mut world:be.raster.Target,what:Over) -> Optio
     }
     let end:Option<After> = match what {
         .Pause => match run_pause(mut ui) { .Resume => .None, .Title => .Some(.Title), .Leave => .Some(.Leave) },
-        .Bag => if run_inventory(mut ui,mut g.bag,mut g.vitals,g.data) { .None } else { .Some(.Leave) },
+        .Bag => if run_inventory(mut ui,mut g) { .None } else { .Some(.Leave) },
         .Book => if run_book(mut ui,g.vitals,g.data) { .None } else { .Some(.Leave) },
         .Save => match run_slots(mut ui,g.run.shared,true,g.run.slot) {
             .Use { slot } => { g.run.slot = .Some(slot); save_game(ui,mut g,world); .None }

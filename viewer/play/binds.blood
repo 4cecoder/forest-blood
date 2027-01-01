@@ -14,6 +14,7 @@ const ACT_JUMP:u64 = 6
 const ACT_RUN:u64 = 7
 const ACT_CROUCH:u64 = 8
 const ACT_TAKE:u64 = 9
+const ACT_DROP:u64 = 10
 const ACT_REST:u64 = 11
 const ACT_SAVE:u64 = 12
 const ACT_LIGHTER:u64 = 13
@@ -24,7 +25,7 @@ const ACT_BUILD:u64 = 23
 const KEY_COLUMNS:[f32;3] = [-183.0,202.0,587.0]
 
 /// Actions that do something. The rest keep their keys for the day they do.
-fn works(action:u64) -> bool { action == ACT_INVENTORY || action == ACT_BOOK || (action >= ACT_AHEAD && action <= ACT_TAKE) || action == ACT_REST || action == ACT_LIGHTER || action == ACT_CRAFT || action == ACT_ROTATE || action == ACT_BUILD || action == ACT_SAVE }
+fn works(action:u64) -> bool { action == ACT_INVENTORY || action == ACT_BOOK || (action >= ACT_AHEAD && action <= ACT_DROP) || action == ACT_REST || action == ACT_LIGHTER || action == ACT_CRAFT || action == ACT_ROTATE || action == ACT_BUILD || action == ACT_SAVE }
 
 fn actions() -> Vec<Action> {
     let rows:[(str,u64,f32);25] = [("INVENTORY",0,149.0),("SURVIVAL GUIDE",0,99.0),("    FORWARD",0,1.0),("    BACKWARD",0,-49.0),

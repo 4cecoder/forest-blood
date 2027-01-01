@@ -1,0 +1,30 @@
+namespace forest.rules
+
+// How a group of copies fans out under the pointer and comes back: inventoryItemSpreadSetup.
+
+/// Seconds that the way out or back takes.
+pub const FAN_SECONDS:f32 = 0.5
+
+/// What is left of the way after `t` seconds, 1 to 0. Each frame the original goes a share of what is left, and that
+/// share grows from nothing to all of it in half a second; this is that product at its 60 frames a second.
+pub fn fan_rest(t:f32) -> f32 {
+    let u = be.core.saturate(t/FAN_SECONDS)
+    if u >= 1.0 { return 0.0 }
+    let left = 1.0-u
+    be.core.exp2(30.0*(-left*be.core.log2(left)-u*1.44269504))
+}
+
+/// Seconds after the pointer has left until a group starts back: a single thing, a group, and one in which each copy
+/// moves alone.
+pub fn fan_waits(alone:bool,single:bool) -> f32 { if alone { 0.15 } else if single { 0.1 } else { 0.25 } }
+
+test "a fan follows the original's frames" {
+    assert fan_rest(0.0) == 1.0 && fan_rest(0.5) == 0.0 && fan_rest(9.0) == 0.0
+    // Frame by frame, as the original does it.
+    let left:f32 = 1.0
+    for k in 1..16 {
+        left *= 1.0-k.to_f32()/30.0
+        assert be.core.abs(left-fan_rest((k.to_f32()+0.5)/60.0)) < 0.03
+    }
+    assert fan_waits(true,true) == 0.15 && fan_waits(false,true) == 0.1 && fan_waits(false,false) == 0.25
+}

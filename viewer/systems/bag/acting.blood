@@ -1,0 +1,193 @@
+namespace viewer
+
+// What the buttons do to the thing under the pointer. The left one acts when it comes up: it eats, drinks, equips or opens,
+// once, and nothing in the original's bag has to be held for that. The right one acts as it goes down and goes on while it's
+// held: one thing to the mat or back, then ever more.
+
+enum Deed { Nothing, Close, Read }
+
+/// The book, a special item that this engine opens.
+const BOOK_ITEM:u64 = 74
+
+fn fact_at(m:forest.host.MatScene,item:u64) -> Option<u64> { forest.rules.fact_of(m.catalog,item) }
+
+fn used_up(mut d:OpenBag,how:forest.rules.Used) {
+    d.cues.push(match how { .Eaten => .Eat, .Drunk => .Drink, .Nothing => .Back })
+    if how != .Nothing { d.stale = true }
+    d.dirty = true
+}
+
+/// The left button came up over a thing.
+fn lift_left(mut m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,mut body:forest.rules.Vitals) -> Deed {
+    let h = d.held
+    let .Some(i) = fact_at(m,h.item) else { return .Nothing }
+    if d.fitting.is_some() { return .Nothing }
+    // What is in hand already is ready: back to the game with it.
+    if h.at == .Hand { return if m.catalog.items[i].stays { .Nothing } else { .Close } }
+    let kinds = m.catalog.items[i].kinds
+    if h.at == .Bag && forest.rules.usable(m.catalog,bag,h.item,h.nth,false) {
+        let how = forest.rules.use_copy(m.catalog,mut bag,mut body,h.item,h.nth)
+        if how != .Nothing { forest.host.hide_last(m.views,mut m.order,d.hot) }
+        used_up(mut d,how)
+        return .Nothing
+    }
+    if kinds & forest.unity.KIND_EQUIPMENT != 0 {
+        if h.at == .Mat && !m.views[d.hot.to_u64()].equips { return .Nothing }
+        if m.catalog.items[i].stays && h.at == .Bag {
+            // Time stands still, so what is put on without closing is on at once.
+            if !forest.rules.equipped(bag,h.item) && forest.rules.equip_item(m.catalog,mut bag,h.item,false) { d.cues.push(.Equip); d.stale = true }
+            return .Nothing
+        }
+        if forest.rules.equip_soon(m.catalog,mut bag,h.item,h.at == .Mat,h.nth) { d.cues.push(.Equip) }
+        // Also when the hand is still busy, as in the original.
+        return .Close
+    }
+    if kinds & forest.unity.KIND_SPECIAL != 0 {
+        if h.item == BOOK_ITEM { return .Read }
+        d.say = "${name_of(m,h.item)} DOES NOTHING YET IN THIS ENGINE"
+        d.dirty = true
+    }
+    .Nothing
+}
+
+/// The right button went down on a thing.
+fn press_right(mut m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,mut body:forest.rules.Vitals,now:u64) {
+    let h = d.held
+    d.gripped = now
+    d.grip = forest.rules.Grip { down:true }
+    let .Some(i) = fact_at(m,h.item) else { return }
+    if d.fitting.is_some() { return }
+    if h.at == .Hand { if forest.rules.put_away(mut bag,m.catalog.items[i].slot) { d.cues.push(.Take); d.stale = true }; return }
+    if h.at == .Bag && forest.rules.usable(m.catalog,bag,h.item,h.nth,true) {
+        let before = forest.rules.count_of(bag.owned,h.item)
+        let how = forest.rules.use_copy(m.catalog,mut bag,mut body,h.item,h.nth)
+        if forest.rules.count_of(bag.owned,h.item) < before { forest.host.hide_last(m.views,mut m.order,d.hot) }
+        used_up(mut d,how)
+        // The words about a skin come again once it has been drunk from.
+        d.info = false
+        d.hot_since = now
+        return
+    }
+    if h.at == .Bag && !storable(m,h.item) {
+        if forest.rules.droppable(m.catalog,bag,h.item,h.nth) && forest.rules.take_copy(mut bag,h.item,.Bag,h.nth) {
+            forest.host.hide_last(m.views,mut m.order,d.hot)
+            d.cues.push(.Drop)
+            d.stale = true
+        }
+        return
+    }
+    let n = forest.rules.grip(mut d.grip,grip_key(h),h.bonus)
+    move_held(mut m,mut d,mut bag,if m.views[d.hot.to_u64()].whole { 1000 } else if d.batch { forest.rules.GRIP_BATCH } else { n })
+    d.batched = now
+}
+
+/// The right button is still down.
+fn hold_right(mut m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,now:u64) {
+    if !gripping(d) { return }
+    let more = forest.rules.grip_more(mut d.grip,since(d.gripped,now))
+    if d.batch {
+        if now < d.batched+MAT_FRAME_NS { return }
+        d.batched = now
+        more = forest.rules.GRIP_BATCH
+    }
+    if more > 0 { move_held(mut m,mut d,mut bag,more) }
+}
+
+fn storable(m:forest.host.MatScene,item:u64) -> bool {
+    let .Some(i) = fact_at(m,item) else { return false }
+    m.catalog.items[i].kinds & forest.unity.KIND_MATERIAL != 0 && m.catalog.items[i].slot < 2
+}
+
+fn move_held(mut m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,amount:u64) {
+    let h = d.held
+    let n = amount
+    if h.at == .Bag { n = std.num.min(n,std.u64.saturating_sub(mat_room(m,h.item),forest.rules.count_of(bag.mat,h.item))) }
+    if n == 0 || forest.rules.move_alike(mut bag,h.item,h.nth,n,h.at) == 0 { return }
+    if h.at == .Bag { forest.host.hide_last(m.views,mut m.order,d.hot) }
+    d.cues.push(.Take)
+    d.stale = true
+}
+
+/// How many of an item the mat takes: a pile's limit, or one for each of its places there.
+fn mat_room(m:forest.host.MatScene,item:u64) -> u64 {
+    let out:u64 = 0
+    for v in m.order {
+        let it = m.views[v.to_u64()]
+        if it.craft && it.item == item { if it.many { return std.num.max(it.most,1) }; out += 1 }
+    }
+    out
+}
+
+/// Turn the cog.
+fn turn_cog(m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,mut body:forest.rules.Vitals,now:u64) {
+    if d.fitting.is_some() { return }
+    let .Some(made) = forest.rules.craft_ready(m.catalog,mut bag,mut body) else { return }
+    d.cues.push(.Craft)
+    d.stale = true
+    d.angle = 0.0
+    if made.fitting is .Some(f) { d.fitting = .Some(f); d.before = now }
+    else if !made.to_bag { d.jump = .Some(Jump { item:made.product,since:now }) }
+}
+
+/// Everything goes back from the mat.
+fn sweep_mat(mut d:OpenBag,mut bag:forest.rules.Satchel) {
+    if bag.mat.is_empty() || d.fitting.is_some() { return }
+    forest.rules.clear_mat(mut bag)
+    d.cues.push(.Drop)
+    d.stale = true
+}
+
+// Two sticks that fan out, and a stone that lies alone.
+priv fn bag_sample() -> forest.host.MatScene {
+    let m = forest.host.plain_scene([(57u64,false),(57,false),(53,false),(57,true),(1,false),(2,false),(90,false)])
+    m.views[0].fan = 0
+    m.views[1].fan = 0
+    m.views[1].member = 1
+    m.fans = [forest.host.FanKind { alone:false,single:false,least:0 }]
+    m.catalog.items = [bag_fact(57,4,10),bag_fact(53,4,5),bag_fact(1,9,1),bag_fact(2,8,5),bag_fact(90,16,3)]
+    m.catalog.items[3].used = [forest.unity.Effect { kind:1,amount:0.2 }]
+    m
+}
+priv fn bag_fact(id:u64,kinds:u64,most:u64) -> forest.unity.ItemFact { forest.unity.ItemFact { id,name:"",kinds,most,slot:0,stays:false,used:[] } }
+
+priv fn desk_on(m:forest.host.MatScene,bag:forest.rules.Satchel,view:u32) -> OpenBag {
+    let d = OpenBag { before:0,lived:0,shows:forest.host.showing(m.views,m.order,bag) }
+    point_to(m,mut d,bag,view,0)
+    d
+}
+
+test "the right button moves one at once and four more after 0.35 seconds, never past the pile's limit" {
+    let m = bag_sample()
+    m.views[3].many = true
+    m.views[3].most = 7
+    let bag = forest.rules.Satchel { owned:[forest.unity.Stock { item:57,quantity:9 }] }
+    let body = forest.rules.Vitals {}
+    let d = desk_on(m,bag,0)
+    press_right(mut m,mut d,mut bag,mut body,0)
+    assert forest.rules.count_of(bag.mat,57) == 1 && m.order[0] == 1
+    hold_right(mut m,mut d,mut bag,340000000)
+    assert forest.rules.count_of(bag.mat,57) == 1
+    hold_right(mut m,mut d,mut bag,360000000)
+    assert forest.rules.count_of(bag.mat,57) == 5
+    hold_right(mut m,mut d,mut bag,710000000)
+    assert forest.rules.count_of(bag.mat,57) == 7
+    d = desk_on(m,bag,3)
+    d.batch = true
+    press_right(mut m,mut d,mut bag,mut body,0)
+    assert bag.mat.is_empty() && forest.rules.count_of(bag.owned,57) == 9
+}
+
+test "the left button eats one and leaves the bag open, equips and closes, and does nothing to a stick" {
+    let m = bag_sample()
+    let bag = forest.rules.Satchel { owned:[forest.unity.Stock { item:57,quantity:1 },forest.unity.Stock { item:1,quantity:1 },forest.unity.Stock { item:2,quantity:2 }] }
+    let body = forest.rules.Vitals { fullness:0.1 }
+    let d = desk_on(m,bag,0)
+    assert lift_left(mut m,mut d,mut bag,mut body) is .Nothing && bag.hands.is_empty()
+    d = desk_on(m,bag,5)
+    m.catalog.items[3].used = [forest.unity.Effect { kind:3,amount:0.2 }]
+    assert lift_left(mut m,mut d,mut bag,mut body) is .Nothing
+    assert forest.rules.count_of(bag.owned,2) == 1 && d.cues[0] == .Eat
+    d = desk_on(m,bag,4)
+    m.catalog.items[2].kinds = 1
+    assert lift_left(mut m,mut d,mut bag,mut body) is .Close && forest.rules.equipped(bag,1)
+}

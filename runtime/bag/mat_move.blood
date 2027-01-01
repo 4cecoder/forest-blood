@@ -1,0 +1,182 @@
+namespace forest.host
+
+// What moves on the mat while the rest lies still: groups that fan out under the pointer, a fresh thing that jumps off the
+// crafting mat, a weapon that is held up while parts go on, and the cog that turns. Times are in rules/bag/.
+
+/// A group, or only one copy of it, on its way to where it fans out to: `open` 0 to 1.
+@derive(Copy, Eq)
+pub struct Spread { pub fan:u32, pub member:u32 = 0xffffffff, pub open:f32 }
+/// A copy that something carries about, in the world's own metres.
+@derive(Copy, Eq)
+pub struct Lift { pub view:u32, pub by:be.core.Float4x4 }
+@derive(Eq)
+pub struct Motion { pub spreads:Vec<Spread> = [], pub lifts:Vec<Lift> = [] }
+
+/// How a group fans: see `forest.unity.Fan`.
+@derive(Copy)
+pub struct FanKind { pub alone:bool, pub single:bool, pub least:u64 }
+
+fn place_of(m:MatScene,p:Piece,motion:Motion) -> be.core.Float4x4 {
+    let out = p.place
+    for k in 0..p.movers.len() {
+        let v = m.movers[p.movers[p.movers.len()-1-k].to_u64()]
+        for s in motion.spreads {
+            if s.fan != v.fan || s.open <= 0.0 || (s.member != BLANK && s.member != v.member) { continue }
+            out = v.home.mul(ease(v.start,v.goal,s.open)).mul(v.start.inverse()).mul(v.home.inverse()).mul(out)
+        }
+    }
+    for l in motion.lifts { if l.view == p.view { out = l.by.mul(out) } }
+    out
+}
+
+fn stirred(m:MatScene,p:Piece,motion:Motion) -> bool {
+    for l in motion.lifts { if l.view == p.view { return true } }
+    for k in p.movers {
+        let v = m.movers[k.to_u64()]
+        for s in motion.spreads { if s.fan == v.fan && (s.member == BLANK || s.member == v.member) { return true } }
+    }
+    false
+}
+
+/// A part of the picture: from `x`,`y`, `w` by `h` pixels.
+@derive(Copy, Eq)
+struct Window { x:u64, y:u64, w:u64, h:u64 }
+
+// Move what moves, or moved before, and give the part of the picture that it covered and covers now.
+fn move_pieces(m:MatScene,mut world:MatWorld,was:Motion,now:Motion,eye:MatAim,w:u64,h:u64) -> Window {
+    let box:[f32;4] = [1.0e9,1.0e9,-1.0e9,-1.0e9]
+    for s in world.spans {
+        let p = m.pieces[s.piece.to_u64()]
+        if !stirred(m,p,was) && !stirred(m,p,now) { continue }
+        let .Some(g) = m.shapes.get_view(p.mesh) else { continue }
+        let place = place_of(m,p,now)
+        if s.copy > 0 { place = strewn(m.views[p.view.to_u64()],s.copy.to_u64()).mul(place) }
+        let mirrored = place.determinant() < 0.0
+        for k in 0..g.positions.len() {
+            let at = s.base.to_u64()+k
+            stretch_over(mut box,world.nails[at].p,eye,w,h)
+            world.nails[at] = nail(g,k,place,mirrored)
+            stretch_over(mut box,world.nails[at].p,eye,w,h)
+        }
+    }
+    let x = be.core.clamp(box[0]-2.0,0.0,w.to_f32()).to_u64()
+    let y = be.core.clamp(box[1]-2.0,0.0,h.to_f32()).to_u64()
+    Window { x,y,w:std.u64.saturating_sub(be.core.clamp(box[2]+3.0,0.0,w.to_f32()).to_u64(),x),h:std.u64.saturating_sub(be.core.clamp(box[3]+3.0,0.0,h.to_f32()).to_u64(),y) }
+}
+
+fn stretch_over(mut box:[f32;4],p:be.core.Vec3,eye:MatAim,w:u64,h:u64) {
+    let d = p.sub(eye.eye)
+    let away = d.dot(eye.ahead)
+    let zoom = h.to_f32()*0.5/eye.tangent
+    // Something at the camera covers everything.
+    if away < 0.2 { box = [0.0,0.0,w.to_f32(),h.to_f32()]; return }
+    let x = w.to_f32()*0.5+d.dot(eye.right)/away*zoom
+    let y = h.to_f32()*0.5-d.dot(eye.up)/away*zoom
+    box = [be.core.min(box[0],x),be.core.min(box[1],y),be.core.max(box[2],x),be.core.max(box[3],y)]
+}
+
+// Turn by an angle about an axis through a point.
+fn turned_about(at:be.core.Vec3,axis:be.core.Vec3,angle:f32) -> be.core.Float4x4 {
+    let a = mat_unit(axis)
+    let c = be.core.cos(angle)
+    let s = be.core.sin(angle)
+    let t = 1.0-c
+    let spin = be.core.Float4x4 { c0:be.core.Float4 { x:t*a.x*a.x+c,y:t*a.x*a.y+s*a.z,z:t*a.x*a.z-s*a.y,w:0.0 },
+        c1:be.core.Float4 { x:t*a.x*a.y-s*a.z,y:t*a.y*a.y+c,z:t*a.y*a.z+s*a.x,w:0.0 },
+        c2:be.core.Float4 { x:t*a.x*a.z+s*a.y,y:t*a.y*a.z-s*a.x,z:t*a.z*a.z+c,w:0.0 },c3:be.core.Float4 { x:0.0,y:0.0,z:0.0,w:1.0 } }
+    be.core.Float4x4.translate(at).mul(spin).mul(be.core.Float4x4.translate(at.neg()))
+}
+
+/// The cog turns about its own upright axis.
+pub fn cog_lift(m:MatScene,angle:f32) -> Lift {
+    let r = m.views[m.cog.to_u64()].root
+    Lift { view:m.cog,by:turned_about(r.transform(be.core.Vec3.ZERO),r.rotate(be.core.Vec3.new(0.0,1.0,0.0)),angle) }
+}
+
+/// Seconds that a fresh thing jumps about over the mat: the clip "jump" is let play this long.
+pub const JUMP_SECONDS:f32 = 1.3
+// The node that the clip moves, and the clip itself: seconds, metres up, and degrees about an axis that hardly changes.
+const JUMP_AT:be.core.Vec3 = be.core.Vec3 { x:-496.04,y:139.91,z:165.5 }
+const JUMP_AXIS:be.core.Vec3 = be.core.Vec3 { x:0.75,y:0.08,z:-0.66 }
+const JUMPS:[[f32;3];20] = [[0.0,0.0,0.0],[0.033,0.08,7.3],[0.067,0.162,15.5],[0.1,0.241,22.1],[0.133,0.31,24.5],[0.2,0.394,22.6],[0.3,0.481,17.2],[0.4,0.524,10.2],
+    [0.467,0.53,5.2],[0.5,0.527,0.0],[0.6,0.497,-8.5],[0.7,0.437,-13.9],[0.767,0.383,-15.3],[0.833,0.295,-14.6],[0.9,0.122,-13.0],[0.933,0.046,-7.5],[0.967,0.039,7.6],[1.03,0.06,3.0],[1.12,0.045,-2.0],[1.27,0.0,0.0]]
+
+/// A fresh thing, `t` seconds after the cog made it.
+pub fn jump_lift(view:u32,t:f32) -> Lift {
+    let k:u64 = 0
+    while k+2 < JUMPS.len() && t > JUMPS[k+1][0] { k += 1 }
+    let a = JUMPS[k]
+    let b = JUMPS[k+1]
+    let part = be.core.saturate((t-a[0])/(b[0]-a[0]))
+    let up = a[1]+(b[1]-a[1])*part
+    let tilt = (a[2]+(b[2]-a[2])*part)*0.01745329252
+    Lift { view,by:be.core.Float4x4.translate(be.core.Vec3.new(0.0,up,0.0)).mul(turned_about(JUMP_AT,JUMP_AXIS,tilt)) }
+}
+
+// Where the cog holds a weapon up for its parts.
+const HELD_AT:be.core.Vec3 = be.core.Vec3 { x:-496.01,y:141.04,z:165.02 }
+
+/// A weapon on its way up to where parts are put on, `up` 0 to 1, and turned about its length.
+pub fn fitting_lift(m:MatScene,view:u32,up:f32,turn:f32) -> Lift {
+    let (middle,along) = length_of(m,view)
+    let by = turned_about(middle,along,turn)
+    Lift { view,by:be.core.Float4x4.translate(HELD_AT.sub(middle).scale(up)).mul(by) }
+}
+
+// The middle of a copy and the way it's longest, from the corners of its meshes.
+fn length_of(m:MatScene,view:u32) -> (be.core.Vec3,be.core.Vec3) {
+    let all:Vec<be.core.Vec3> = []
+    for p in m.pieces { if p.view == view { if m.shapes.get_view(p.mesh) is .Some(g) { for v in g.positions { all.push(p.place.transform(xyz(v))) } } } }
+    let root = m.views[view.to_u64()].root.transform(be.core.Vec3.ZERO)
+    if all.is_empty() { return (root,be.core.Vec3.new(1.0,0.0,0.0)) }
+    let sum = be.core.Vec3.ZERO
+    for p in all { sum = sum.add(p.sub(root)) }
+    let middle = root.add(sum.scale(1.0/all.len().to_f32()))
+    let along = be.core.Vec3.new(0.7,0.1,0.7)
+    // Each round draws it nearer to the longest way.
+    for _ in 0..12 {
+        let next = be.core.Vec3.ZERO
+        for p in all { let d = p.sub(middle); next = next.add(d.scale(d.dot(along))) }
+        if next.length() < 1.0e-9 { break }
+        along = mat_unit(next)
+    }
+    (middle,along)
+}
+
+test "a jump starts and ends where the thing lies, and is highest half a second on" {
+    let p = JUMP_AT
+    assert jump_lift(3,0.0).by.transform(p).sub(p).length() < 0.001 && jump_lift(3,JUMP_SECONDS).by.transform(p).sub(p).length() < 0.001
+    let top = jump_lift(3,0.467).by.transform(p)
+    assert be.core.abs(top.y-p.y-0.53) < 0.001
+    for k in 0..26 { assert jump_lift(3,k.to_f32()*0.05).by.transform(p).y <= top.y+0.001 }
+}
+
+test "a turn goes about its own point, by its angle" {
+    let at = be.core.Vec3.new(2.0,3.0,4.0)
+    let t = turned_about(at,be.core.Vec3.new(0.0,2.0,0.0),1.57079632679)
+    assert t.transform(at).sub(at).length() < 0.0001
+    assert t.transform(at.add(be.core.Vec3.new(1.0,0.0,0.0))).sub(at.add(be.core.Vec3.new(0.0,0.0,-1.0))).length() < 0.0001
+}
+
+test "a window covers what moved, and no more than the picture" {
+    let eye = mat_aim(be.core.Float4x4.IDENTITY,60.0)
+    let box:[f32;4] = [1.0e9,1.0e9,-1.0e9,-1.0e9]
+    stretch_over(mut box,eye.eye.add(eye.ahead.scale(2.0)),eye,200,100)
+    assert box[0] == 100.0 && box[1] == 50.0 && box[2] == 100.0
+    stretch_over(mut box,eye.eye.add(eye.ahead.scale(2.0)).add(eye.right.scale(1.0)),eye,200,100)
+    assert box[0] == 100.0 && box[2] > 130.0 && box[2] < 150.0
+    stretch_over(mut box,eye.eye.sub(eye.ahead),eye,200,100)
+    assert box[0] == 0.0 && box[3] == 100.0
+}
+
+/// A mat with nothing to draw, for tests: items, and whether each lies on the crafting side.
+fn plain_scene(list:Vec<(u64,bool)>) -> MatScene {
+    let none = be.core.Vec3.ZERO
+    let m = MatScene { store:Store { data:"",name:"",at:forest.unity.Contents { spots:Map.new<u64,forest.unity.Spot>(),start:0 } },wide:mat_aim(be.core.Float4x4.IDENTITY,60.0),
+        narrow:none,sun:none,sunlight:none,catalog:forest.rules.Catalog { items:[],recipes:[],tips:[],starting:[] } }
+    for (item,craft) in list {
+        m.order.push(m.views.len().to_u32())
+        m.views.push(MatView { item,craft,many:false,most:1,equips:false,root:be.core.Float4x4.IDENTITY,source:0 })
+    }
+    m
+}

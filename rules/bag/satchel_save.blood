@@ -1,0 +1,74 @@
+namespace forest.rules
+
+// The satchel as text, for a save.
+
+@derive(std.Json)
+struct SatchelFile { version:u64, owned:Vec<forest.unity.Stock>, mat:Vec<forest.unity.Stock>, hands:Vec<forest.unity.Stock>,
+    marks:Vec<Mark> = [], grown:Vec<Grown> = [], felt:Vec<u64> = [] }
+
+/// What is on its way into a hand is kept as held.
+pub fn satchel_text(s:Satchel) -> str {
+    let hands = s.hands.clone()
+    if s.due is .Some(d) { if d.item != 0 { hands.push(forest.unity.Stock { item:d.slot,quantity:d.item }) } }
+    std.json.encode(SatchelFile { version:2,owned:s.owned.clone(),mat:s.mat.clone(),hands,marks:s.marks.clone(),grown:s.grown.clone(),felt:s.felt.clone() })
+}
+
+/// Read a kept satchel. None unless every item is known, within its limit and, in hand, in the slot it fits. The first
+/// version had no marks.
+pub fn read_satchel(c:Catalog,text:str) -> Option<Satchel> {
+    let .Ok(f) = (try std.json.decode<SatchelFile>(text)) else { return .None }
+    if f.version < 1 || f.version > 2 || f.owned.len() > 1000 || f.mat.len() > 1000 || f.hands.len() > 8 || f.marks.len() > 4000 || f.grown.len() > 1000 || f.felt.len() > 8 { return .None }
+    let s = Satchel { felt:f.felt }
+    for h in f.hands {
+        let .Some(i) = fact_of(c,h.quantity) else { return .None }
+        if (c.items[i].kinds & forest.unity.KIND_EQUIPMENT) == 0 || c.items[i].slot != h.item || in_slot(s,h.item).is_some() { return .None }
+        s.hands.push(h)
+    }
+    let on_mat = f.owned.len()
+    for k in 0..on_mat+f.mat.len() {
+        let on = k >= on_mat
+        let it = if on { f.mat[k-on_mat] } else { f.owned[k] }
+        if it.quantity == 0 || it.quantity > 9999 || count_of(if on { s.mat } else { s.owned },it.item) > 0 || fact_of(c,it.item).is_none() { return .None }
+        if on { s.mat.push(it) } else { s.owned.push(it) }
+    }
+    // Only with everything in place is it known how much fits: a quiver makes room for arrows.
+    for it in s.owned { if held_of(s,it.item) > most_carried(c,s,it.item) { return .None } }
+    for it in s.mat { if held_of(s,it.item) > most_carried(c,s,it.item) { return .None } }
+    for m in f.marks { if !m.value.is_finite() || !m.age.is_finite() || m.age < 0.0 || m.rot > ROT_DRIED+2 { return .None }; s.marks.push(m) }
+    for g in f.grown { if g.count > 1000 { return .None }; s.grown.push(g) }
+    settle_marks(mut s)
+    .Some(s)
+}
+
+test "a kept satchel reads back whole, and a bad one not at all" {
+    let c = sample_catalog()
+    let s = new_satchel(c)
+    let _ = equip_item(c,mut s,4,false)
+    let _ = to_mat(mut s,1,1)
+    s.marks = [Mark { item:4,at:.Hand,bonus:BONUS_BURNING },Mark { item:1,at:.Mat,value:0.5,rot:2,age:12.25 }]
+    s.grown = [Grown { item:4,by:42,count:3 }]
+    s.felt = [4]
+    let .Some(b) = read_satchel(c,satchel_text(s)) else { assert false; return }
+    assert satchel_text(b) == satchel_text(s)
+    let head = "{\"version\":1,\"owned\":["
+    assert read_satchel(c,"${head}{\"item\":1,\"quantity\":5}],\"mat\":[],\"hands\":[]}").is_some()
+    for bad in ["{\"item\":1,\"quantity\":6}],\"mat\":[],\"hands\":[]}","{\"item\":9,\"quantity\":1}],\"mat\":[],\"hands\":[]}",
+        "{\"item\":1,\"quantity\":0}],\"mat\":[],\"hands\":[]}","{\"item\":1,\"quantity\":3}],\"mat\":[{\"item\":1,\"quantity\":3}],\"hands\":[]}",
+        "],\"mat\":[],\"hands\":[{\"item\":1,\"quantity\":4}]}","],\"mat\":[],\"hands\":[{\"item\":0,\"quantity\":1}]}"] {
+        assert read_satchel(c,"$head$bad").is_none()
+    }
+    assert read_satchel(c,"no").is_none()
+    assert b.marks == s.marks && b.grown == s.grown && b.felt == s.felt
+}
+
+test "what is being drawn is kept as held, and a bag for more of something makes room in a save" {
+    let c = sample_catalog()
+    c.items[4].holds = [cost(1,4)]
+    let s = Satchel { owned:[cost(1,9),cost(3,1),cost(5,1)],hands:[cost(0,4)] }
+    assert most_carried(c,s,1) == 9 && most_carried(c,Satchel {},1) == 5
+    assert equip_soon(c,mut s,3,false,0) && in_slot(s,0).is_none()
+    let .Some(b) = read_satchel(c,satchel_text(s)) else { assert false; return }
+    assert in_slot(b,0) == .Some(3) && count_of(b.owned,1) == 9 && count_of(b.owned,4) == 1
+    s.owned = [cost(1,9)]
+    assert read_satchel(c,satchel_text(s)).is_none()
+}

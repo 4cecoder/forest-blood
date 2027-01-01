@@ -1,0 +1,149 @@
+namespace viewer
+
+// What stands round the crafting mat: the recipes that what lies there belongs to, the keys that work there, and how far a
+// weapon has been improved.
+
+// What an improvement is called follows from its first added ingredient, as in the original.
+fn recipe_title(m:forest.host.MatScene,r:forest.unity.Recipe) -> str {
+    let name = ""
+    if forest.host.tip_of(m,r.product) is .Some(i) { name = m.catalog.tips[i].title.upper() }
+    else { for f in m.catalog.items { if f.id == r.product { name = f.name.upper() } } }
+    if r.kind == 0 { return if r.amount > 1 { "$name X${r.amount}" } else { name } }
+    for c in r.costs {
+        for f in m.catalog.items {
+            if f.id != c.item { continue }
+            match f.name {
+                "Feather" => { return "+SPEED $name" }
+                "Tooth" => { return "+DAMAGE -SPEED $name" }
+                "Booze" => { return "+DAMAGE $name" }
+                "TreeSap" => { return "STICKY $name" }
+                "Cloth" => { return "BURNING $name" }
+                "OrangePaint" => { return "ORANGE $name" }
+                "BluePaint" => { return "BLUE $name" }
+                "Battery" => { return "RECHARGED $name" }
+                "PlasticTorch" => { return "$name WITH LIGHT" }
+                _ => {}
+            }
+        }
+    }
+    for c in r.costs { if c.item != r.product { return "${name_of(m,c.item)} $name" } }
+    name
+}
+
+fn name_of(m:forest.host.MatScene,item:u64) -> str {
+    if forest.host.tip_of(m,item) is .Some(i) { return m.catalog.tips[i].title.upper() }
+    for f in m.catalog.items { if f.id == item { return f.name.upper() } }
+    ""
+}
+
+fn recipe_list(mut ui:Ui,mut mat:Mat,bag:forest.rules.Satchel) needs { std.sys.Fs } {
+    let list = forest.rules.listed(mat.scene.catalog,forest.rules.chances(mat.scene.catalog,bag))
+    let middle = ui_wide(ui)*0.5
+    for i in 0..std.num.min(list.len(),12) {
+        let at = list[i].recipe
+        let y = 360.0-60.0*i.to_f32()
+        let title = recipe_title(mat.scene,mat.scene.catalog.recipes[at])
+        let costs = mat.scene.catalog.recipes[at].costs.clone()
+        bag_stamp(mut ui,mut mat,PANEL,middle-620.0,y+30.0,460.0,60.0,.Some(PANEL_INK),1.0)
+        for k in 0..std.num.min(costs.len(),8) {
+            // The pictures end beside the title, however many there are.
+            let right = middle-395.0-45.0*(std.num.min(costs.len(),8)-1-k).to_f32()
+            // What isn't on the mat yet is faint (how faint is a guess).
+            let there = forest.rules.count_of(bag.mat,costs[k].item) >= std.num.max(costs[k].quantity,1)
+            bag_stamp(mut ui,mut mat,ITEM_KEYS+costs[k].item,right-55.0,y+27.5,55.0,55.0,.None,if there { 1.0 } else { 0.35 })
+            if costs[k].quantity > 1 {
+                let n = "${costs[k].quantity}"
+                words(mut ui,0,n,right-text_width(ui.look.regular,n,25.0),y-20.0,25.0,WHITE,1.0)
+            }
+        }
+        let size:f32 = 20.0
+        while size > 11.0 && text_width(ui.look.regular,title,size) > 215.0 { size -= 1.0 }
+        words(mut ui,0,title,middle-390.0,y,size,WHITE,1.0)
+        if !list[i].room {
+            bag_stamp(mut ui,mut mat,CROSSED,middle-608.0,y+5.0,310.0,10.0,.Some(0x9f1a1c),1.0)
+            bag_stamp(mut ui,mut mat,BAG_FULL,middle-220.0,y+27.5,55.0,55.0,.None,1.0)
+        }
+    }
+}
+
+// What can be done on the crafting mat: to the thing under the pointer, and to everything.
+fn mat_help(mut ui:Ui,mut mat:Mat,d:OpenBag) needs { std.sys.Fs } {
+    let rows:Vec<(f32,u64,str)> = []
+    if d.info && d.held.at == .Mat && d.held.item != 0 {
+        if mat.scene.views[d.hot.to_u64()].equips { rows.push((-80.0,MOUSE_LEFT,"EQUIP")) }
+        rows.push((-125.0,MOUSE_RIGHT,"REMOVE"))
+    }
+    rows.push((-170.0,KEY_C,"REMOVE ALL"))
+    let middle = ui_wide(ui)*0.5
+    let top = rows[0].0+25.0
+    bag_stamp(mut ui,mut mat,PANEL,middle+105.0,top,200.0,top+195.0,.Some(PANEL_INK),1.0)
+    for (y,picture,text) in rows {
+        if picture == KEY_C {
+            let key = key_name(ui.set.keys[ACT_DROP])
+            let size:f32 = 20.0
+            while size > 8.0 && text_width(ui.look.medium,key,size) > 36.0 { size -= 1.0 }
+            bag_stamp(mut ui,mut mat,KEY_C,middle+110.0,y+20.0,40.0,40.0,.None,1.0)
+            words(mut ui,1,key,middle+130.0-text_width(ui.look.medium,key,size)*0.5,y,size,PANEL_INK,1.0)
+        } else { bag_stamp(mut ui,mut mat,picture,middle+116.0,y+19.0,28.0,38.0,.None,1.0) }
+        words(mut ui,0,text,middle+160.0,y,20.0,WHITE,1.0)
+    }
+}
+
+// The weapon on the mat that takes parts, and the parts that would go on now.
+fn improving(m:forest.host.MatScene,d:OpenBag,bag:forest.rules.Satchel) -> Option<(u64,Option<(u64,u64)>)> {
+    if d.fitting is .Some(f) { return .Some((f.item,.None)) }
+    for g in forest.rules.chances(m.catalog,bag) {
+        let r = m.catalog.recipes[g.recipe]
+        if r.kind != 1 || !r.gains.is_empty() || forest.rules.count_of(bag.mat,r.product) == 0 { continue }
+        let more:Option<(u64,u64)> = .None
+        if forest.rules.ready_recipe(m.catalog,bag) is .Some(now) {
+            let q = m.catalog.recipes[now.recipe]
+            if q.kind == 1 && q.gains.is_empty() && q.costs.len() > 1 { more = .Some((q.costs[1].item,now.times*q.costs[1].quantity)) }
+        }
+        return .Some((r.product,more))
+    }
+    .None
+}
+
+fn draw_improving(mut ui:Ui,mut mat:Mat,d:OpenBag,bag:forest.rules.Satchel) needs { std.sys.Fs } {
+    let .Some((item,more)) = improving(mat.scene,d,bag) else { return }
+    let .Some(i) = forest.rules.fact_of(mat.scene.catalog,item) else { return }
+    let middle = ui_wide(ui)*0.5
+    // Who takes up how much of the room for parts: feathers from the left, then teeth and glass.
+    block(mut ui,middle-112.0,-185.0,250.0,30.0,0xffffff,0.08)
+    let pen = middle-112.0
+    let most = std.num.max(mat.scene.catalog.items[i].grows,1).to_f32()
+    for (by,rgb) in [(42u64,0x00c0ffu32),(60,0xe6ff00),(37,0xe6ff00)] {
+        let n:u64 = 0
+        for g in bag.grown { if g.item == item && g.by == by { n = g.count } }
+        let wide = 250.0*be.core.min(n.to_f32()/most,1.0)
+        if n > 0 { block(mut ui,pen,-185.0,wide,30.0,rgb,0.8); pen += wide }
+    }
+    let base:Option<[f32;3]> = .None
+    for v in 0..mat.scene.views.len() {
+        if mat.scene.views[v].item == item && base.is_none() { base = forest.host.weapon_bars(mat.scene,v.to_u32()) }
+    }
+    let .Some(b) = base else { return }
+    block(mut ui,middle-116.0,-211.0,256.0,54.0,PANEL_INK,0.65)
+    let now = forest.rules.weapon_gain(mat.scene.catalog,bag,item,.None)
+    let then = forest.rules.weapon_gain(mat.scene.catalog,bag,item,more)
+    let names:[str;3] = ["SPEED","DAMAGE","BLOCK"]
+    let inks:[u32;3] = [0x00c0ff,0xe6ff00,0xff9900]
+    for k in 0..3 {
+        let y = -222.0-15.0*k.to_f32()
+        words(mut ui,0,names[k],middle-35.0-text_width(ui.look.regular,names[k],15.0),y,15.0,WHITE,1.0)
+        let has = if k < 2 { be.core.saturate(b[k]+now[k]/BAR_MOST) } else { b[k] }
+        let gets = if k < 2 { be.core.saturate(b[k]+then[k]/BAR_MOST) } else { b[k] }
+        block(mut ui,middle-27.0,y+3.0,160.0,6.0,0xecebe9,0.1)
+        block(mut ui,middle-27.0,y+3.0,160.0*be.core.min(has,gets),6.0,inks[k],0.65)
+        let from = be.core.min(has,gets)
+        block(mut ui,middle-27.0+160.0*from,y+3.0,160.0*be.core.abs(gets-has),6.0,if gets > has { 0x1eff00 } else { 0x890000 },0.9)
+    }
+}
+
+// The hands aren't drawn in the game yet, so say here what they hold.
+fn hands_line(mut ui:Ui,m:forest.host.MatScene,bag:forest.rules.Satchel) {
+    let names = ""
+    for h in bag.hands { names = if names == "" { name_of(m,h.quantity) } else { "$names, ${name_of(m,h.quantity)}" } }
+    if names != "" { words(mut ui,0,"IN HAND: $names     X  PUT AWAY",40.0,-430.0,17.0,WHITE,0.85) }
+}

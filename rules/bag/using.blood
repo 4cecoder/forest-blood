@@ -1,0 +1,164 @@
+namespace forest.rules
+
+// Eating, drinking and using what lies in the bag: InventoryItemView.CanUseWithPrimary, CanUseWithSecondary and UseEdible,
+// and the same of its kinds for meat and water skins. It happens at once, and the bag stays open.
+
+/// What came of using something, for its sound.
+@derive(Copy, Eq)
+pub enum Used { Nothing, Eaten, Drunk }
+
+/// A drink out of a skin or a pot isn't worth it below this thirst.
+const SIP_LEAST:f32 = 0.05
+/// A skin with less than this left counts as empty.
+const SKIN_EMPTY:f64 = 0.25
+/// A full skin or pot quenches a whole thirst twice.
+pub const SKIN_FULL:f64 = 2.0
+
+/// Whether the left button, or the right, uses up the `nth` copy in the bag. It depends on what it holds: raw meat can only
+/// be held, dried meat is eaten with the right button, and berries and medicine with the left.
+pub fn usable(c:Catalog,s:Satchel,item:u64,nth:u64,right:bool) -> bool {
+    let .Some(i) = fact_of(c,item) else { return false }
+    let f = c.items[i]
+    if (f.kinds & forest.unity.KIND_EDIBLE) == 0 || nth >= count_of(s.owned,item) { return false }
+    if f.refills != 0 && held_of(s,f.refills) == 0 { return false }
+    let holds = bonus_of(s,item,.Bag,nth)
+    let from:u64 = if right { 2 } else { 0 }
+    f.when[from] == holds || f.when[from+1] == holds
+}
+
+/// Use the `nth` copy. Nothing, with nothing used up, when that would change nothing that exists here.
+pub fn use_copy(c:Catalog,mut s:Satchel,mut p:Vitals,item:u64,nth:u64) -> Used {
+    let .Some(i) = fact_of(c,item) else { return .Nothing }
+    let holds = bonus_of(s,item,.Bag,nth)
+    if holds == BONUS_CLEAN || holds == BONUS_DIRTY { return if sip(mut s,mut p,item,nth) { .Drunk } else { .Nothing } }
+    if nth >= count_of(s.owned,item) { return .Nothing }
+    if rot_seconds(item) > 0.0 {
+        eat_kept(c,mut p,item,if mark_of(s,item,.Bag,nth) is .Some(m) { m.rot } else { ROT_FRESH })
+        let _ = take_copy(mut s,item,.Bag,nth)
+        return .Eaten
+    }
+    let any = false
+    for e in c.items[i].used { any = take_effect(mut p,e) || any }
+    if any { let _ = take_copy(mut s,item,.Bag,nth) }
+    // Unhurt armour that the new piece pushed off comes back.
+    loop {
+        let back = take_spare(mut p)
+        if back == 0 { break }
+        put_count(mut s.owned,back,count_of(s.owned,back)+1)
+    }
+    if any { .Eaten } else { .Nothing }
+}
+
+/// Use the first one with the left button, whatever it would take to reach it.
+pub fn use_item(c:Catalog,mut s:Satchel,mut p:Vitals,item:u64) -> bool { usable(c,s,item,0,false) && use_copy(c,mut s,mut p,item,0) != .Nothing }
+
+/// Use one that was found, without it ever being in the bag. Raw meat isn't eaten from the ground.
+pub fn use_found(c:Catalog,mut p:Vitals,item:u64) -> bool {
+    let .Some(i) = fact_of(c,item) else { return false }
+    if c.items[i].when[0] != PLAIN { return false }
+    let any = false
+    for e in c.items[i].used { any = take_effect(mut p,e) || any }
+    any
+}
+
+// Drink as much as thirst asks for and the skin holds.
+fn sip(mut s:Satchel,mut p:Vitals,item:u64,nth:u64) -> bool {
+    let .Some(m) = mark_of(s,item,.Bag,nth) else { return false }
+    if p.thirst <= SIP_LEAST { return false }
+    let gone = std.num.min(m.value.to_f32(),p.thirst)
+    p.thirst -= gone*food_ratio(p)
+    // Dirty water hurts a little later, as where it's drunk from the ground.
+    if m.bonus == BONUS_DIRTY { hurt_later(mut p,be.core.ceil(toll(p.mode).dirty_water),.Food,2.25) }
+    tell(mut p,NEWS_DRANK)
+    let left = m.value-gone.to_f64()
+    set_bonus(mut s,item,.Bag,nth,if left < SKIN_EMPTY { PLAIN } else { m.bonus },if left < SKIN_EMPTY { 0.0 } else { left })
+    true
+}
+
+/// Fill the skin or pot that is in hand or in the bag. Whoever finds water calls this. False without one.
+pub fn fill_skin(mut s:Satchel,item:u64,dirty:bool) -> bool {
+    for at in [Where.Hand,Where.Bag] {
+        if count_at(s,item,at) > 0 { set_bonus(mut s,item,at,0,if dirty { BONUS_DIRTY } else { BONUS_CLEAN },SKIN_FULL); return true }
+    }
+    false
+}
+
+priv fn meal_catalog() -> Catalog {
+    let c = sample_catalog()
+    for id in [123u64,181,145] { c.items.push(item(id,if id == 145 { 13 } else if id == 181 { 24 } else { 25 },4,0)) }
+    let n = c.items.len()
+    c.items[n-3].when = [-2,-2,BONUS_DRIED,-2]
+    c.items[n-3].used = [forest.unity.Effect { kind:34,amount:600.0 }]
+    c.items[n-2].when = [BONUS_RAW,-1,-2,-2]
+    c.items[n-1].when = [-2,-2,BONUS_CLEAN,BONUS_DIRTY]
+    c.items[n-1].used = [forest.unity.Effect { kind:21,amount:-1.0 }]
+    c
+}
+
+test "raw meat can only be held, dried meat is eaten with the right button, and a raw oyster with the left" {
+    let c = meal_catalog()
+    let s = Satchel { owned:[cost(123,1),cost(181,2)] }
+    age_meat(mut s,1.0)
+    assert !usable(c,s,123,0,false) && !usable(c,s,123,0,true) && usable(c,s,181,0,false) && !usable(c,s,181,0,true) && !droppable(c,s,123,0)
+    assert gain_meat(c,mut s,123,ROT_DRIED) && !gain_meat(c,mut s,57,ROT_DRIED)
+    assert usable(c,s,123,1,true) && !usable(c,s,123,1,false) && !usable(c,s,123,0,true)
+    let p = Vitals { fullness:0.1,thirst:0.5,energy:10.0,health:50.0,goal:50.0 }
+    assert use_copy(c,mut s,mut p,123,1) == .Eaten && count_of(s.owned,123) == 1 && !usable(c,s,123,0,true)
+    assert about_same(p.fullness,0.9,0.0001) && p.goal == 70.0 && p.energy == 90.0 && about_same(p.thirst,0.55,0.0001) && p.fit.eaten == 600.0
+    age_meat(mut s,1000.0)
+    assert droppable(c,s,123,0) == false
+    age_meat(mut s,2000.0)
+    assert droppable(c,s,123,0) && droppable(c,s,181,0)
+    // A spoilt oyster poisons after two seconds, and feeds nobody.
+    p = Vitals { fullness:0.1 }
+    assert use_copy(c,mut s,mut p,181,0) == .Eaten && p.fullness == 0.1 && p.health == 100.0
+    for _ in 0..30 { live(mut p,Around {},0.1) }
+    assert p.health == 98.0
+}
+
+test "a skin is drunk from by thirst, only when thirsty, until it's empty, and dirty water hurts" {
+    let c = meal_catalog()
+    let s = Satchel { owned:[cost(145,1)] }
+    let p = Vitals { thirst:0.9 }
+    assert !usable(c,s,145,0,true) && fill_skin(mut s,145,false) && usable(c,s,145,0,true) && !usable(c,s,145,0,false)
+    assert use_copy(c,mut s,mut p,145,0) == .Drunk && p.thirst == 0.0 && count_of(s.owned,145) == 1
+    assert mark_of(s,145,.Bag,0).map_or(false,{ move m => be.core.abs(m.value.to_f32()-1.1) < 0.0001 })
+    assert use_copy(c,mut s,mut p,145,0) == .Nothing
+    p.thirst = 0.9
+    assert use_copy(c,mut s,mut p,145,0) == .Drunk && !usable(c,s,145,0,true) && bonus_of(s,145,.Bag,0) == PLAIN
+    assert fill_skin(mut s,145,true) && !fill_skin(mut s,142,true)
+    p.thirst = 0.5
+    assert use_copy(c,mut s,mut p,145,0) == .Drunk && p.harm.late.at[0].amount > 0.0
+}
+
+test "a refill is used only with what it's for" {
+    let c = sample_catalog()
+    c.items[0].kinds = 8
+    c.items[0].refills = 4
+    let s = Satchel { owned:[cost(1,1)] }
+    assert !usable(c,s,1,0,false)
+    s.hands = [cost(0,4)]
+    assert usable(c,s,1,0,false) && !usable(c,s,1,1,false)
+}
+
+test "using an item changes the player by the original's numbers and uses it up" {
+    let c = sample_catalog()
+    let list:Vec<forest.unity.Effect> = []
+    // A soda and a handful of berries in one: energy, stamina, thirst quenched, fullness, calories, poison.
+    for e in [(2u64,80.0f64),(0u64,50.0f64),(21u64,-0.5f64),(9u64,0.05f64),(34u64,400.0f64),(15u64,0.0f64)] { list.push(forest.unity.Effect { kind:e.0,amount:e.1 }) }
+    c.items[0].used = list
+    c.items[0].kinds = 12
+    let id = c.items[0].id
+    let s = new_satchel(c)
+    let had = count_of(s.owned,id)
+    let p = Vitals { fullness:0.4,thirst:0.7,health:1.0,stamina:70.0,energy:10.0 }
+    assert use_item(c,mut s,mut p,id)
+    assert about_same(p.fullness,0.45,0.0001) && about_same(p.thirst,0.2,0.0001) && p.stamina == 100.0 && p.energy == 90.0 && p.health == 0.0 && p.fit.eaten == 400.0
+    assert count_of(s.owned,id) == had-1
+    // Nothing that this player has, so it stays in the bag.
+    c.items[0].used = [forest.unity.Effect { kind:8,amount:600.0 }]
+    assert !use_item(c,mut s,mut p,id) && count_of(s.owned,id) == had-1 && !use_item(c,mut s,mut p,777)
+    c.items[0].used = [forest.unity.Effect { kind:13,amount:1.0 }]
+    for _ in 0..11 { put_count(mut s.owned,id,1); assert use_item(c,mut s,mut p,id) }
+    assert armor_of(p) == 200.0 && count_of(s.owned,92) == 1
+}

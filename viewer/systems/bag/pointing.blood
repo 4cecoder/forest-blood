@@ -1,0 +1,124 @@
+namespace viewer
+
+// Which thing on the mat the pointer or the arrow keys mean, and the white line round it.
+
+// The view nearest the pointer, within a fingertip: small things are hard to hit.
+fn view_at(f:forest.host.MatFrame,x:i32,y:i32) -> u32 {
+    let best = NO_VIEW
+    let near:i32 = 101
+    for dy in -10i32..11i32 {
+        for dx in -10i32..11i32 {
+            let d = dx*dx+dy*dy
+            let px = x+dx
+            let py = y+dy
+            if d >= near || px < 0 || py < 0 || px >= f.w.to_i32() || py >= f.h.to_i32() { continue }
+            let v = f.who[py.to_u64()*f.w+px.to_u64()]
+            if v != NO_VIEW { best = v; near = d }
+        }
+    }
+    best
+}
+
+@derive(Copy)
+struct Place { view:u32, x:f32, y:f32, left:i32, right:i32, top:i32 }
+
+// Where each view is on the screen: its middle and its edges.
+fn places(f:forest.host.MatFrame) -> Vec<Place> {
+    let out:Vec<Place> = []
+    let counts:Vec<u64> = []
+    let at = Map.new<u32,u64>()
+    for i in 0..f.who.len() {
+        let v = f.who[i]
+        if v == NO_VIEW { continue }
+        let x = (i%f.w).to_i32()
+        let y = (i/f.w).to_i32()
+        if !at.contains(v) { at.insert(v,out.len()); out.push(Place { view:v,x:0.0,y:0.0,left:x,right:x,top:y }); counts.push(0) }
+        let k = at.lookup(v) ?? 0
+        out[k].x += x.to_f32()
+        out[k].y += y.to_f32()
+        out[k].left = std.num.min(out[k].left,x)
+        out[k].right = std.num.max(out[k].right,x)
+        counts[k] += 1
+    }
+    for k in 0..out.len() { out[k].x /= counts[k].to_f32(); out[k].y /= counts[k].to_f32() }
+    out
+}
+
+// The next thing in a direction, for playing without a mouse: near first, and straight ahead before sideways.
+fn step_view(all:Vec<Place>,from:u32,key:str) -> u32 {
+    let here:Option<Place> = .None
+    for p in all { if p.view == from { here = .Some(p) } }
+    let .Some(a) = here else { return if all.is_empty() { NO_VIEW } else { all[0].view } }
+    let best = from
+    let score:f32 = 1.0e9
+    for p in all {
+        let dx = p.x-a.x
+        let dy = p.y-a.y
+        let (ahead,aside) = match key { "left" => (-dx,dy), "right" => (dx,dy), "up" => (-dy,dx), _ => (dy,dx) }
+        if p.view == from || ahead <= 1.0 { continue }
+        let s = ahead+2.0*be.core.abs(aside)
+        if s < score { score = s; best = p.view }
+    }
+    best
+}
+
+// A white line round the hovered thing, as the original's outline shader draws it.
+fn bag_ring(mut t:be.raster.Target,f:forest.host.MatFrame,view:u32,p:Place) {
+    let r:i32 = if t.h > 900 { 2 } else { 1 }
+    let w = t.w
+    for y in std.num.max(p.top-r,0)..t.h {
+        let any = false
+        for x in std.num.max(p.left-r,0)..std.num.min(p.right+r+1,w) {
+            if f.who[(y*w+x).to_u64()] == view { any = true; continue }
+            let touch = false
+            for dy in -r..r+1 {
+                for dx in -r..r+1 {
+                    let px = x+dx
+                    let py = y+dy
+                    if px < 0 || py < 0 || px >= w || py >= t.h { continue }
+                    touch = touch || f.who[(py*w+px).to_u64()] == view
+                }
+            }
+            if touch { t.color[(y*w+x).to_u64()] = 0xffffffff; any = true }
+        }
+        // A copy's pixels may lie in separate pieces, but never far apart.
+        if !any && y > p.top+t.h/3 { break }
+    }
+}
+
+// The cog counts as solid: its middle is a hole.
+fn pointed(f:forest.host.MatFrame,spots:Vec<Place>,cog:u32,x:i32,y:i32) -> u32 {
+    for p in spots {
+        let r = (p.right-p.left).to_f32()*0.5
+        let dx = x.to_f32()-p.x
+        let dy = y.to_f32()-p.y
+        if p.view == cog && dx*dx+dy*dy < r*r { return cog }
+    }
+    view_at(f,x,y)
+}
+
+test "arrow keys go to the nearest thing that way, and stay at the edge" {
+    let at = Place { view:1,x:0.0,y:0.0,left:0,right:0,top:0 }
+    let b = at
+    b.view = 2
+    b.x = 10.0
+    b.y = 9.0
+    let c = at
+    c.view = 3
+    c.x = 20.0
+    let all = [at,b,c]
+    let list:Vec<Place> = []
+    for p in all { list.push(p) }
+    assert step_view(list,1,"right") == 3 && step_view(list,1,"down") == 2 && step_view(list,3,"left") == 1
+    assert step_view(list,1,"left") == 1 && step_view(list,9,"up") == 1 && step_view([],1,"up") == NO_VIEW
+}
+
+test "pointing finds what's close and measures it" {
+    let f = forest.host.MatFrame { w:40,h:30,px:[],who:Vec.filled<u32>(1200,NO_VIEW) }
+    f.who[10*40+20] = 7
+    f.who[10*40+22] = 7
+    assert view_at(f,20,10) == 7 && view_at(f,20,19) == 7 && view_at(f,0,29) == NO_VIEW && view_at(f,-50,900) == NO_VIEW
+    let p = places(f)
+    assert pointed(f,p,7,21,10) == 7 && pointed(f,p,NO_VIEW,0,29) == NO_VIEW
+    assert p.len() == 1 && p[0].x == 21.0 && p[0].left == 20 && p[0].right == 22 && p[0].top == 10
+}

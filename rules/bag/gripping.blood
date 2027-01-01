@@ -1,0 +1,51 @@
+namespace forest.rules
+
+// The right button held down on a thing in the bag or on the mat: one at once, then ever more at a time. From
+// InventoryItemView.GetCombineAmount and InitCombineTimer. This is the only thing in the bag that is held: eating,
+// drinking and equipping happen once, when the left button comes up.
+
+/// Seconds from one go to the next.
+pub const GRIP_TICK:f32 = 0.35
+/// With the Batch key, the left Control key, ten go at a time.
+pub const GRIP_BATCH:u64 = 10
+
+@derive(Copy)
+pub struct Grip {
+    /// The button is down, and was pressed on this item and no other since; `look` tells copies apart.
+    pub down:bool = false, pub item:u64 = 0, pub look:i64 = PLAIN,
+    last:u64 = 0
+}
+
+fn tick_at(held:f32) -> u64 { be.core.ceil(held/GRIP_TICK).to_u64() }
+
+/// The button goes down on an item. Gives how many move at once.
+pub fn grip(mut g:Grip,item:u64,look:i64) -> u64 { g = Grip { down:true,item,look,last:1 }; 1 }
+
+/// The pointer comes to an item with the button still down. Another item than the one that was pressed ends it.
+pub fn grip_over(mut g:Grip,item:u64,look:i64) { if g.down && (g.item != item || g.look != look) { g = Grip { down:true } } }
+
+/// How many more move, `held` seconds after the press: 4 past the first tick, then 9, 16, 25. 0 between ticks.
+pub fn grip_more(mut g:Grip,held:f32) -> u64 {
+    let now = tick_at(held)
+    if !g.down || g.item == 0 || now <= g.last { return 0 }
+    g.last = now
+    now*now
+}
+
+/// Seconds from the press until there is more to move.
+pub fn grip_due(g:Grip) -> f32 { g.last.to_f32()*GRIP_TICK }
+
+test "a held button moves one, then four, nine and sixteen, and only what it was pressed on" {
+    let g = Grip {}
+    assert grip_more(mut g,1.0) == 0
+    assert grip(mut g,57,PLAIN) == 1 && grip_more(mut g,0.0) == 0 && grip_more(mut g,0.34) == 0
+    assert grip_more(mut g,0.36) == 4 && grip_more(mut g,0.69) == 0 && about_same(grip_due(g),0.7,0.0001)
+    assert grip_more(mut g,0.71) == 9 && grip_more(mut g,1.06) == 16
+    grip_over(mut g,57,PLAIN)
+    assert grip_more(mut g,1.41) == 25
+    grip_over(mut g,57,10)
+    assert grip_more(mut g,9.0) == 0
+    grip_over(mut g,57,PLAIN)
+    assert grip_more(mut g,9.0) == 0
+    assert grip(mut g,53,PLAIN) == 1 && grip_more(mut g,0.4) == 4
+}

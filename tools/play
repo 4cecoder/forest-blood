@@ -19,6 +19,8 @@ Steps for run, in order:
   hold:KEY:S   hold a key for S seconds          type:TEXT    type letters
   body:KEYS:WHAT:LEAST:MOST   hold keys (w, shift+w) and see a number of the trace's body between two
   move:X,Y     put the mouse there               click[:X,Y]  left click (rclick: the right)
+  at:THING     in the bag: put the mouse on an item's number, mat:NUMBER for one on the crafting mat, or cog
+  down:B up:B  press or let go mouse button B (1 left, 3 right)        press:B:S    hold it for S seconds
   look:DX,DY   move the mouse by that much       size:WxH     resize the window
   goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
@@ -351,6 +353,21 @@ class Game:
                 time.sleep(0.05)
                 self.x("click", "1" if verb == "click" else "3")
             self.settle(was)
+        elif verb == "at":
+            end, spot = time.time() + 5, None
+            while spot is None:
+                spot = next((s for s in self.trace.get("bag", {}).get("spots", []) if str(s[0]) == rest), None)
+                assert time.time() < end, f"no {rest} in the bag: {json.dumps(self.trace)[:600]}"
+                time.sleep(0.02)
+            self.x("mousemove", "--window", self.window, str(spot[1]), str(spot[2]))
+            self.settle(was)
+        elif verb == "press":
+            button, _, secs = rest.partition(":")
+            self.x("mousedown", button, "sleep", secs or "0.05", "mouseup", button)
+            self.settle(self.seen)
+        elif verb in ("down", "up") and rest:
+            self.x("mouse" + verb, rest)
+            self.settle(was)
         elif verb == "look":
             # The mouse turned the view twice as fast when these scripts were written: two goes keep their angles.
             for _ in range(2):
@@ -513,6 +530,14 @@ SMOKE = {
                    "until:RESOLUTION", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:MULTIPLAYER", "expect:SINGLE PLAYER"],
     "things": NEW + ["goto:80", "shot:axe", "e", 'until:"taken": 1', "goto:110", "hold:e:0.2", "wait:0.4", 'expect:"taken": 1', "hold:e:0.9", 'until:"taken": 2', "c", "until:SLOT 1", "Return", "until:world", "wait:1",
                      "Escape", "until:EXIT TO MAIN MENU", "shot:leave"],
+    # The bag: the found axe lies there and is put away and equipped; eating once as the button comes up; one stick, then four
+    # more after 0.35 s; an axe made on the mat, and a feather put on a stick.
+    "bag": ["give:57:10,53:3,54:1,89:3,42:6,104:8"] + NEW + ["goto:80", "e", 'until:"hands": [80]', "i", 'until:"open": true', "at:80", "wait:0.4", "shot:axe", "press:3", 'until:"80": 1', 'expect:"hands": []',
+            "at:80", "press:1", 'until:"hands": [80]', 'until:"open": false', "wait:1", "i", 'until:"open": true', "at:89", "wait:0.4", "shot:food", "down:1", "wait:0.8", 'expect:"89": 3', "up:1", 'until:"89": 2', 'expect:"open": true',
+            "at:57", "press:3:0.15", 'until:"57": 9', "wait:0.5", 'expect:"mat": {"57": 1}', "at:57", "wait:0.6", "press:3:0.5", 'until:"57": 4', 'expect:"mat": {"57": 6}', "shot:pile", "g", 'until:"mat": {}',
+            "at:57", "press:3", "at:53", "press:3", "at:54", "press:3", 'until:"cog": true', "shot:cog", "at:cog", "press:3", 'until:"busy": "jump"', "wait:0.3", "shot:jump", 'until:"busy": ""', 'expect:"mat": {"87": 1}',
+            "g", 'until:"mat": {}', "at:57", "press:3", "at:42", "press:3", "at:104", "press:3", 'until:"cog": true', "space", 'until:"busy": "fitting"', "wait:0.9", "shot:fitting", 'until:[105, 42, 1]', 'until:"busy": ""',
+            "move:5,5", "wait:3", "idle", "i", 'until:"open": false', "shot:after"],
     # Day one's body; it's saved tired, and comes back as it was saved. Then the mode without needs.
     "care": NEW + ["expect:\"health\": 28.0", "until:\"energy\": 10.0", "idle:15", "b", "wait:1", "click:850,67", "until:12 1 Stats", "shot:stats", "b", "wait:0.5", "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return",
                    "until:SINGLE PLAYER", "Return", "until:NEW GAME", "Down", "Return", "until:SLOT 1", "Return", "until:world", "expect:\"energy\": 10.0", "expect:\"health\": 28.0"],

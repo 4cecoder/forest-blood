@@ -1,7 +1,7 @@
 namespace viewer
 
-// The inventory over a game: the mat with everything carried, the tooltip under the mouse, the recipes for what lies
-// on the crafting mat, and its cog. The game stands still meanwhile; the original slows it to a twentieth.
+// The inventory over a game: the mat with everything carried, and the loop that runs while it's open. The world stands
+// still meanwhile, except in the two harder modes. What the buttons do is in acting.blood, what moves in desk.blood.
 
 struct Mat { scene:forest.host.MatScene, parts:Vec<forest.host.Patch>, icons:Map<u64,Art> = Map.new<u64,Art>(), cut:Map<u64,Art> = Map.new<u64,Art>(), tall:u64 = 0 }
 
@@ -13,14 +13,12 @@ const PANEL:u64 = 0
 const BAG_FULL:u64 = 1
 const MOUSE_LEFT:u64 = 2
 const MOUSE_RIGHT:u64 = 3
+/// A key cap with nothing on it.
 const KEY_C:u64 = 4
 const CROSSED:u64 = 5
 const PANEL_INK:u32 = 0x0d0b0b
 
 const NO_VIEW:u32 = 0xffffffff
-
-const LEFT_WORDS:[str;11] = ["","EQUIP","PLAY","DRINK","READ","TAKE","CHARGE FLASHLIGHT","WEAR","EAT","SELECT","USE"]
-const RIGHT_WORDS:[str;4] = ["","COMBINE","REMOVE","UNEQUIP"]
 
 fn open_inventory(data:str) -> Option<Mat> needs { std.sys.Fs } {
     let .Some(scene) = forest.host.open_mat(data) else { return .None }
@@ -30,503 +28,155 @@ fn open_inventory(data:str) -> Option<Mat> needs { std.sys.Fs } {
     .Some(Mat { scene,parts })
 }
 
-// Draw one of the atlas pictures or an item's own, in layout units: x from the left, y up from the middle.
-fn bag_stamp(mut ui:Ui,mut mat:Mat,key:u64,x:f32,y:f32,w:f32,h:f32,tint:Option<u32>,alpha:f32) needs { std.sys.Fs } {
-    let k = ui_scale(ui)
-    if mat.tall != ui.h { mat.cut = Map.new<u64,Art>(); mat.tall = ui.h }
-    let wide = (w*k+0.5).to_u64()
-    let high = (h*k+0.5).to_u64()
-    let name = (key << 28) | (wide << 14) | high
-    if !mat.cut.contains(name) {
-        if key >= ITEM_KEYS && !mat.icons.contains(key) {
-            let p = forest.host.item_patch(mut mat.scene,key-ITEM_KEYS)
-            mat.icons.insert(key,Art { w:p.w,h:p.h,px:p.px })
-        }
-        let made = if key >= ITEM_KEYS {
-            if mat.icons.get_view(key) is .Some(a) { fit(a,wide,high) } else { Art {} }
-        } else {
-            let p = mat.parts[key]
-            fit(Art { w:p.w,h:p.h,px:p.px.clone() },wide,high)
-        }
-        mat.cut.insert(name,made)
-    }
-    let .Some(a) = mat.cut.get_view(name) else { return }
-    let c:Option<u32> = if tint is .Some(t) { .Some(ink(t)) } else { .None }
-    paste(mut ui.t,a,(x*k+0.5).to_i32(),(ui.h.to_f32()*0.5-y*k+0.5).to_i32(),c,alpha)
-}
-const ITEM_KEYS:u64 = 100
-
-// The interface's own colour marks: "[E16213]Calories: 10[-]".
-fn marked(text:str,rgb:u32) -> Vec<(u32,str)> {
-    let out:Vec<(u32,str)> = []
-    if text == "" { return out }
-    let color = rgb
-    let run:str = ""
-    for part in text.split("[") {
-        let opened = part.len() >= 2 && part.starts_with("-]")
-        let rest:str = if opened { "${part[2..part.len()]}" } else { "[$part" }
-        let next = rgb
-        if !opened && part.len() >= 7 && part[6..7] == "]" {
-            if hex_color(part[0..6]) is .Some(c) { next = c; opened = true; rest = "${part[7..part.len()]}" }
-        }
-        if opened {
-            if run != "" { out.push((color,run.clone())) }
-            run = "$rest"
-            color = next
-        } else { run = "$run$rest" }
-    }
-    // The first part had no bracket before it.
-    if out.is_empty() { run = "${run[1..run.len()]}" } else { let (c,first) = out[0]; out[0] = (c,"${first[1..first.len()]}") }
-    if run != "" { out.push((color,run.clone())) }
-    let kept:Vec<(u32,str)> = []
-    for (c,t) in out { if t != "" { kept.push((c,t.clone())) } }
-    kept
-}
-
-fn hex_color(t:str) -> Option<u32> {
-    let out:u32 = 0
-    for c in t.chars() {
-        let d:u32 = if c >= 48 && c <= 57 { c-48 } else if c >= 65 && c <= 70 { c-55 } else if c >= 97 && c <= 102 { c-87 } else { return .None }
-        out = out*16+d
-    }
-    .Some(out)
-}
-
-// Break text into lines no wider than `wide`.
-fn wrapped(f:Face,text:str,size:f32,wide:f32) -> Vec<str> {
-    let out:Vec<str> = []
-    for part in text.split("\n") {
-        let line = ""
-        for word in part.split(" ") {
-            let next:str = if line == "" { "$word" } else { "$line $word" }
-            if line != "" && text_width(f,next,size) > wide { out.push(line); line = "$word" } else { line = next }
-        }
-        out.push(line)
-    }
-    out
-}
-
-// The view nearest the pointer, within a fingertip: small things are hard to hit.
-fn view_at(f:forest.host.MatFrame,x:i32,y:i32) -> u32 {
-    let best = NO_VIEW
-    let near:i32 = 101
-    for dy in -10i32..11i32 {
-        for dx in -10i32..11i32 {
-            let d = dx*dx+dy*dy
-            let px = x+dx
-            let py = y+dy
-            if d >= near || px < 0 || py < 0 || px >= f.w.to_i32() || py >= f.h.to_i32() { continue }
-            let v = f.who[py.to_u64()*f.w+px.to_u64()]
-            if v != NO_VIEW { best = v; near = d }
-        }
-    }
-    best
-}
-
-@derive(Copy)
-struct Place { view:u32, x:f32, y:f32, left:i32, right:i32, top:i32 }
-
-// Where each view is on the screen: its middle and its edges.
-fn places(f:forest.host.MatFrame) -> Vec<Place> {
-    let out:Vec<Place> = []
-    let counts:Vec<u64> = []
-    let at = Map.new<u32,u64>()
-    for i in 0..f.who.len() {
-        let v = f.who[i]
-        if v == NO_VIEW { continue }
-        let x = (i%f.w).to_i32()
-        let y = (i/f.w).to_i32()
-        if !at.contains(v) { at.insert(v,out.len()); out.push(Place { view:v,x:0.0,y:0.0,left:x,right:x,top:y }); counts.push(0) }
-        let k = at.lookup(v) ?? 0
-        out[k].x += x.to_f32()
-        out[k].y += y.to_f32()
-        out[k].left = std.num.min(out[k].left,x)
-        out[k].right = std.num.max(out[k].right,x)
-        counts[k] += 1
-    }
-    for k in 0..out.len() { out[k].x /= counts[k].to_f32(); out[k].y /= counts[k].to_f32() }
-    out
-}
-
-// The next thing in a direction, for playing without a mouse: near first, and straight ahead before sideways.
-fn step_view(all:Vec<Place>,from:u32,key:str) -> u32 {
-    let here:Option<Place> = .None
-    for p in all { if p.view == from { here = .Some(p) } }
-    let .Some(a) = here else { return if all.is_empty() { NO_VIEW } else { all[0].view } }
-    let best = from
-    let score:f32 = 1.0e9
-    for p in all {
-        let dx = p.x-a.x
-        let dy = p.y-a.y
-        let (ahead,aside) = match key { "left" => (-dx,dy), "right" => (dx,dy), "up" => (-dy,dx), _ => (dy,dx) }
-        if p.view == from || ahead <= 1.0 { continue }
-        let s = ahead+2.0*be.core.abs(aside)
-        if s < score { score = s; best = p.view }
-    }
-    best
-}
-
-// A white line round the hovered thing, as the original's outline shader draws it.
-fn bag_ring(mut t:be.raster.Target,f:forest.host.MatFrame,view:u32,p:Place) {
-    let r:i32 = if t.h > 900 { 2 } else { 1 }
-    let w = t.w
-    for y in std.num.max(p.top-r,0)..t.h {
-        let any = false
-        for x in std.num.max(p.left-r,0)..std.num.min(p.right+r+1,w) {
-            if f.who[(y*w+x).to_u64()] == view { any = true; continue }
-            let touch = false
-            for dy in -r..r+1 {
-                for dx in -r..r+1 {
-                    let px = x+dx
-                    let py = y+dy
-                    if px < 0 || py < 0 || px >= w || py >= t.h { continue }
-                    touch = touch || f.who[(py*w+px).to_u64()] == view
-                }
-            }
-            if touch { t.color[(y*w+x).to_u64()] = 0xffffffff; any = true }
-        }
-        // A copy's pixels may lie in separate pieces, but never far apart.
-        if !any && y > p.top+t.h/3 { break }
-    }
-}
-
-fn tooltip(mut ui:Ui,mut mat:Mat,bag:forest.rules.Satchel,p:Place) needs { std.sys.Fs } {
-    let v = mat.scene.views[p.view.to_u64()]
-    let .Some(at) = forest.host.tip_of(mat.scene,v.item) else { return }
-    let tip = mat.scene.catalog.tips[at]
-    let title = tip.title.upper()
-    let note = tip.text.upper()
-    let effect = tip.effect.upper()
-    let (left_word,right_word) = bag_actions(mat.scene,v,tip.left,tip.right)
-    let kind = mat.scene.catalog.tips[at].size
-    let counted = tip.counted
-    let have = forest.rules.count_of(if v.craft { bag.mat } else { bag.owned },v.item)
-    let k = ui_scale(ui)
-    let high:f32 = match kind { 0 => 140.0, 1 => 165.0, _ => 190.0 }
-    let bars = forest.host.weapon_bars(mat.scene,p.view)
-    if bars.is_some() { high = 190.0 } else if effect != "" { high = be.core.max(high,165.0) }
-    // Beside the thing, on the side with more room, and wholly on the screen.
-    let wide = ui_wide(ui)
-    let x = if p.x/k < wide*0.5 { p.right.to_f32()/k+24.0 } else { p.left.to_f32()/k-484.0 }
-    x = be.core.clamp(x,8.0,be.core.max(wide-468.0,8.0))
-    let y = be.core.clamp((ui.h.to_f32()*0.5-p.y)/k+high*0.5,-TALL*0.5+high+8.0,TALL*0.5-8.0)
-    bag_stamp(mut ui,mut mat,PANEL,x,y,460.0,high,.Some(PANEL_INK),1.0)
-    bag_stamp(mut ui,mut mat,ITEM_KEYS+v.item,x+9.0,y-9.0,110.0,110.0,.None,1.0)
-    let size:f32 = 34.0
-    while size > 14.0 && text_width(ui.look.medium,title,size) > 314.0 { size -= 1.0 }
-    words(mut ui,1,title,x+130.0,y-47.0,size,WHITE,1.0)
-    if counted == 1 || counted == 7 {
-        let n = "$have"
-        words(mut ui,1,n,x+64.0-text_width(ui.look.medium,n,20.0)*0.5,y-134.0+(if high < 150.0 { 14.0f32 } else { 0.0f32 }),20.0,WHITE,1.0)
-    }
-    if bars is .Some(b) {
-        let names:[str;3] = ["SPEED","DAMAGE","BLOCK"]
-        let inks:[u32;3] = [0x009cd0,0xe6ff00,0xff9900]
-        for i in 0..3 {
-            let row = y-77.0-22.0*i.to_f32()
-            words(mut ui,0,names[i],x+130.0,row,17.0,WHITE,1.0)
-            block(mut ui,x+220.0,row+3.0,160.0,6.0,0xecebe9,0.1)
-            block(mut ui,x+220.0,row+3.0,160.0*b[i],6.0,inks[i],1.0)
-        }
-    } else {
-        let row = y-77.0
-        for line in wrapped(ui.look.regular,note,17.0,310.0) { words(mut ui,0,line,x+130.0,row,17.0,0xc7c7c7,1.0); row -= 19.0 }
-        let pen = x+130.0
-        for (rgb,run) in marked(effect,WHITE) {
-            for piece in run.split("\n") {
-                let s = piece
-                if pen > x+130.0 && pen+text_width(ui.look.regular,s,15.0) > x+450.0 { pen = x+130.0; row -= 17.0 }
-                words(mut ui,0,s,pen,row,15.0,rgb,1.0)
-                pen += text_width(ui.look.regular,s,15.0)
-            }
-        }
-    }
-    let foot = y-high+30.0
-    if left_word != "" {
-        bag_stamp(mut ui,mut mat,MOUSE_LEFT,x+135.0,foot+15.0,22.0,30.0,.None,1.0)
-        words(mut ui,0,left_word,x+174.0,foot,15.0,WHITE,1.0)
-    }
-    if right_word != "" {
-        let shift = if left_word == "" { 0.0 } else { be.core.max(115.0,text_width(ui.look.regular,left_word,15.0)+60.0) }
-        bag_stamp(mut ui,mut mat,MOUSE_RIGHT,x+135.0+shift,foot+15.0,22.0,30.0,.None,1.0)
-        words(mut ui,0,right_word,x+174.0+shift,foot,15.0,WHITE,1.0)
-    }
-}
-
-// What the two buttons do to a view, in the original's words.
-fn bag_actions(m:forest.host.MatScene,v:forest.host.MatView,left:u64,right:u64) -> (str,str) {
-    if v.craft { return (if v.equips { "EQUIP" } else { "" },"REMOVE") }
-    (if left < LEFT_WORDS.len() { LEFT_WORDS[left].clone() } else { "" },if right < RIGHT_WORDS.len() { RIGHT_WORDS[right].clone() } else { "" })
-}
-
-// What an improvement is called follows from its first added ingredient, as in the original.
-fn recipe_title(m:forest.host.MatScene,r:forest.unity.Recipe) -> str {
-    let name = ""
-    if forest.host.tip_of(m,r.product) is .Some(i) { name = m.catalog.tips[i].title.upper() }
-    else { for f in m.catalog.items { if f.id == r.product { name = f.name.upper() } } }
-    if r.kind == 0 { return if r.amount > 1 { "$name X${r.amount}" } else { name } }
-    for c in r.costs {
-        for f in m.catalog.items {
-            if f.id != c.item { continue }
-            match f.name {
-                "Feather" => { return "+SPEED $name" }
-                "Tooth" => { return "+DAMAGE -SPEED $name" }
-                "Booze" => { return "+DAMAGE $name" }
-                "TreeSap" => { return "STICKY $name" }
-                "Cloth" => { return "BURNING $name" }
-                "OrangePaint" => { return "ORANGE $name" }
-                "BluePaint" => { return "BLUE $name" }
-                "Battery" => { return "RECHARGED $name" }
-                "PlasticTorch" => { return "$name WITH LIGHT" }
-                _ => {}
-            }
-        }
-    }
-    for c in r.costs { if c.item != r.product { return "${name_of(m,c.item)} $name" } }
-    name
-}
-
-fn recipe_list(mut ui:Ui,mut mat:Mat,bag:forest.rules.Satchel) needs { std.sys.Fs } {
-    let list = forest.rules.chances(mat.scene.catalog,bag)
-    let middle = ui_wide(ui)*0.5
-    for i in 0..std.num.min(list.len(),12) {
-        let at = list[i].recipe
-        let y = 360.0-60.0*i.to_f32()
-        let title = recipe_title(mat.scene,mat.scene.catalog.recipes[at])
-        let costs = mat.scene.catalog.recipes[at].costs.clone()
-        let full = forest.rules.full_of(mat.scene.catalog,bag,mat.scene.catalog.recipes[at])
-        bag_stamp(mut ui,mut mat,PANEL,middle-620.0,y+30.0,460.0,60.0,.Some(PANEL_INK),1.0)
-        for k in 0..std.num.min(costs.len(),8) {
-            // The pictures end beside the title, however many there are.
-            let right = middle-395.0-45.0*(std.num.min(costs.len(),8)-1-k).to_f32()
-            bag_stamp(mut ui,mut mat,ITEM_KEYS+costs[k].item,right-55.0,y+27.5,55.0,55.0,.None,1.0)
-            if costs[k].quantity > 1 {
-                let n = "${costs[k].quantity}"
-                words(mut ui,0,n,right-text_width(ui.look.regular,n,25.0),y-20.0,25.0,WHITE,1.0)
-            }
-        }
-        let size:f32 = 20.0
-        while size > 11.0 && text_width(ui.look.regular,title,size) > 215.0 { size -= 1.0 }
-        words(mut ui,0,title,middle-390.0,y,size,WHITE,1.0)
-        if full {
-            bag_stamp(mut ui,mut mat,CROSSED,middle-608.0,y+5.0,310.0,10.0,.Some(0x9f1a1c),1.0)
-            bag_stamp(mut ui,mut mat,BAG_FULL,middle-220.0,y+27.5,55.0,55.0,.None,1.0)
-        }
-    }
-}
-
-// The cog counts as solid: its middle is a hole.
-fn pointed(f:forest.host.MatFrame,spots:Vec<Place>,cog:u32,x:i32,y:i32) -> u32 {
-    for p in spots {
-        let r = (p.right-p.left).to_f32()*0.5
-        let dx = x.to_f32()-p.x
-        let dy = y.to_f32()-p.y
-        if p.view == cog && dx*dx+dy*dy < r*r { return cog }
-    }
-    view_at(f,x,y)
-}
-
-// What can be done to the crafting mat as a whole. The original shows this box at its lower right.
-fn mat_help(mut ui:Ui,mut mat:Mat) needs { std.sys.Fs } {
-    let x = ui_wide(ui)*0.5+105.0
-    bag_stamp(mut ui,mut mat,PANEL,x,-145.0,200.0,50.0,.Some(PANEL_INK),1.0)
-    bag_stamp(mut ui,mut mat,KEY_C,x+5.0,-150.0,40.0,40.0,.None,1.0)
-    words(mut ui,1,"C",x+25.0-text_width(ui.look.medium,"C",20.0)*0.5,-170.0,20.0,PANEL_INK,1.0)
-    words(mut ui,0,"REMOVE ALL",x+55.0,-170.0,20.0,WHITE,1.0)
-}
-
-fn name_of(m:forest.host.MatScene,item:u64) -> str {
-    if forest.host.tip_of(m,item) is .Some(i) { return m.catalog.tips[i].title.upper() }
-    for f in m.catalog.items { if f.id == item { return f.name.upper() } }
-    ""
-}
-
-// The hands aren't drawn in the game yet, so say here what they hold.
-fn hands_line(mut ui:Ui,m:forest.host.MatScene,bag:forest.rules.Satchel) {
-    if bag.hands.is_empty() { return }
-    let names = ""
-    for h in bag.hands { names = if names == "" { name_of(m,h.quantity) } else { "$names, ${name_of(m,h.quantity)}" } }
-    words(mut ui,0,"IN HAND: $names     X  PUT AWAY",40.0,-430.0,17.0,WHITE,0.85)
-}
-
-enum Deed { Nothing, Changed, Close, Read, Say { text:str } }
-
-const READS:u64 = 4
-const BOOK_ITEM:u64 = 74
-
-// Carry out a button on a view.
-fn press_view(m:forest.host.MatScene,mut bag:forest.rules.Satchel,mut survival:forest.rules.Vitals,view:u32,second:bool) -> Deed {
-    if view == NO_VIEW { return .Nothing }
-    if view == m.cog { return if !second && forest.rules.craft_ready(m.catalog,mut bag).is_some() { .Changed } else { .Nothing } }
-    let v = m.views[view.to_u64()]
-    let left:u64 = 0
-    let right:u64 = 0
-    if forest.host.tip_of(m,v.item) is .Some(i) { left = m.catalog.tips[i].left; right = m.catalog.tips[i].right }
-    if second {
-        if v.craft { return if forest.rules.from_mat(mut bag,v.item,1) > 0 { .Changed } else { .Nothing } }
-        return if right == 1 && forest.rules.to_mat(mut bag,v.item,1) > 0 { .Changed } else { .Nothing }
-    }
-    if (v.craft && !v.equips) || (!v.craft && left == 0) { return .Nothing }
-    if v.craft || left == 1 {
-        if !forest.rules.equip_item(m.catalog,mut bag,v.item,v.craft) { return .Say { text:"${name_of(m,v.item)} CAN'T BE HELD YET" } }
-        for f in m.catalog.items { if f.id == v.item && f.stays { return .Changed } }
-        return .Close
-    }
-    if left == READS && v.item == BOOK_ITEM { return .Read }
-    if (left == 3 || left >= 7) && forest.rules.use_item(m.catalog,mut bag,mut survival,v.item) { return .Changed }
-    .Say { text:"${LEFT_WORDS[std.num.min(left,10)]} DOES NOTHING YET IN THIS ENGINE" }
-}
+/// How the bag was left: closed, closed for the book, or with the window.
+@derive(Copy, Eq)
+enum Left { Shut, Book, Gone }
 
 /// Show the inventory until it's closed. False when the window was closed.
-fn run_inventory(mut ui:Ui,mut bag:forest.rules.Satchel,mut survival:forest.rules.Vitals,data:str) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+fn run_inventory(mut ui:Ui,mut g:Game) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let mat = match std.mem.take(mut ui.mat) { .Some(m) => m, .None => {
-        let .Some(m) = open_inventory(data) else { std.sys.Stdio.eprintln("The inventory could not be read from $data"); return true }
+        let .Some(m) = open_inventory(g.data) else { std.sys.Stdio.eprintln("The inventory could not be read from ${g.data}"); return true }
         m
     } }
     let game = ui.t.color.clone()
-    let read = false
-    let open = mat_loop(mut ui,mut mat,mut bag,mut survival,mut read)
-    // Closing clears the crafting mat.
-    forest.rules.clear_mat(mut bag)
+    play_cue(mut ui,.OpenBag)
+    let now = std.sys.Clock.now()
+    let d = OpenBag { before:now,lived:now }
+    let left = mat_loop(mut ui,mut mat,mut g,mut d)
+    // Parts that were on their way onto a weapon are on it, and the crafting mat is emptied.
+    if d.fitting is .Some(f) { forest.rules.end_fitting(mut g.bag,f) }
+    forest.rules.clear_mat(mut g.bag)
     ui.mat = .Some(mat)
-    if !open || !read { return open }
+    if ui.trace { std.sys.Stdio.eprintln("TRACE {\"bag\":{\"open\":false,${bag_words(g.bag)}}}") }
+    if left == .Gone { return false }
+    play_cue(mut ui,.CloseBag)
+    if left == .Shut { return true }
     // The book opens over the game, not over the bag.
     if game.len() == ui.t.color.len() { let _ = std.slice.copy_from(mut ui.t.color,game) }
-    run_book(mut ui,survival,data)
+    run_book(mut ui,g.vitals,g.data)
 }
 
-const FAN_TIME:u64 = 200000000
-const TIP_WAIT:u64 = 200000000
+fn hard(mode:forest.rules.Hardship) -> bool { mode is .Hard || mode is .HardSurvival }
 
-fn mat_loop(mut ui:Ui,mut mat:Mat,mut bag:forest.rules.Satchel,mut survival:forest.rules.Vitals,mut read:bool) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
-    let frame = forest.host.MatFrame { w:0,h:0,px:[],who:[] }
-    let spots:Vec<Place> = []
-    let hot = NO_VIEW
-    let hot_since:u64 = 0
-    let fan = NO_VIEW
-    let fan_since:u64 = 0
-    let drawn_open:f32 = 0.0
-    let stale = true
-    let dirty = true
-    let tipped = false
-    let say = ""
+fn mat_loop(mut ui:Ui,mut mat:Mat,mut g:Game,mut d:OpenBag) -> Left needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let lives = !ui.cards.is_empty() && hard(g.vitals.mode)
+    let told = ""
     loop {
         let now = std.sys.Clock.now()
-        let open = if fan == NO_VIEW { 0.0 } else { be.core.min((now-std.num.min(fan_since,now)).to_f32()/FAN_TIME.to_f32(),1.0) }
-        if stale || open != drawn_open || frame.w != ui.w || frame.h != ui.h {
-            let show = forest.host.showing(mat.scene.views,mat.scene.order,bag)
-            if forest.rules.ready_recipe(mat.scene.catalog,bag).is_some() && mat.scene.cog != NO_VIEW { show.push(forest.host.Showing { view:mat.scene.cog }) }
-            frame = forest.host.draw_mat(mut mat.scene,show,ui.w,ui.h,fan,open*open*(3.0-2.0*open))
-            spots = places(frame)
-            drawn_open = open
-            stale = false
-            dirty = true
+        step_desk(mat.scene,mut d,mut g.bag,now)
+        // A release that came while the last picture was drawn counts before the time that it took.
+        if Display.pending(ui.s.display) == 0 { hold_right(mut mat.scene,mut d,mut g.bag,now) }
+        if lives && now >= d.lived+LIFE_NS {
+            let dt = be.core.min(since(d.lived,now),0.5)
+            d.lived = now
+            g.run.time = forest.host.later(g.run.time,dt)
+            let _ = step_systems(mut ui,mut g,dt)
+            // Somebody who falls down drops the bag.
+            if forest.rules.is_dead(g.vitals) || care_dozes(g) { return .Shut }
         }
-        let spot:Option<Place> = .None
-        for p in spots { if p.view == hot { spot = .Some(p) } }
-        let due = spot.is_some() && hot != mat.scene.cog && std.sys.Clock.now() >= hot_since+TIP_WAIT
-        if dirty || due != tipped {
-            let _ = std.slice.copy_from(mut ui.t.color,frame.px)
-            recipe_list(mut ui,mut mat,bag)
-            if !bag.mat.is_empty() { mat_help(mut ui,mut mat) }
-            hands_line(mut ui,mat.scene,bag)
-            if spot is .Some(p) {
-                bag_ring(mut ui.t,frame,hot,p)
-                if due { tooltip(mut ui,mut mat,bag,p) }
+        show_mat(mut ui,mut mat,g,mut d,now)
+        for c in d.cues { play_cue(mut ui,c) }
+        d.cues = []
+        if ui.trace { let t = bag_trace(mat.scene,d,g); if t != told { std.sys.Stdio.eprintln("TRACE $t"); told = t } }
+        // Sleep until something is due, and look for keys meanwhile. With nothing due the next event wakes it.
+        if desk_due(mat.scene,d,std.sys.Clock.now(),lives) is .Some(due) {
+            if Display.pending(ui.s.display) == 0 {
+                let at = std.sys.Clock.now()
+                if due > at { std.sys.Clock.sleep(std.time.nanos(std.num.min(due-at,8000000))) }
+                if Display.pending(ui.s.display) == 0 { continue }
             }
-            if say != "" { words(mut ui,1,say,(ui_wide(ui)-text_width(ui.look.medium,say,20.0))*0.5,-400.0,20.0,YELLOW,1.0) }
-            show_frame(ui.s,ui.t,"Forest Blood - Inventory")
-            dirty = false
-            tipped = due
-        }
-        if Display.pending(ui.s.display) == 0 {
-            if open < 1.0 && fan != NO_VIEW { continue }
-            if spot.is_some() && hot != mat.scene.cog && !due { std.sys.Clock.sleep(std.time.nanos(10000000)); continue }
         }
         for i in 0..64 {
             if i > 0 && Display.pending(ui.s.display) == 0 { break }
-            let e = next_event(ui.s)
-            let key = press(mut ui.keys,e)
-            let next = hot
-            let deed:Deed = .Nothing
-            let before = survival
-            if (key != "" || e.key == "") && bound(ui.set,ACT_INVENTORY,e) { return true }
-            match key {
-                "close" => { return false }
-                "escape" => { return true }
-                "redraw" => { dirty = true }
-                "resize" => { let _ = resize(mut ui,e.x,e.y); stale = true }
-                "move" => { next = pointed(frame,spots,mat.scene.cog,e.x,e.y) }
-                "left" | "right" | "up" | "down" => { next = step_view(spots,hot,key) }
-                "click" | "second" => {
-                    next = pointed(frame,spots,mat.scene.cog,e.x,e.y)
-                    deed = press_view(mat.scene,mut bag,mut survival,next,key == "second")
-                }
-                "enter" => { deed = press_view(mat.scene,mut bag,mut survival,hot,false) }
-                " " => { deed = press_view(mat.scene,mut bag,mut survival,hot,true) }
-                "c" => { if !bag.mat.is_empty() { forest.rules.clear_mat(mut bag); deed = .Changed } }
-                "x" => {
-                    let any = false
-                    for slot in 0..5 { any = forest.rules.put_away(mut bag,slot) || any }
-                    if any { deed = .Changed }
-                }
-                _ => {}
-            }
-            match deed {
-                .Close => { return true }
-                .Read => { read = true; return true }
-                .Changed => {
-                    stale = true
-                    say = ""
-                    play_cue(mut ui,if survival.thirst > before.thirst { .Drink } else if survival != before { .Eat } else if next == mat.scene.cog || hot == mat.scene.cog { .Craft } else { .Take })
-                }
-                .Say { text } => { say = text; dirty = true }
-                .Nothing => {}
-            }
-            if next != hot {
-                hot = next
-                hot_since = std.sys.Clock.now()
-                dirty = true
-                say = ""
-                let group = if hot == NO_VIEW { NO_VIEW } else { mat.scene.views[hot.to_u64()].fan }
-                if group != fan { fan = group; fan_since = hot_since; stale = true }
-            }
+            if heed(mut ui,mut mat,mut g,mut d) is .Some(left) { return left }
             // What was pointed at may be gone or elsewhere; look before acting again.
-            if stale { break }
+            if d.stale { break }
         }
     }
 }
 
-test "colour marks split text, and other brackets stay" {
-    let a = marked("[E16213]CALORIES: 10[-] AND [B]",0xffffff)
-    assert a.len() == 2
-    assert a[0].0 == 0xe16213 && a[0].1 == "CALORIES: 10"
-    assert a[1].0 == 0xffffff && a[1].1 == " AND [B]"
-    assert marked("",0).is_empty() && marked("[",0).len() == 1 && marked("[zz0000]",0)[0].1 == "[zz0000]"
+// Draw what has changed.
+fn show_mat(mut ui:Ui,mut mat:Mat,g:Game,mut d:OpenBag,now:u64) needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if d.stale {
+        d.ready = d.fitting.is_none() && forest.rules.ready_recipe(mat.scene.catalog,g.bag).is_some()
+        d.shows = forest.host.showing(mat.scene.views,mat.scene.order,g.bag)
+        if d.ready && mat.scene.cog != NO_VIEW { d.shows.push(forest.host.Showing { view:mat.scene.cog }) }
+    }
+    let moves = desk_moves(d,now)
+    if d.stale || !moves || now >= d.drawn+MAT_FRAME_NS {
+        if forest.host.draw_mat(mut mat.scene,mut d.frame,d.shows,ui.w,ui.h,motion_of(mat.scene,d,now),!moves) {
+            d.drawn = std.sys.Clock.now()
+            d.spots = places(d.frame)
+            d.dirty = true
+        }
+        d.moving = moves
+        // Another thing may lie under the pointer now.
+        if d.stale { d.stale = false; if d.x >= 0 { look_under(mat.scene,mut d,g.bag,now) } else if held_at(mat.scene,d.shows,g.bag,d.hot).is_none() { point_to(mat.scene,mut d,g.bag,NO_VIEW,now) } }
+    }
+    if !d.dirty { return }
+    d.dirty = false
+    let _ = std.slice.copy_from(mut ui.t.color,d.frame.px)
+    // With the cog up there is nothing left to choose.
+    if !d.ready && d.fitting.is_none() { recipe_list(mut ui,mut mat,g.bag) }
+    draw_improving(mut ui,mut mat,d,g.bag)
+    if !g.bag.mat.is_empty() && d.fitting.is_none() { mat_help(mut ui,mut mat,d) }
+    hands_line(mut ui,mat.scene,g.bag)
+    for p in d.spots {
+        if p.view != d.hot { continue }
+        bag_ring(mut ui.t,d.frame,d.hot,p)
+        if d.info && d.held.at != .Mat { draw_info(mut ui,mut mat,g,d.held,p) }
+    }
+    if d.say != "" { words(mut ui,1,d.say,(ui_wide(ui)-text_width(ui.look.medium,d.say,20.0))*0.5,-400.0,20.0,YELLOW,1.0) }
+    show_frame(ui.s,ui.t,"Forest Blood - Inventory")
 }
 
-test "arrow keys go to the nearest thing that way, and stay at the edge" {
-    let at = Place { view:1,x:0.0,y:0.0,left:0,right:0,top:0 }
-    let b = at
-    b.view = 2
-    b.x = 10.0
-    b.y = 9.0
-    let c = at
-    c.view = 3
-    c.x = 20.0
-    let all = [at,b,c]
-    let list:Vec<Place> = []
-    for p in all { list.push(p) }
-    assert step_view(list,1,"right") == 3 && step_view(list,1,"down") == 2 && step_view(list,3,"left") == 1
-    assert step_view(list,1,"left") == 1 && step_view(list,9,"up") == 1 && step_view([],1,"up") == NO_VIEW
+fn look_under(m:forest.host.MatScene,mut d:OpenBag,bag:forest.rules.Satchel,now:u64) { point_to(m,mut d,bag,pointed(d.frame,d.spots,if d.ready { m.cog } else { NO_VIEW },d.x,d.y),now) }
+
+const CONTROL_KEY:u64 = 0xffe3
+
+// Take one event. Some when the bag closes.
+fn heed(mut ui:Ui,mut mat:Mat,mut g:Game,mut d:OpenBag) -> Option<Left> needs { Display,std.sys.Clock } {
+    let e = next_event(ui.s)
+    let now = std.sys.Clock.now()
+    if e.key == "blur" { d.grip = forest.rules.Grip {}; d.batch = false }
+    if e.sym == CONTROL_KEY { d.batch = !e.release }
+    let key = press(mut ui.keys,e)
+    if e.release {
+        if e.code != 0 { return .None }
+        d.x = e.x
+        d.y = e.y
+        look_under(mat.scene,mut d,g.bag,now)
+        if e.sym == 3 { d.grip = forest.rules.Grip {} }
+        return if e.sym == 1 { after(lift_left(mut mat.scene,mut d,mut g.bag,mut g.vitals)) } else { .None }
+    }
+    if key != "" && bound(ui.set,ACT_INVENTORY,e) { return .Some(.Shut) }
+    if key != "" && e.code != 0 {
+        if bound(ui.set,ACT_DROP,e) { sweep_mat(mut d,mut g.bag); return .None }
+        let on_cog = d.hot != NO_VIEW && d.hot == mat.scene.cog
+        if d.ready && (bound(ui.set,ACT_JUMP,e) || (on_cog && bound(ui.set,ACT_BUILD,e))) { turn_cog(mat.scene,mut d,mut g.bag,mut g.vitals,now); return .None }
+    }
+    match key {
+        "close" => { return .Some(.Gone) }
+        "escape" => { return .Some(.Shut) }
+        "redraw" => { d.dirty = true }
+        "resize" => { let _ = resize(mut ui,e.x,e.y); d.stale = true }
+        "move" | "click" => { d.x = e.x; d.y = e.y; look_under(mat.scene,mut d,g.bag,now) }
+        "second" => { d.x = e.x; d.y = e.y; look_under(mat.scene,mut d,g.bag,now); second(mut mat.scene,mut d,mut g,now) }
+        "left" | "right" | "up" | "down" => { d.x = -1; point_to(mat.scene,mut d,g.bag,step_view(d.spots,d.hot,key),now) }
+        "enter" => { return after(lift_left(mut mat.scene,mut d,mut g.bag,mut g.vitals)) }
+        // For those without a mouse: what the right button does, once.
+        " " => { second(mut mat.scene,mut d,mut g,now); d.grip = forest.rules.Grip {} }
+        "x" => {
+            for slot in 0..forest.rules.SLOTS { if forest.rules.put_away(mut g.bag,slot) { d.stale = true } }
+            if d.stale { d.cues.push(.Take) }
+        }
+        _ => {}
+    }
+    .None
 }
 
-test "pointing finds what's close and measures it" {
-    let f = forest.host.MatFrame { w:40,h:30,px:[],who:Vec.filled<u32>(1200,NO_VIEW) }
-    f.who[10*40+20] = 7
-    f.who[10*40+22] = 7
-    assert view_at(f,20,10) == 7 && view_at(f,20,19) == 7 && view_at(f,0,29) == NO_VIEW && view_at(f,-50,900) == NO_VIEW
-    let p = places(f)
-    assert pointed(f,p,7,21,10) == 7 && pointed(f,p,NO_VIEW,0,29) == NO_VIEW
-    assert p.len() == 1 && p[0].x == 21.0 && p[0].left == 20 && p[0].right == 22 && p[0].top == 10
+fn second(mut m:forest.host.MatScene,mut d:OpenBag,mut g:Game,now:u64) {
+    if d.hot != NO_VIEW && d.hot == m.cog { turn_cog(m,mut d,mut g.bag,mut g.vitals,now) } else { press_right(mut m,mut d,mut g.bag,mut g.vitals,now) }
 }
+
+fn after(deed:Deed) -> Option<Left> { match deed { .Nothing => .None, .Close => .Some(.Shut), .Read => .Some(.Book) } }

@@ -1,0 +1,69 @@
+namespace viewer
+
+// What the bag does while it's shut, and what it says for tools/play. The rest of it opens over the game: inventory.blood.
+
+/// Meat rots, hands change over, and the body feels what it wears.
+fn step_bag(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    forest.rules.settle_marks(mut g.bag)
+    forest.rules.age_meat(mut g.bag,dt)
+    let drawn = forest.rules.step_hands(mut g.bag,dt)
+    if ui.mat is .Some(mat) { forest.rules.feel_worn(mat.scene.catalog,mut g.bag,mut g.vitals) }
+    drawn
+}
+
+fn trace_bag(g:Game) -> str { ",\"bag\":{\"open\":false,${bag_words(g.bag)}}" }
+
+fn listing(parts:Vec<str>) -> str {
+    let out = ""
+    for p in parts { out = if out == "" { "$p" } else { "$out,$p" } }
+    out
+}
+
+fn stock_words(list:Vec<forest.unity.Stock>) -> str { "{${listing(["\"${s.item}\":${s.quantity}" for s in list])}}" }
+
+fn bag_words(b:forest.rules.Satchel) -> str {
+    let drawing = if b.due is .Some(d) { d.item } else { 0 }
+    let hands = listing(["${h.quantity}" for h in b.hands])
+    let parts = listing(["[${p.item},${p.by},${p.count}]" for p in b.grown])
+    "\"owned\":${stock_words(b.owned)},\"mat\":${stock_words(b.mat)},\"hands\":[$hands],\"drawing\":$drawing,\"parts\":[$parts]"
+}
+
+/// The open bag: what lies there and where to point for it, what the pointer is on, and what goes on.
+fn bag_trace(m:forest.host.MatScene,d:OpenBag,g:Game) -> str {
+    let spots = ""
+    for p in d.spots {
+        let (x,y) = touch_of(d.frame,p)
+        let it = m.views[p.view.to_u64()]
+        let name:str = if p.view == m.cog { "\"cog\"" } else if it.craft { "\"mat:${it.item}\"" } else { "\"${it.item}\"" }
+        if desk_still(d) { spots = "$spots${if spots == "" { "" } else { "," }}[$name,$x,$y]" }
+    }
+    let v = g.vitals
+    let what = if d.fitting.is_some() { "fitting" } else if d.jump.is_some() { "jump" } else { "" }
+    let hot:str = if d.hot != NO_VIEW && d.hot == m.cog { "\"cog\"" } else { "${d.held.item}" }
+    "{\"bag\":{\"open\":true,\"hot\":$hot,\"info\":${d.info},\"cog\":${d.ready},\"busy\":\"$what\",${bag_words(g.bag)},\"spots\":[$spots]},\"health\":${v.health},\"goal\":${v.goal},\"fullness\":${v.fullness},\"thirst\":${v.thirst}}"
+}
+
+// Where things lie is told when nothing but the cog moves.
+fn desk_still(d:OpenBag) -> bool {
+    for o in d.fans { if since(o.since,d.before) < forest.rules.FAN_SECONDS { return false } }
+    d.jump.is_none() && d.fitting.is_none()
+}
+
+// A pixel of a copy near its middle, which may itself be beside it.
+fn touch_of(f:forest.host.MatFrame,p:Place) -> (i32,i32) {
+    let x = p.x.to_i32()
+    let y = p.y.to_i32()
+    let best:(i32,i32) = (x,y)
+    let near:i32 = 2147483647
+    for py in p.top..f.h.to_i32() {
+        let any = false
+        for px in p.left..p.right+1 {
+            if f.who[py.to_u64()*f.w+px.to_u64()] != p.view { continue }
+            any = true
+            let out = (px-x)*(px-x)+(py-y)*(py-y)
+            if out < near { near = out; best = (px,py) }
+        }
+        if !any && py > y { break }
+    }
+    best
+}

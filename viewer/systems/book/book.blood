@@ -281,7 +281,8 @@ fn warm_screens(data:str,bag:bool,pages:bool,w:u64,h:u64) -> Warm needs { std.sy
     if bag && open_inventory(data) is .Some(m) {
         let mat = m
         // Drawing it once brings in the pictures of what a new game starts with.
-        let _ = forest.host.draw_mat(mut mat.scene,forest.host.showing(mat.scene.views,mat.scene.order,forest.rules.new_satchel(mat.scene.catalog)),w,h,NO_VIEW,0.0)
+        let frame = forest.host.MatFrame {}
+        let _ = forest.host.draw_mat(mut mat.scene,mut frame,forest.host.showing(mat.scene.views,mat.scene.order,forest.rules.new_satchel(mat.scene.catalog)),w,h,forest.host.Motion {},true)
         out.mat = .Some(mat)
     }
     if pages && open_pages(data) is .Some(b) {

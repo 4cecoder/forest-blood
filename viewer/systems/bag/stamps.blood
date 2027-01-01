@@ -1,0 +1,87 @@
+namespace viewer
+
+// Pictures and words over the mat.
+
+// Draw one of the atlas pictures or an item's own, in layout units: x from the left, y up from the middle.
+fn bag_stamp(mut ui:Ui,mut mat:Mat,key:u64,x:f32,y:f32,w:f32,h:f32,tint:Option<u32>,alpha:f32) needs { std.sys.Fs } {
+    let k = ui_scale(ui)
+    if mat.tall != ui.h { mat.cut = Map.new<u64,Art>(); mat.tall = ui.h }
+    let wide = (w*k+0.5).to_u64()
+    let high = (h*k+0.5).to_u64()
+    let name = (key << 28) | (wide << 14) | high
+    if !mat.cut.contains(name) {
+        if key >= ITEM_KEYS && !mat.icons.contains(key) {
+            let p = forest.host.item_patch(mut mat.scene,key-ITEM_KEYS)
+            mat.icons.insert(key,Art { w:p.w,h:p.h,px:p.px })
+        }
+        let made = if key >= ITEM_KEYS {
+            if mat.icons.get_view(key) is .Some(a) { fit(a,wide,high) } else { Art {} }
+        } else {
+            let p = mat.parts[key]
+            fit(Art { w:p.w,h:p.h,px:p.px.clone() },wide,high)
+        }
+        mat.cut.insert(name,made)
+    }
+    let .Some(a) = mat.cut.get_view(name) else { return }
+    let c:Option<u32> = if tint is .Some(t) { .Some(ink(t)) } else { .None }
+    paste(mut ui.t,a,(x*k+0.5).to_i32(),(ui.h.to_f32()*0.5-y*k+0.5).to_i32(),c,alpha)
+}
+const ITEM_KEYS:u64 = 100
+
+// The interface's own colour marks: "[E16213]Calories: 10[-]".
+fn marked(text:str,rgb:u32) -> Vec<(u32,str)> {
+    let out:Vec<(u32,str)> = []
+    if text == "" { return out }
+    let color = rgb
+    let run:str = ""
+    for part in text.split("[") {
+        let opened = part.len() >= 2 && part.starts_with("-]")
+        let rest:str = if opened { "${part[2..part.len()]}" } else { "[$part" }
+        let next = rgb
+        if !opened && part.len() >= 7 && part[6..7] == "]" {
+            if hex_color(part[0..6]) is .Some(c) { next = c; opened = true; rest = "${part[7..part.len()]}" }
+        }
+        if opened {
+            if run != "" { out.push((color,run.clone())) }
+            run = "$rest"
+            color = next
+        } else { run = "$run$rest" }
+    }
+    // The first part had no bracket before it.
+    if out.is_empty() { run = "${run[1..run.len()]}" } else { let (c,first) = out[0]; out[0] = (c,"${first[1..first.len()]}") }
+    if run != "" { out.push((color,run.clone())) }
+    let kept:Vec<(u32,str)> = []
+    for (c,t) in out { if t != "" { kept.push((c,t.clone())) } }
+    kept
+}
+
+fn hex_color(t:str) -> Option<u32> {
+    let out:u32 = 0
+    for c in t.chars() {
+        let d:u32 = if c >= 48 && c <= 57 { c-48 } else if c >= 65 && c <= 70 { c-55 } else if c >= 97 && c <= 102 { c-87 } else { return .None }
+        out = out*16+d
+    }
+    .Some(out)
+}
+
+// Break text into lines no wider than `wide`.
+fn wrapped(f:Face,text:str,size:f32,wide:f32) -> Vec<str> {
+    let out:Vec<str> = []
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let next:str = if line == "" { "$word" } else { "$line $word" }
+            if line != "" && text_width(f,next,size) > wide { out.push(line); line = "$word" } else { line = next }
+        }
+        out.push(line)
+    }
+    out
+}
+
+test "colour marks split text, and other brackets stay" {
+    let a = marked("[E16213]CALORIES: 10[-] AND [B]",0xffffff)
+    assert a.len() == 2
+    assert a[0].0 == 0xe16213 && a[0].1 == "CALORIES: 10"
+    assert a[1].0 == 0xffffff && a[1].1 == " AND [B]"
+    assert marked("",0).is_empty() && marked("[",0).len() == 1 && marked("[zz0000]",0)[0].1 == "[zz0000]"
+}

@@ -1,0 +1,146 @@
+namespace forest.rules
+
+// What sets one copy of an item apart from another: cloth or poison on a weapon, water in a skin, meat that rots. From the
+// original's ItemProperties. A copy without a mark is plain; an item's first copies are its marked ones, in order.
+
+/// Where a copy lies.
+@derive(Copy, Eq, std.Json)
+pub enum Where { Bag, Mat, Hand }
+
+/// The original's WeaponStatUpgrade.Types, which also say what a copy holds.
+pub const PLAIN:i64 = -1
+pub const BONUS_BURNING:i64 = 7
+pub const BONUS_DIRTY:i64 = 13
+pub const BONUS_CLEAN:i64 = 14
+pub const BONUS_RAW:i64 = 24
+pub const BONUS_DRIED:i64 = 25
+
+@derive(Copy, Eq, std.Json)
+pub struct Mark {
+    pub item:u64, pub at:Where = .Bag, pub bonus:i64 = PLAIN,
+    /// How much of it: thirst that a skin's water quenches, 2 at most, or the pieces that a map has, as bits.
+    pub value:f64 = 0.0,
+    /// How rotten it is, by DecayStates, and for how many seconds.
+    pub rot:u64 = 0, pub age:f64 = 0.0
+}
+
+pub fn count_at(s:Satchel,item:u64,at:Where) -> u64 {
+    match at { .Bag => count_of(s.owned,item), .Mat => count_of(s.mat,item), .Hand => if equipped(s,item) || s.due.map_or(false,{ move d => d.item == item }) { 1 } else { 0 } }
+}
+
+fn mark_index(s:Satchel,item:u64,at:Where,nth:u64) -> Option<u64> {
+    let seen:u64 = 0
+    for i in 0..s.marks.len() {
+        if s.marks[i].item != item || s.marks[i].at != at { continue }
+        if seen == nth { return .Some(i) }
+        seen += 1
+    }
+    .None
+}
+
+/// The mark of the `nth` copy, or none for a plain one.
+pub fn mark_of(s:Satchel,item:u64,at:Where,nth:u64) -> Option<Mark> { if mark_index(s,item,at,nth) is .Some(i) { .Some(s.marks[i]) } else { .None } }
+
+pub fn bonus_of(s:Satchel,item:u64,at:Where,nth:u64) -> i64 {
+    if mark_of(s,item,at,nth) is .Some(m) { m.bonus } else if rot_seconds(item) > 0.0 { BONUS_RAW } else { PLAIN }
+}
+
+fn marks_at(s:Satchel,item:u64,at:Where) -> u64 {
+    let n:u64 = 0
+    for m in s.marks { if m.item == item && m.at == at { n += 1 } }
+    n
+}
+
+fn drop_mark(mut s:Satchel,i:u64) -> Mark {
+    let out = s.marks[i]
+    s.marks = [s.marks[k] for k in 0..s.marks.len() if k != i]
+    out
+}
+
+// The mark of a copy that moves goes along, behind those already there.
+fn move_mark(mut s:Satchel,i:u64,to:Where) { let m = drop_mark(mut s,i); m.at = to; s.marks.push(m) }
+
+/// Change the mark of the `nth` copy, which gets one if it was plain.
+fn set_bonus(mut s:Satchel,item:u64,at:Where,nth:u64,bonus:i64,value:f64) {
+    let i = mark_index(s,item,at,nth) ?? { s.marks.push(Mark { item,at }); s.marks.len()-1 }
+    s.marks[i].bonus = bonus
+    s.marks[i].value = value
+}
+
+fn alike(a:Mark,b:Mark) -> bool { a.bonus == b.bonus && a.rot == b.rot }
+
+/// Forget the marks of copies that somebody took without saying which.
+pub fn settle_marks(mut s:Satchel) {
+    let i:u64 = 0
+    while i < s.marks.len() {
+        let before:u64 = 0
+        for k in 0..i { if s.marks[k].item == s.marks[i].item && s.marks[k].at == s.marks[i].at { before += 1 } }
+        if before >= count_at(s,s.marks[i].item,s.marks[i].at) { let _ = drop_mark(mut s,i) } else { i += 1 }
+    }
+}
+
+// Between the bag and the mat, whatever they look like: plain ones first.
+fn move_any(mut s:Satchel,item:u64,amount:u64,from:Where,to:Where) -> u64 {
+    let have = count_at(s,item,from)
+    let n = std.num.min(amount,have)
+    let plain = have-std.num.min(marks_at(s,item,from),have)
+    for _ in plain..n { if mark_index(s,item,from,0) is .Some(i) { move_mark(mut s,i,to) } }
+    move_count(mut s,item,n,from)
+    n
+}
+
+fn move_count(mut s:Satchel,item:u64,n:u64,from:Where) {
+    let bag = count_of(s.owned,item)
+    let mat = count_of(s.mat,item)
+    if from == .Bag { put_count(mut s.owned,item,bag-n); put_count(mut s.mat,item,mat+n) }
+    else { put_count(mut s.owned,item,bag+n); put_count(mut s.mat,item,mat-n) }
+}
+
+/// Move up to `amount` copies that look like the `nth` one, itself first, between the bag and the mat.
+pub fn move_alike(mut s:Satchel,item:u64,nth:u64,amount:u64,from:Where) -> u64 {
+    let have = count_at(s,item,from)
+    if nth >= have || from == .Hand { return 0 }
+    let to:Where = if from == .Bag { .Mat } else { .Bag }
+    let moved:u64 = 0
+    if mark_index(s,item,from,nth) is .Some(first) {
+        let look = s.marks[first]
+        if amount > 0 { move_mark(mut s,first,to); moved = 1 }
+        let i:u64 = 0
+        // What moved lies at the end, in its new place, so this ends.
+        while moved < amount && i < s.marks.len() {
+            if s.marks[i].item == item && s.marks[i].at == from && alike(s.marks[i],look) { move_mark(mut s,i,to); moved += 1 } else { i += 1 }
+        }
+    } else { moved = std.num.min(amount,have-std.num.min(marks_at(s,item,from),have)) }
+    move_count(mut s,item,moved,from)
+    moved
+}
+
+/// Use up or throw away the `nth` copy.
+pub fn take_copy(mut s:Satchel,item:u64,at:Where,nth:u64) -> bool {
+    if nth >= count_at(s,item,at) || at == .Hand { return false }
+    if mark_index(s,item,at,nth) is .Some(i) { let _ = drop_mark(mut s,i) }
+    if at == .Bag { put_count(mut s.owned,item,count_of(s.owned,item)-1) } else { put_count(mut s.mat,item,count_of(s.mat,item)-1) }
+    true
+}
+
+test "copies that look alike move together, the one pointed at first, and others stay" {
+    let s = Satchel { owned:[forest.unity.Stock { item:83,quantity:6 }] }
+    for b in [10i64,21,10] { s.marks.push(Mark { item:83,bonus:b }) }
+    s.marks[2].value = 5.0
+    assert bonus_of(s,83,.Bag,1) == 21 && bonus_of(s,83,.Bag,3) == PLAIN && bonus_of(s,83,.Mat,0) == PLAIN
+    assert move_alike(mut s,83,2,1,.Bag) == 1 && mark_of(s,83,.Mat,0).map_or(false,{ move m => m.value == 5.0 })
+    assert move_alike(mut s,83,0,9,.Bag) == 1 && count_of(s.mat,83) == 2 && bonus_of(s,83,.Bag,0) == 21
+    assert move_alike(mut s,83,1,9,.Bag) == 3 && count_of(s.owned,83) == 1 && count_of(s.mat,83) == 5
+    assert move_alike(mut s,83,0,9,.Mat) == 2 && count_of(s.owned,83) == 3 && marks_at(s,83,.Bag) == 3
+    assert move_alike(mut s,83,7,1,.Bag) == 0 && move_alike(mut s,1,0,1,.Bag) == 0
+}
+
+test "a mark goes when its copy does, and plain ones move first when nobody says which" {
+    let s = Satchel { owned:[forest.unity.Stock { item:83,quantity:3 }],marks:[Mark { item:83,bonus:10 },Mark { item:83,bonus:21 }] }
+    assert move_any(mut s,83,1,.Bag,.Mat) == 1 && marks_at(s,83,.Mat) == 0
+    assert move_any(mut s,83,1,.Bag,.Mat) == 1 && bonus_of(s,83,.Mat,0) == 10
+    assert take_copy(mut s,83,.Bag,0) && s.owned.is_empty() && !take_copy(mut s,83,.Bag,0)
+    s.mat = []
+    settle_marks(mut s)
+    assert s.marks.is_empty()
+}

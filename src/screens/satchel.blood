@@ -201,17 +201,20 @@ pub fn camera_angle(b:[u8]) -> f64 fails { std.Malformed } { let c = whole(b); a
 // ---- The game's own scripts ----
 
 /// One copy of an item, on the mat (`craft`) or beside it. `many`: copies of it pile up on the mat.
-pub struct ItemView { pub owner:u64, pub item:u64, pub craft:bool, pub equips:bool, pub many:bool, pub most:u64, pub weapon:Ref, pub coats:Vec<(u64,u64)> }
+pub struct ItemView { pub owner:u64, pub item:u64, pub craft:bool, pub equips:bool, pub many:bool, pub most:u64, pub weapon:Ref, pub coats:Vec<(u64,u64)>,
+    /// Every copy goes onto the mat or back at once.
+    pub whole:bool = false }
 pub fn item_view(b:[u8]) -> ItemView fails { std.Malformed } {
     let c = whole(b)
     let owner = script_head(b,mut c)?
     let item = number(b,mut c,4)?
     let craft = number(b,mut c,4)? & 1
     let equips = number(b,mut c,4)? & 1
-    advance(mut c,8)?
+    advance(mut c,4)?
+    let all = number(b,mut c,4)? & 1
     let many = number(b,mut c,4)? & 1
     let most = number(b,mut c,4)?
-    let out = ItemView { owner:owner.id,item,craft:craft == 1,equips:equips == 1,many:many == 1,most,weapon:Ref { file:0,id:0 },coats:[] }
+    let out = ItemView { owner:owner.id,item,craft:craft == 1,equips:equips == 1,many:many == 1,most,weapon:Ref { file:0,id:0 },coats:[],whole:all == 1 }
     for i in 0..long_list(b,mut c,48)? {
         let renderer = refer(b,mut c)?
         advance(mut c,12)?
@@ -223,6 +226,22 @@ pub fn item_view(b:[u8]) -> ItemView fails { std.Malformed } {
     out.weapon = refer(b,mut c)?
     out
 }
+
+/// The looks of meat as it rots, from fresh to dried. Only the scripts of things that rot end in them.
+pub fn rotting(b:[u8]) -> Vec<u64> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,28)?
+    skip_list(b,mut c,48)?
+    // What it looks like in hand and in the world, and how it lies in its group.
+    advance(mut c,ROT_LOOKS)?
+    let out:Vec<u64> = []
+    for r in refs(b,mut c)? { out.push(if r.file == 0 { r.id } else { 0 }) }
+    advance(mut c,12)?
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+const ROT_LOOKS:u64 = 112
 
 /// What a held weapon does: how fast it swings fresh and tired, how hard it hits, the stamina a swing costs, metres it
 /// reaches, what it takes off a tree, and the share of a blow that gets through its block.
@@ -242,13 +261,23 @@ pub fn weapon(b:[u8]) -> Weapon fails { std.Malformed } {
 }
 
 /// How a group of copies fans out under the mouse: the copies, what moves for each, and where to.
-pub struct Fan { pub sources:Vec<Ref>, pub movers:Vec<Ref>, pub places:Vec<Vec<f64>>, pub turns:Vec<Vec<f64>> }
+pub struct Fan { pub sources:Vec<Ref>, pub movers:Vec<Ref>, pub places:Vec<Vec<f64>>, pub turns:Vec<Vec<f64>>,
+    /// Only the copy under the mouse moves, the group is a single thing, and how many must lie there for it to fan out.
+    pub alone:bool = false, pub single:bool = false, pub least:u64 = 0 }
 pub fn fan(b:[u8]) -> Fan fails { std.Malformed } {
     let c = whole(b)
     script_head(b,mut c)?
     let out = Fan { sources:refs(b,mut c)?,movers:refs(b,mut c)?,places:[],turns:[] }
     for i in 0..long_list(b,mut c,12)? { out.places.push(vector(b,mut c,3)?) }
     for i in 0..long_list(b,mut c,16)? { out.turns.push(vector(b,mut c,4)?) }
+    // Where they started, as the editor left it, and what the game is doing at the moment.
+    skip_list(b,mut c,12)?
+    skip_list(b,mut c,16)?
+    advance(mut c,8)?
+    out.alone = number(b,mut c,4)? != 0
+    out.single = number(b,mut c,4)? != 0
+    advance(mut c,8)?
+    out.least = number(b,mut c,4)?
     out
 }
 
@@ -279,10 +308,29 @@ pub const KIND_EDIBLE:u64 = 8
 pub const KIND_SPECIAL:u64 = 128
 
 @derive(std.Json)
-pub struct ItemFact { pub id:u64, pub name:str, pub kinds:u64, pub most:u64, pub slot:u64, pub stays:bool, pub used:Vec<Effect> }
+pub struct ItemFact { pub id:u64, pub name:str, pub kinds:u64, pub most:u64, pub slot:u64, pub stays:bool, pub used:Vec<Effect>,
+    /// What its contents must be for it to be used with the left button, or with the right: two choices each. -1 is as it is, -2 never.
+    pub when:Vec<i64> = [-1,-1,-2,-2],
+    pub weight:f64 = 0.0,
+    /// How many improvements it takes, what wearing it does, the item that it refills (0 none), what it shoots, and how many more of
+    /// other items it lets the player carry.
+    pub grows:u64 = 30, pub worn:Vec<Effect> = [], pub refills:u64 = 0, pub shoots:u64 = 0, pub holds:Vec<Stock> = [] }
 /// What using an item does: the original's number for the kind of effect, and how much.
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Effect { pub kind:u64, pub amount:f64 }
+
+// The effect that raises how many of another item can be carried.
+const MORE_OF:u64 = 1000001
+// Effects, each with the item that it's about.
+fn effects(b:[u8],mut c:Cursor) -> Vec<(Effect,u64)> fails { std.Malformed } {
+    let out:Vec<(Effect,u64)> = []
+    for k in 0..long_list(b,mut c,12)? {
+        let kind = number(b,mut c,4)?
+        let amount = vector(b,mut c,1)?[0]
+        out.push((Effect { kind,amount },number(b,mut c,4)?))
+    }
+    out
+}
 
 pub fn item_facts(b:[u8]) -> Vec<ItemFact> fails { std.Malformed } {
     let c = whole(b)
@@ -294,37 +342,37 @@ pub fn item_facts(b:[u8]) -> Vec<ItemFact> fails { std.Malformed } {
         let id = number(b,mut c,4)?
         let kinds = number(b,mut c,4)?
         let name = aligned_text(b,mut c)?
-        advance(mut c,8)?
+        advance(mut c,4)?
+        let weight = vector(b,mut c,1)?[0]
         let most = number(b,mut c,4)?
         advance(mut c,4)?
         let stays = number(b,mut c,4)? != 0
         skip_list(b,mut c,4)?
-        skip_list(b,mut c,12)?
-        advance(mut c,4)?
+        let holds:Vec<Stock> = []
+        for (e,of) in effects(b,mut c)? { if e.kind == MORE_OF { holds.push(Stock { item:of,quantity:e.amount.to_u64() }) } }
+        let grows = number(b,mut c,4)?
         let slot = number(b,mut c,4)?
         skip_list(b,mut c,4)?
-        skip_list(b,mut c,12)?
-        // Putting away and recharging, then four conditions for eating it. The first is -1 when it's eaten as it is.
-        advance(mut c,16)?
-        let plain = whole_number(b,mut c)? == -1
+        let worn = [e.0 for e in effects(b,mut c)?]
+        // Putting away, then what it refills and four conditions for using it up.
         advance(mut c,12)?
-        let used:Vec<Effect> = []
-        for k in 0..long_list(b,mut c,12)? {
-            let kind = number(b,mut c,4)?
-            used.push(Effect { kind,amount:vector(b,mut c,1)?[0] })
-            advance(mut c,4)?
-        }
-        if !plain || (kinds & KIND_EDIBLE) == 0 { used = [] }
+        let refills = number(b,mut c,4)?
+        let when:Vec<i64> = []
+        for k in 0..4 { when.push(whole_number(b,mut c)?) }
+        let used = [e.0 for e in effects(b,mut c)?]
+        if (kinds & KIND_EDIBLE) == 0 { used = [] }
         advance(mut c,24)?
         aligned_text(b,mut c)?
         // Attack events, range and reloading, then what it throws.
-        advance(mut c,40+20+16+4+48)?
+        advance(mut c,40+20+16)?
+        let shoots = number(b,mut c,4)?
+        advance(mut c,48)?
         advance(mut c,12)?
         skip_list(b,mut c,16)?
         // Materials, upside-down placement and rumble.
         advance(mut c,24+16+8)?
         skip_list(b,mut c,40)?
-        out.push(ItemFact { id,name,kinds,most,slot,stays,used })
+        out.push(ItemFact { id,name,kinds,most,slot,stays,used,when,weight,grows,worn,refills,shoots,holds })
     }
     if c.pos != c.end { fail std.Malformed { at:c.pos } }
     out
@@ -332,7 +380,9 @@ pub fn item_facts(b:[u8]) -> Vec<ItemFact> fails { std.Malformed } {
 
 /// 0 makes a new item, 1 improves one and 2 adds a part to one.
 @derive(std.Json)
-pub struct Recipe { pub kind:u64, pub product:u64, pub amount:u64, pub costs:Vec<Stock>, pub hidden:bool }
+pub struct Recipe { pub kind:u64, pub product:u64, pub amount:u64, pub costs:Vec<Stock>, pub hidden:bool,
+    /// What an improvement does besides, whether an item takes it only once, and whether it's for every copy on the mat.
+    pub gains:Vec<Effect> = [], pub once:bool = false, pub batch:bool = false }
 
 pub fn recipes(b:[u8]) -> Vec<Recipe> fails { std.Malformed } {
     let c = whole(b)
@@ -343,23 +393,26 @@ pub fn recipes(b:[u8]) -> Vec<Recipe> fails { std.Malformed } {
         advance(mut c,4)?
         let kind = number(b,mut c,4)?
         aligned_text(b,mut c)?
-        advance(mut c,8)?
+        let batch = number(b,mut c,4)? != 0
+        advance(mut c,4)?
         let product = number(b,mut c,4)?
         let amount = number(b,mut c,4)?
         advance(mut c,4)?
         let costs:Vec<Stock> = []
         for k in 0..long_list(b,mut c,8)? { let item = number(b,mut c,4)?; costs.push(Stock { item,quantity:number(b,mut c,4)? }) }
-        skip_list(b,mut c,12)?
+        let gains = [e.0 for e in effects(b,mut c)?]
         let hidden = number(b,mut c,4)? != 0
-        advance(mut c,4)?
-        out.push(Recipe { kind,product,amount,costs,hidden })
+        let once = number(b,mut c,4)? != 0
+        out.push(Recipe { kind,product,amount,costs,hidden,gains,once,batch })
     }
     if c.pos != c.end { fail std.Malformed { at:c.pos } }
     out
 }
 
 /// What the screen says about an item. `left` and `right` are the actions of the mouse buttons.
-pub struct Tip { pub item:u64, pub icon:Ref, pub title:str, pub effect:str, pub text:str, pub left:u64, pub right:u64, pub counted:u64, pub size:u64 }
+pub struct Tip { pub item:u64, pub icon:Ref, pub title:str, pub effect:str, pub text:str, pub left:u64, pub right:u64, pub counted:u64, pub size:u64,
+    /// In which difficulties its effect and its text are shown, as bits.
+    pub effect_for:u64 = 0xffffffff, pub text_for:u64 = 0xffffffff }
 
 fn tip(b:[u8],mut c:Cursor) -> Tip fails { std.Malformed } {
     let item = number(b,mut c,4)?
@@ -368,9 +421,9 @@ fn tip(b:[u8],mut c:Cursor) -> Tip fails { std.Malformed } {
     let title = aligned_text(b,mut c)?
     aligned_text(b,mut c)?
     let effect = aligned_text(b,mut c)?
-    advance(mut c,4)?
+    let effect_for = number(b,mut c,4)?
     let text = aligned_text(b,mut c)?
-    advance(mut c,4)?
+    let text_for = number(b,mut c,4)?
     for i in 0..4 { aligned_text(b,mut c)? }
     let size = number(b,mut c,4)?
     let left = number(b,mut c,4)?
@@ -378,7 +431,7 @@ fn tip(b:[u8],mut c:Cursor) -> Tip fails { std.Malformed } {
     let counted = number(b,mut c,4)?
     advance(mut c,16)?
     if size > 8 || left > 64 || right > 64 || counted > 64 { fail std.Malformed { at:c.pos } }
-    Tip { item,icon,title,effect,text,left,right,counted,size }
+    Tip { item,icon,title,effect,text,left,right,counted,size,effect_for,text_for }
 }
 
 // The list sits behind some 170 fields of the game's interface object, so look for the place where a long list of
@@ -443,6 +496,47 @@ test "a weapon's numbers are found from the end" {
     if (try weapon(b[0..40])) is .Ok(_) { assert false }
 }
 
+test "an item's conditions, weight, room and ammunition are read, and a food's effects" {
+    let b = script_start()
+    word(mut b,0)
+    word(mut b,1)
+    for v in [142u64,9] { word(mut b,v) }
+    say(mut b,"Pot")
+    for v in [0u64,0x3f000000,3,0,1,0,1,1000001,0x41a00000,83,30,0,0,1,35,0x3f800000,0,0,0,0,143,0xfffffffe,0xffffffff,14,13,1,21,0xbf800000,0] { word(mut b,v) }
+    for k in 0..6 { word(mut b,0) }
+    say(mut b,"")
+    for k in 0..19 { word(mut b,0) }
+    word(mut b,83)
+    for k in 0..12 { word(mut b,0) }
+    for k in 0..3 { word(mut b,0) }
+    word(mut b,0)
+    for k in 0..12 { word(mut b,0) }
+    word(mut b,0)
+    let f = item_facts(b)?
+    assert f.len() == 1 && f[0].weight == 0.5 && f[0].most == 3 && f[0].stays && f[0].slot == 0 && f[0].refills == 143 && f[0].shoots == 83
+    assert f[0].when == [-2,-1,14,13] && f[0].used.len() == 1 && f[0].used[0].amount == -1.0 && f[0].worn.len() == 1 && f[0].worn[0].kind == 35
+    assert f[0].holds.len() == 1 && f[0].holds[0].item == 83 && f[0].holds[0].quantity == 20 && f[0].grows == 30
+}
+
+test "a group knows whether one copy moves or all, and rotten looks are found behind the renderers" {
+    let b = script_start()
+    for v in [1u64,0,7,0] { word(mut b,v) }
+    for v in [0u64,1,0,0,0,1,0,0,0,0,0,0] { word(mut b,v) }
+    for v in [0u64,0,1,0,1,0,2] { word(mut b,v) }
+    let f = fan(b)?
+    assert f.sources.len() == 1 && f.alone && !f.single && f.least == 2
+    let m = script_start()
+    for v in [123u64,0,0,0,0,0,0,0] { word(mut m,v) }
+    for k in 0..28 { word(mut m,0) }
+    word(mut m,2)
+    link_to(mut m,0,312)
+    link_to(mut m,0,311)
+    for k in 0..3 { word(mut m,0) }
+    assert rotting(m)? == [312,311]
+    word(mut m,0)
+    if (try rotting(m)) is .Ok(_) { assert false }
+}
+
 test "recipes read whole, and a wrong length is refused" {
     let b = script_start()
     word(mut b,9)
@@ -450,8 +544,9 @@ test "recipes read whole, and a wrong length is refused" {
     word(mut b,3)
     word(mut b,0)
     say(mut b,"Axe")
-    for v in [0u64,0,87,1,1,2,57,1,53,2,0,1,0] { word(mut b,v) }
+    for v in [1u64,0,87,1,1,2,57,1,53,2,1,7,0x3f800000,0,1,0] { word(mut b,v) }
     let r = recipes(b)?
+    assert r[0].batch && !r[0].once && r[0].gains.len() == 1 && r[0].gains[0].kind == 7 && r[0].gains[0].amount == 1.0
     assert r.len() == 1 && r[0].product == 87 && r[0].amount == 1 && r[0].hidden && r[0].costs.len() == 2 && r[0].costs[1].quantity == 2
     word(mut b,0)
     if (try recipes(b)) is .Ok(_) { assert false }

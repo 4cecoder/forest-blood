@@ -1,0 +1,183 @@
+namespace viewer
+
+// What the bag says about the thing under the pointer, from InventoryItemInfoView: its name, what it does, how much is in it,
+// and what the two buttons do. The texts themselves are the installation's.
+
+struct Info { title:str, count:str = "", effect:str = "", note:str = "", left:str = "", right:str = "", bars:bool = false, kind:u64 = 0 }
+
+const LEFT_WORDS:[str;11] = ["","EQUIP","PLAY","DRINK","READ","TAKE","CHARGE FLASHLIGHT","WEAR","EAT","SELECT","USE"]
+const RIGHT_WORDS:[str;4] = ["","COMBINE","REMOVE","UNEQUIP"]
+/// The one weapon that is told of in words: the chainsaw.
+const WORDY_WEAPON:u64 = 261
+
+// The bit of a difficulty in a text's mask: AllowedDifficulties, in which creative counts as peaceful (a guess).
+fn mode_bit(mode:forest.rules.Hardship) -> u64 { match mode { .Peaceful | .Creative => 1, .Normal => 2, .Hard => 4, .HardSurvival => 8 } }
+
+fn held_up(s:forest.rules.Satchel,item:u64,at:forest.rules.Where) -> u64 { if at == .Hand { 1 } else { forest.rules.count_at(s,item,at) } }
+
+fn info_of(c:forest.rules.Catalog,tip:forest.unity.Tip,s:forest.rules.Satchel,v:forest.rules.Vitals,h:Held) -> Info {
+    let out = Info { title:tip.title.upper(),kind:tip.size }
+    let .Some(i) = forest.rules.fact_of(c,h.item) else { return out }
+    let bit = mode_bit(v.mode)
+    if tip.effect_for & bit != 0 { out.effect = tip.effect.upper() }
+    if tip.text_for & bit != 0 { out.note = tip.text.upper() }
+    if h.rot > 0 {
+        out.title = "${if h.rot >= forest.rules.ROT_DRIED { "DRIED" } else { "RAW" }} ${out.title}"
+        out.note = match h.rot { 2 | 5 => "EDIBLE", 3 | 6 => "SPOILT", _ => "FRESH" }
+    }
+    // Some numbers stand in the text, in the place of a mark.
+    let share:Option<str> = match tip.counted {
+        1 => { out.count = "${held_up(s,h.item,h.at)}"; .None }
+        2 => .Some("${(v.fit.ran*1.3).to_u64()}")
+        3 => .Some("${be.core.floor(v.battery).to_u64()}%")
+        4 => .Some("${v.air.tank.to_u64()}S${if h.at == .Hand { " (WORN)" } else { "" }}")
+        5 => .Some(water_words(s,h))
+        6 => .Some("${(v.fuel/forest.rules.FUEL_MOST*100.0).to_u64()}%")
+        7 => { let ammo = c.items[i].shoots; out.count = "${forest.rules.held_of(s,if ammo == 0 { h.item } else { ammo })}"; .None }
+        _ => .None
+    }
+    if share is .Some(t) {
+        if out.effect.contains("%") { out.effect = out.effect.replace("%",t) } else if out.note.contains("%") { out.note = out.note.replace("%",t) } else { out.count = "$t" }
+    }
+    let (left,right) = button_words(c,tip,s,h)
+    out.left = left
+    out.right = right
+    // The note is wrapped and grey throughout, so its colour marks go.
+    let plain = ""
+    for (rgb,run) in marked(out.note,WHITE) { let _ = rgb; plain = "$plain$run" }
+    out.note = plain
+    out.bars = c.items[i].kinds & forest.unity.KIND_EQUIPMENT != 0 && h.item != WORDY_WEAPON
+    out
+}
+
+fn water_words(s:forest.rules.Satchel,h:Held) -> str {
+    let value = if forest.rules.mark_of(s,h.item,h.at,h.nth) is .Some(m) { m.value } else { 0.0 }
+    if h.bonus == forest.rules.BONUS_CLEAN { return "CLEAN WATER (${(value*50.0).to_u64()}%)" }
+    if h.bonus == forest.rules.BONUS_DIRTY { return "POLLUTED WATER (${(value*50.0).to_u64()}%)" }
+    "EMPTY"
+}
+
+// What the left and the right button do here, in the original's words.
+fn button_words(c:forest.rules.Catalog,tip:forest.unity.Tip,s:forest.rules.Satchel,h:Held) -> (str,str) {
+    let .Some(i) = forest.rules.fact_of(c,h.item) else { return ("","") }
+    let f = c.items[i]
+    let wet = h.bonus == forest.rules.BONUS_CLEAN || h.bonus == forest.rules.BONUS_DIRTY
+    if h.at == .Hand { return (if f.stays { "" } else { "EQUIP" },"UNEQUIP") }
+    let eats = f.kinds & forest.unity.KIND_EDIBLE != 0
+    let by_left = forest.rules.usable(c,s,h.item,h.nth,false)
+    let left:str = if tip.left == 0 || (eats && f.kinds & forest.unity.KIND_EQUIPMENT == 0 && !by_left) { "" }
+        else if by_left && wet { "DRINK" } else if tip.left < LEFT_WORDS.len() { LEFT_WORDS[tip.left].clone() } else { "" }
+    let right:str = if forest.rules.usable(c,s,h.item,h.nth,true) { if wet { "DRINK" } else if h.bonus == forest.rules.BONUS_DRIED { "EAT" } else { "USE" } }
+        else if f.kinds & forest.unity.KIND_MATERIAL != 0 && f.slot < 2 { "COMBINE" }
+        else if forest.rules.droppable(c,s,h.item,h.nth) { "DROP" }
+        else if tip.right < RIGHT_WORDS.len() && tip.right != 2 { RIGHT_WORDS[tip.right].clone() } else { "" }
+    (left,right)
+}
+
+// How high the panel is, from its lines of text, as the original chooses among its three.
+fn info_height(lines:u64,bars:bool,buttons:bool) -> f32 { if bars || lines > 2 { 190.0 } else if lines > 0 || buttons { 165.0 } else { 140.0 } }
+
+fn draw_info(mut ui:Ui,mut mat:Mat,g:Game,h:Held,p:Place) needs { std.sys.Fs } {
+    let .Some(at) = forest.host.tip_of(mat.scene,h.item) else { return }
+    let info = info_of(mat.scene.catalog,mat.scene.catalog.tips[at],g.bag,g.vitals,h)
+    let bars:Option<[f32;3]> = if info.bars { forest.host.weapon_bars(mat.scene,p.view) } else { .None }
+    let note = if info.note == "" { [] } else { wrapped(ui.look.regular,info.note,17.0,310.0) }
+    let lines = note.len()+(if info.effect == "" { 0 } else { info.effect.split("\n").len() })
+    let k = ui_scale(ui)
+    let high = info_height(lines,bars.is_some(),info.left != "" || info.right != "")
+    // Beside the thing, on the side with more room, and wholly on the screen.
+    let wide = ui_wide(ui)
+    let box = std.num.max(460.0,be.core.min(text_width(ui.look.medium,info.title,34.0)+160.0,620.0))
+    let x = if p.x/k < wide*0.5 { p.right.to_f32()/k+24.0 } else { p.left.to_f32()/k-box-24.0 }
+    x = be.core.clamp(x,8.0,be.core.max(wide-box-8.0,8.0))
+    let y = be.core.clamp((ui.h.to_f32()*0.5-p.y)/k+high*0.5,-TALL*0.5+high+8.0,TALL*0.5-8.0)
+    bag_stamp(mut ui,mut mat,PANEL,x,y,box,high,.Some(PANEL_INK),1.0)
+    bag_stamp(mut ui,mut mat,ITEM_KEYS+h.item,x+9.0,y-9.0,110.0,110.0,.None,1.0)
+    let size:f32 = 34.0
+    while size > 14.0 && text_width(ui.look.medium,info.title,size) > box-146.0 { size -= 1.0 }
+    words(mut ui,1,info.title,x+130.0,y-47.0,size,WHITE,1.0)
+    if info.count != "" { words(mut ui,1,info.count,x+64.0-text_width(ui.look.medium,info.count,20.0)*0.5,y-134.0+(if high < 150.0 { 14.0f32 } else { 0.0f32 }),20.0,WHITE,1.0) }
+    if bars is .Some(b) { draw_bars(mut ui,b,forest.rules.weapon_gain(mat.scene.catalog,g.bag,h.item,.None),x,y) }
+    else {
+        let row = y-77.0
+        for line in note { words(mut ui,0,line,x+130.0,row,17.0,0xc7c7c7,1.0); row -= 19.0 }
+        draw_effect(mut ui,info.effect,x+130.0,row)
+    }
+    let foot = y-high+30.0
+    if info.left != "" {
+        bag_stamp(mut ui,mut mat,MOUSE_LEFT,x+135.0,foot+15.0,22.0,30.0,.None,1.0)
+        words(mut ui,0,info.left,x+174.0,foot,15.0,WHITE,1.0)
+    }
+    if info.right != "" {
+        let shift = if info.left == "" { 0.0 } else { be.core.max(115.0,text_width(ui.look.regular,info.left,15.0)+60.0) }
+        bag_stamp(mut ui,mut mat,MOUSE_RIGHT,x+135.0+shift,foot+15.0,22.0,30.0,.None,1.0)
+        words(mut ui,0,info.right,x+174.0+shift,foot,15.0,WHITE,1.0)
+    }
+}
+
+fn draw_effect(mut ui:Ui,text:str,x:f32,y:f32) {
+    let pen = x
+    let row = y
+    for (rgb,run) in marked(text,WHITE) {
+        let first = true
+        for piece in run.split("\n") {
+            if !first { pen = x; row -= 17.0 }
+            first = false
+            if pen > x && pen+text_width(ui.look.regular,piece,15.0) > x+320.0 { pen = x; row -= 17.0 }
+            words(mut ui,0,piece,pen,row,15.0,rgb,1.0)
+            pen += text_width(ui.look.regular,piece,15.0)
+        }
+    }
+}
+
+const BAR_INKS:[u32;3] = [0x009cd0,0xe6ff00,0xff9900]
+/// Speed and damage fill their bars at this much.
+const BAR_MOST:f32 = 12.0
+
+fn draw_bars(mut ui:Ui,b:[f32;3],gain:[f32;2],x:f32,y:f32) {
+    let names:[str;3] = ["SPEED","DAMAGE","BLOCK"]
+    for i in 0..3 {
+        let row = y-77.0-22.0*i.to_f32()
+        let full = if i < 2 { be.core.saturate(b[i]+gain[i]/BAR_MOST) } else { b[i] }
+        words(mut ui,0,names[i],x+130.0,row,17.0,WHITE,1.0)
+        block(mut ui,x+220.0,row+3.0,160.0,6.0,0xecebe9,0.1)
+        block(mut ui,x+220.0,row+3.0,160.0*full,6.0,BAR_INKS[i],1.0)
+    }
+}
+
+priv fn bag_tip(item:u64,left:u64,right:u64,counted:u64) -> forest.unity.Tip {
+    forest.unity.Tip { item,icon:forest.unity.Ref { file:0,id:0 },title:"Thing",effect:"Holds %",text:"Good",left,right,counted,size:1,effect_for:8 }
+}
+
+test "the words follow what the buttons would do to this very copy" {
+    let c = bag_sample().catalog
+    let s = forest.rules.Satchel { owned:[forest.unity.Stock { item:90,quantity:2 },forest.unity.Stock { item:1,quantity:1 },forest.unity.Stock { item:57,quantity:3 }] }
+    let v = forest.rules.Vitals {}
+    c.items[4].kinds = 25
+    c.items[4].when = [-2,-2,25,-2]
+    s.marks = [forest.rules.Mark { item:90,rot:5,bonus:25 },forest.rules.Mark { item:90,rot:3,bonus:24 }]
+    let dried = info_of(c,bag_tip(90,1,0,1),s,v,Held { item:90,nth:0,bonus:25,rot:5 })
+    assert dried.title == "DRIED THING" && dried.note == "EDIBLE" && dried.right == "EAT" && dried.left == "EQUIP" && dried.count == "2" && dried.effect == ""
+    let raw = info_of(c,bag_tip(90,1,0,1),s,v,Held { item:90,nth:1,bonus:24,rot:3 })
+    assert raw.title == "RAW THING" && raw.note == "SPOILT" && raw.right == "DROP"
+    assert info_of(c,bag_tip(57,0,1,1),s,v,Held { item:57 }).right == "COMBINE"
+    // A food that can't be eaten as it is says nothing for the left button.
+    c.items[2].kinds = 8
+    assert info_of(c,bag_tip(1,8,0,1),s,v,Held { item:1 }).left == "EAT"
+    c.items[2].when = [14,-2,-2,-2]
+    assert info_of(c,bag_tip(1,8,0,1),s,v,Held { item:1 }).left == ""
+}
+
+test "a skin says what's in it, and effects are told only where the original tells them" {
+    let c = bag_sample().catalog
+    c.items[2].kinds = 9
+    c.items[2].when = [-2,-2,14,13]
+    let s = forest.rules.Satchel { owned:[forest.unity.Stock { item:1,quantity:1 }] }
+    assert forest.rules.fill_skin(mut s,1,true)
+    let v = forest.rules.Vitals { mode:.HardSurvival }
+    let i = info_of(c,bag_tip(1,1,0,5),s,v,Held { item:1,bonus:13 })
+    assert i.effect == "HOLDS POLLUTED WATER (100%)" && i.right == "DRINK" && i.left == "EQUIP"
+    v.mode = .Normal
+    assert info_of(c,bag_tip(1,1,0,5),s,v,Held { item:1,bonus:13 }).effect == ""
+    assert info_height(0,false,false) == 140.0 && info_height(2,false,true) == 165.0 && info_height(3,false,true) == 190.0
+}
