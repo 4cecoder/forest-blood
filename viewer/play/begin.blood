@@ -86,7 +86,7 @@ fn open_game(mut ui:Ui,data:str,move run:Run,home:str,own:Option<Run>) -> Option
         // Scripts name the crash site in FOREST_SITE, so that each run finds the same ground.
         let site:Option<u64> = try std.num.parse_u64(std.os.env("FOREST_SITE") ?? "")
         run.site = site ?? std.sys.Clock.now()/1000
-        run.time = forest.host.FIRST_TIME
+        run.time = if ui.trace && (std.os.env("FOREST_NIGHT") ?? "") == "1" { 180.0 } else { forest.host.FIRST_TIME }
     }
     free_cards(mut ui)
     // Scripts that test other things name FOREST_SKIP_INTRO, and wake in the wreck at once.

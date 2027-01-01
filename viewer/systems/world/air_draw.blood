@@ -2,7 +2,7 @@ namespace viewer
 
 // Lays the air over the finished world: how far the sun's beams go first, small, then all of it.
 
-struct AirCard { beam:Shade, air:Shade, beams:u32, target:u32 }
+struct AirCard { fires:i32, beam:Shade, air:Shade, beams:u32, target:u32 }
 
 fn make_air_card(mut made:Made) -> Option<AirCard> needs { Gl,std.sys.Stdio } {
     let .Some(beam) = noted_shade(mut made,SKY_VERTEX,BEAM_PIXEL) else { return .None }
@@ -17,7 +17,7 @@ fn make_air_card(mut made:Made) -> Option<AirCard> needs { Gl,std.sys.Stdio } {
     let t:[u32;1] = [0]
     Gl.targets(1,mut t)
     note(mut made.targets,t)
-    .Some(AirCard { beam,air,beams:p[0],target:t[0] })
+    .Some(AirCard { fires:Gl.uniform(air.id,c"fires[0]"),beam,air,beams:p[0],target:t[0] })
 }
 
 fn size_air(c:AirCard,w:i32,h:i32) needs { Gl } {
@@ -42,6 +42,8 @@ fn show_air(mut c:Card,frame:[f32;80]) needs { Gl } {
     show_picture(2,c.air.beams)
     Gl.use_program(c.air.air.id)
     Gl.set_four(c.air.air.frame,20,frame)
+    let lights = fire_lights(c.ghosts.flames,be.core.Vec3.new(frame[0],frame[1],frame[2]))
+    Gl.set_four(c.air.fires,8,lights)
     Gl.draw(TRIANGLES,0,3)
     c.calls += 2
 }
