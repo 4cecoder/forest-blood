@@ -1,9 +1,114 @@
 namespace forest.host
 
-// Bodies with bones and the clips that move them: animals, people and the player's arms.
+@derive(std.Json)
+pub struct FigureGap { pub code:str, pub archive:str, pub owner:str, pub action:str }
 
-pub struct Bodies { }
+@derive(std.Json)
+pub struct FigureLink {
+    pub role:str, pub archive:str, pub owner:str, pub mesh_archive:str, pub mesh:str,
+    pub vertices:u64, pub material_slots:u64, pub bones:u64, pub linked_bones:u64
+}
 
-/// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects;
-/// models asked for here (see `prefab_model`) reach the graphics card with the rest. Fill `w.out.figures`.
-fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } { }
+@derive(std.Json)
+pub struct FigureReport {
+    pub links:Vec<FigureLink> = [],
+    pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
+    pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
+}
+
+pub struct Bodies {
+    pub report:FigureReport = FigureReport {},
+    pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0,
+    pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = []
+}
+
+fn gap(mut b:Bodies,code:str,archive:str,owner:str,action:str) {
+    b.report.gaps.push(FigureGap { code:code.clone(),archive:archive.clone(),owner:owner.clone(),action:action.clone() })
+}
+
+fn body_renderer(s:Stock,k:u64,c:Cast,root:str,name:str) -> Option<forest.unity.SkinnedRenderer> {
+    let .Some(id) = named(c.scene,root) else { return .None }
+    let .Some(start) = c.owners.lookup(id) else { return .None }
+    let names = names_of(c)
+    for e in s.crates[k].dir.entries {
+        if e.class_id != 137 { continue }
+        let .Ok(found) = (try forest.unity.skinned_renderer(s.crates[k].bytes,e)) else { continue }
+        let .Some(r) = found else { continue }
+        if (names.lookup(r.owner) ?? "") != name { continue }
+        let .Some(i) = c.owners.lookup(r.owner) else { continue }
+        if under(c,i,start) { return .Some(r) }
+    }
+    .None
+}
+
+fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
+    if body_renderer(s,k,c,"player","char_arms_GEO1") is .Some(r) {
+        let slots:Vec<u32> = []
+        for t in r.bones {
+            if t.file != 0 || !c.ids.contains(t.path) { break }
+            slots.push(slots.len().to_u32())
+        }
+        if slots.len() != r.bones.len() || slots.is_empty() {
+            gap(mut w.out.figures,"B103",s.crates[k].name,r.owner,"resolve player bone references")
+        } else if skin_model(s,mut w,k,r,slots,.Always,"player arms") is .Some(part) {
+            w.out.figures.arms = part.model.cast_signed()
+            w.out.figures.report.arms = true
+            w.out.figures.grip = .Some(part)
+        } else { gap(mut w.out.figures,"M102",s.crates[k].name,r.owner,"check arm mesh and material slots") }
+    }
+    for e in c.scene.entities {
+        if e.name != "Plane_Axe" { continue }
+        let n = add_model(s,mut w,k,c,[(e.id.clone(),be.core.Float4x4.IDENTITY)])
+        if n < 0 { continue }
+        if c.meshes.lookup(e.id) is .Some(l) {
+            let mesh_file = follow(s,k,l) ?? k
+            let model = w.out.models[n.cast_unsigned().to_u64()]
+            w.out.figures.report.links.push(FigureLink { role:"held axe",archive:s.crates[k].name.clone(),owner:e.id.clone(),mesh_archive:s.crates[mesh_file].name.clone(),mesh:l.path.clone(),vertices:w.out.corners.len()/SHAPE-model.base,material_slots:model.parts.len(),bones:0,linked_bones:0 })
+        }
+        w.out.figures.axe = n
+        w.out.figures.report.axe = true
+        break
+    }
+}
+
+fn wildlife(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,archive:str,root:str,name:str,zone:str) {
+    let .Some(k) = s.names.lookup(archive) else { gap(mut w.out.figures,"A101",archive,root,"open animal archive"); return }
+    let .Some(own) = casts[k] else { gap(mut w.out.figures,"A101",archive,root,"read animal hierarchy"); return }
+    let .Some(r) = body_renderer(s,k,own,root,name) else { gap(mut w.out.figures,"R101",archive,root,"resolve animal renderer"); return }
+    let .Some(part) = skin_model(s,mut w,k,r,[],.Always,root) else { gap(mut w.out.figures,"M102",archive,r.owner,"check animal mesh and material slots"); return }
+    let .Some(i) = own.owners.lookup(r.owner) else { return }
+    let basis = own.matrices[i]
+    let size = be.core.Vec3.new(basis.c0.length(),basis.c1.length(),basis.c2.length())
+    let low = w.out.models[part.model.to_u64()].low*size.y
+    w.out.figures.report.animal_models += 1
+    let before = w.out.figures.animals.len()
+    for e in c.scene.entities {
+        if !e.name.contains("AnimalForestZone") || !e.name.contains(zone) { continue }
+        let .Some(index) = c.owners.lookup(e.id) else { continue }
+        let p = spot_of(c.matrices[index])
+        let .Some(y) = ground_height(w.out.land,p.x,p.z) else { continue }
+        if y <= SEA_LEVEL || water_height(w.out,p.x,p.z).is_some() { continue }
+        let at = be.core.Float4x4.trs_quat(be.core.Vec3.new(p.x,y-low,p.z),be.core.Quat.IDENTITY,size)
+        w.out.figures.animals.push(w.out.things.len())
+        fixed(mut w.out,at,part.model.cast_signed())
+    }
+    if before == w.out.figures.animals.len() { gap(mut w.out.figures,"Z101","level2",zone,"resolve a dry placement in a matching zone") }
+    gap(mut w.out.figures,"C102",archive,r.owner,"$root  needs motion clips (rest pose)")
+}
+
+/// Resolve from the same install as the level, without persisting mesh data.
+fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+    if s.names.lookup("globalgamemanagers.assets") is .Some(k) {
+        if casts[k] is .Some(own) { player_parts(s,mut w,k,own) }
+    }
+    if !w.out.figures.report.arms { gap(mut w.out.figures,"P101","globalgamemanagers.assets","player","resolve first-person arms") }
+    else { gap(mut w.out.figures,"C101","globalgamemanagers.assets","player","bind hand animation clips; currently using grip placement") }
+    if !w.out.figures.report.axe { gap(mut w.out.figures,"P102","globalgamemanagers.assets","Plane_Axe","resolve held tool material and model") }
+    wildlife(s,mut w,c,casts,"globalgamemanagers.assets","rabbitGo","char2_rabbitOld","Rabbits")
+    wildlife(s,mut w,c,casts,"sharedassets2.assets","deerGo","char_deer_geo_low","Deer")
+    wildlife(s,mut w,c,casts,"sharedassets2.assets","turtleGo","char_Turtle_geo","Tortoises")
+    w.out.figures.report.animal_instances = w.out.figures.animals.len()
+    let free:Vec<u64> = []
+    w.out.figures.hand_slot = spare_thing(mut w.out,mut free)
+    w.out.figures.tool_slot = spare_thing(mut w.out,mut free)
+}

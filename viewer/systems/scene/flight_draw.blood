@@ -12,6 +12,7 @@ struct FlightCard {
     made:Made, out:forest.host.Outdoors, pictures:Vec<u32>, glows:Vec<[f32;4]>, shape:u32, movers:u32,
     thing:CabinShade, coat:CabinShade,
     /// What the scene sets for each picture. `wreck`: the pieces are the world's own models instead of the flight's.
+    vertices:u32, scratch:Vec<u32> = [],
     wreck:bool = false, posed:Vec<Posed> = [], lamps:Vec<f32> = []
 }
 
@@ -45,7 +46,7 @@ fn make_flight_card(move out:forest.host.Outdoors,glows:Vec<[f32;4]>) -> Option<
     out.tints = []
     out.faces = []
     out.sheets = []
-    .Some(FlightCard { made,out,pictures,glows:glows.clone(),shape:a[0],movers:b[2],thing,coat })
+    .Some(FlightCard { vertices:b[0],made,out,pictures,glows:glows.clone(),shape:a[0],movers:b[2],thing,coat })
 }
 
 fn free_flight(mut c:Card) needs { Gl } { if move std.mem.take(mut c.flight) is .Some(f) { free_made(f.made) } }
@@ -144,4 +145,18 @@ test "equal models are drawn together" {
     let m = be.core.Float4x4.IDENTITY
     let all = [Posed { model:2,at:m },Posed { model:2,at:m },Posed { model:5,at:m }]
     assert model_runs(all) == [(2,0,2),(5,2,1)] && model_runs([]).is_empty()
+}
+
+/// Skin once before both shadow passes and the camera pass share the vertex buffer.
+fn update_skins(mut card:FlightCard,f:forest.host.Flight,o:forest.rules.Opening,at:[be.core.Float4x4]) -> u64 needs { Gl } {
+    let count:u64 = 0
+    Gl.bind_buffer(ARRAY,card.vertices)
+    for part in f.skins {
+        if !phase_now(part.show,o) || !forest.host.skin_frame(part,at,mut card.scratch) { continue }
+        let start = card.out.models[part.model.to_u64()].base*forest.host.SHAPE
+        Gl.part_of_words(ARRAY,(start*4).to_i64(),(card.scratch.len()*4).to_i64(),card.scratch)
+        card.posed.push(Posed { model:part.model,at:be.core.Float4x4.IDENTITY })
+        count += 1
+    }
+    count
 }

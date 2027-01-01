@@ -1,0 +1,166 @@
+namespace forest.host
+
+/// One scene renderer. Slots are transform indices in the caller's pose, in mesh palette order.
+pub struct SkinPart {
+    pub model:u32, pub slots:Vec<u32>, pub show:Phase,
+    bind:Vec<[f32;16]>, weights:Vec<forest.unity.Influence>, rest:Vec<f32>
+}
+
+fn skin_entry(s:Stock,from:u64,link:forest.unity.Link) -> Option<(u64,u64)> {
+    let .Some(k) = follow(s,from,link) else { return .None }
+    let .Some(i) = s.crates[k].at.lookup(link.path) else { return .None }
+    if s.crates[k].dir.entries[i].class_id != 43 { return .None }
+    .Some((k,i))
+}
+
+/// Reuse the world's material slots and index buffers. An unresolved renderer adds no geometry.
+fn skin_model(s:Stock,mut w:Work,from:u64,r:forest.unity.SkinnedRenderer,slots:Vec<u32>,show:Phase,role:str) -> Option<SkinPart> {
+    let .Some((k,i)) = skin_entry(s,from,r.mesh) else {
+        gap(mut w.out.figures,"M101",s.crates[from].name,r.owner,"resolve $role mesh ${r.mesh.file}/${r.mesh.path}")
+        return .None
+    }
+    let e = s.crates[k].dir.entries[i]
+    let .Ok(g) = (try forest.unity.mesh_at(s.crates[k].bytes,e)) else { return .None }
+    let .Ok(skin) = (try forest.unity.mesh_skin_at(s.crates[k].bytes,e)) else { return .None }
+    if g.positions.is_empty() || r.materials.is_empty() { return .None }
+    if !slots.is_empty() && (slots.len() != skin.poses.len() || skin.vertices.len() != g.positions.len()) {
+        gap(mut w.out.figures,"B104",s.crates[from].name,r.owner,"check $role bind and vertex counts")
+        return .None
+    }
+    let base = w.out.corners.len()/SHAPE
+    let model = Model { base,parts:[],reach:0.0,low:0.0,high:0.0,wide:0.0,card:false }
+    for j in 0..g.sections.len() {
+        let section = g.sections[j]
+        if section.topology != 0 || section.count == 0 || section.count%3 != 0 || section.first+section.count > g.indices.len() { continue }
+        let material = r.materials[std.num.min(j,r.materials.len()-1)]
+        let .Some(paint) = cover(s,mut w,from,material) else {
+            gap(mut w.out.figures,"T101",s.crates[from].name,r.owner,"resolve $role material $j (${material.file}/${material.path})")
+            continue
+        }
+        let first = w.out.faces.len()
+        for q in 0..section.count {
+            let ix = g.indices[section.first+q]
+            if ix >= g.positions.len() { break }
+            w.out.faces.push(ix.to_u32())
+        }
+        if w.out.faces.len()-first != section.count { w.out.faces.truncate(first); continue }
+        model.parts.push(Part { first,count:section.count,cover:paint })
+    }
+    if model.parts.is_empty() { return .None }
+    level_tints(mut w.out)
+    for j in 0..g.positions.len() {
+        add_corner(mut w.out,g,j,be.core.Float4x4.IDENTITY,be.core.Float4x4.IDENTITY,1.0)
+        let p = xyz(g.positions[j])
+        model.reach = be.core.max(model.reach,p.length())
+        model.low = be.core.min(model.low,p.y)
+        model.high = be.core.max(model.high,p.y)
+        model.wide = be.core.max(model.wide,be.core.max(be.core.abs(p.x),be.core.abs(p.z)))
+    }
+    let rest:Vec<f32> = []
+    if !slots.is_empty() { for j in base*SHAPE..w.out.corners.len() { rest.push(w.out.corners[j]) } }
+    let n = w.out.models.len().to_u32()
+    w.out.figures.report.links.push(FigureLink { role:role.clone(),archive:s.crates[from].name.clone(),owner:r.owner.clone(),mesh_archive:s.crates[k].name.clone(),mesh:r.mesh.path.clone(),vertices:g.positions.len(),material_slots:model.parts.len(),bones:r.bones.len(),linked_bones:slots.len() })
+    w.out.models.push(model)
+    .Some(SkinPart { model:n,slots:slots.clone(),show,rest,bind:skin.poses,weights:skin.vertices })
+}
+
+fn row_vec(v:[f32],i:u64) -> be.core.Vec3 { be.core.Vec3.new(v[i],v[i+1],v[i+2]) }
+
+/// Update the position, normal and tangent. Preserve handedness and texture coordinates.
+pub fn skin_frame(part:SkinPart,at:[be.core.Float4x4],mut out:Vec<u32>) -> bool {
+    out.clear()
+    let current:Vec<be.core.Float4x4> = []
+    for slot in part.slots {
+        if slot.to_u64() >= at.len() { return false }
+        current.push(at[slot.to_u64()])
+    }
+    let pal = forest.unity.bone_palette(current,part.bind)
+    if pal.is_empty() || part.rest.len() != part.weights.len()*SHAPE { return false }
+    for i in 0..part.weights.len() {
+        let start = i*SHAPE
+        let inf = part.weights[i]
+        let p = row_vec(part.rest,start)
+        let n = row_vec(part.rest,start+3)
+        let t = row_vec(part.rest,start+6)
+        let pt = be.core.Vec3.ZERO
+        let normal = be.core.Vec3.ZERO
+        let tangent = be.core.Vec3.ZERO
+        for j in 0..4 {
+            let share = inf.weights[j]
+            if share <= 0.0 { continue }
+            let m = pal[inf.bones[j].to_u64()]
+            pt = pt.add(m.transform(p).scale(share))
+            normal = normal.add(m.rotate(n).scale(share))
+            tangent = tangent.add(m.rotate(t).scale(share))
+        }
+        normal = unit(normal)
+        tangent = unit(tangent)
+        for x in [pt.x,pt.y,pt.z,normal.x,normal.y,normal.z,tangent.x,tangent.y,tangent.z,part.rest[start+9],part.rest[start+10],part.rest[start+11]] { out.push(std.f32.to_bits(x)) }
+    }
+    true
+}
+
+test "skin upload follows renderer bone order and keeps the source tangent and UV" {
+    let id:[f32;16] = [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]
+    let part = SkinPart { model:0,slots:[1,0],show:.Always,bind:[id,id],weights:[forest.unity.Influence { weights:[0.75,0.25,0.0,0.0],bones:[0,1,0,0] }],rest:[1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,-1.0,0.3,0.4] }
+    let pose = be.core.Float4x4.trs_quat(be.core.Vec3.new(4.0,0.0,0.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
+    let v:Vec<u32> = []
+    assert skin_frame(part,[be.core.Float4x4.IDENTITY,pose],mut v)
+    assert v.len() == 12 && std.f32.from_bits(v[0]) == 4.0
+    for i in 3..12 { assert std.f32.from_bits(v[i]) == part.rest[i] }
+    assert !skin_frame(part,[pose],mut v) && v.is_empty()
+}
+
+/// Resolve the renderer's transform references within the loaded skeleton.
+fn skin_slots(c:Cast,r:Rig,links:[forest.unity.Link]) -> Option<Vec<u32>> {
+    let slots:Vec<u32> = []
+    for l in links {
+        if l.file != 0 { return .None }
+        let .Some(i) = c.ids.lookup(l.path) else { return .None }
+        let .Some(j) = r.at.lookup(c.scene.transforms[i].owner.path) else { return .None }
+        slots.push(j)
+    }
+    if slots.is_empty() { return .None }
+    .Some(slots)
+}
+
+fn read_passengers(s:Stock,mut w:Work,mut rig:Rig,c:Cast) {
+    let .Some(group) = named(c.scene,"passengersAnim") else { return }
+    let .Some(root) = c.owners.lookup(group) else { return }
+    let a = s.crates[0]
+    for e in a.dir.entries {
+        if e.class_id != 137 { continue }
+        let .Ok(found) = (try forest.unity.skinned_renderer(a.bytes,e)) else { continue }
+        let .Some(r) = found else { continue }
+        let .Some(i) = c.owners.lookup(r.owner) else { continue }
+        if !under(c,i,root) { continue }
+        let .Some(slots) = skin_slots(c,rig,r.bones) else { gap(mut w.out.figures,"B103",a.name,r.owner,"resolve passenger bone links"); continue }
+        let .Some(part) = skin_model(s,mut w,0,r,slots,.Always,"passenger") else { gap(mut w.out.figures,"M102",a.name,r.owner,"check passenger mesh, bind count and material slots"); continue }
+        for j in part.slots { use_joint(mut rig.flight,j) }
+        rig.flight.skins.push(part)
+    }
+}
+
+/// Place the two rest-pose hierarchies in view space until a hand clip supplies joint transforms.
+/// Partition by joint origin, never by vertex position. Shared weights retain their original blend.
+pub fn grip_frame(part:SkinPart,hands:[be.core.Float4x4],mut out:Vec<u32>) -> bool {
+    if hands.len() != 2 { return false }
+    let pose:Vec<be.core.Float4x4> = []
+    for b in part.bind {
+        let joint = forest.unity.mat_from_array(b).inverse()
+        let side:u64 = if joint.c3.x < 0.0 { 0 } else { 1 }
+        pose.push(hands[side].mul(joint))
+    }
+    skin_frame(part,pose,mut out)
+}
+
+test "arm influences blend two joint placements even when the vertex is on the other side" {
+    let left:[f32;16] = [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 1.0,0.0,0.0,1.0]
+    let right = left
+    right[12] = -1.0
+    let part = SkinPart { model:0,slots:[0,1],show:.Always,bind:[left,right],weights:[forest.unity.Influence { weights:[0.75,0.25,0.0,0.0],bones:[0,1,0,0] }],rest:[2.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,-1.0,0.3,0.4] }
+    let lift = be.core.Float4x4.trs_quat(be.core.Vec3.new(0.0,4.0,0.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
+    let v:Vec<u32> = []
+    assert grip_frame(part,[lift,be.core.Float4x4.IDENTITY],mut v)
+    assert std.f32.from_bits(v[0]) == 2.0 && std.f32.from_bits(v[1]) == 3.0
+}

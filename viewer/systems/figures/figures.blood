@@ -1,13 +1,86 @@
 namespace viewer
 
-// What moves by itself with bones: the animals, the people of the island, and the player's own arms.
+struct Figures { details:forest.host.FigureReport = forest.host.FigureReport {}, notice_until:u64 = 0, report:str = "", summary:str = "", expanded:bool = false }
 
-struct Figures { }
+fn begin_figures(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let report = forest.host.FigureReport {}
+    if ui.cards.is_empty() {
+        report.gaps.push(forest.host.FigureGap { code:"G101",archive:"viewer",owner:"graphics",action:"check OpenGL availability" })
+    } else { report = ui.cards[0].out.figures.report.clone() }
+    // Broken references take priority over known motion limitations.
+    report.gaps.sort_by_key(|x| if x.code == "C101" || x.code == "C102" { 1u32 } else { 0u32 })
+    g.figures.report = std.json.encode(report)
+    g.figures.details = report.clone()
+    let path = "${ui.home}/figure-report.json"
+    if (try std.sys.Fs.write_atomic(path,g.figures.report)).is_err() {
+        g.figures.summary = "D101   Cannot write figure-report.json"
+    } else if !report.gaps.is_empty() {
+        g.figures.summary = "${report.gaps[0].code}   ${report.gaps.len()} figure gaps   F8 for details"
+    }
+    if g.figures.summary != "" {
+        std.sys.Stdio.eprintln("${g.figures.summary}  $path")
+        g.figures.notice_until = std.sys.Clock.now()+8*SECOND
+    }
+}
 
-fn begin_figures(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { }
+fn figure_notice(mut ui:Ui,g:Game) needs { std.sys.Clock } {
+    if !g.figures.expanded && (!ui.set.hud || std.sys.Clock.now() >= g.figures.notice_until) { return }
+    let top = TALL*0.5-22.0
+    if !g.figures.expanded || ui.cards.is_empty() {
+        block(mut ui,12.0,top+14.0,390.0,30.0,0,0.76)
+        words(mut ui,1,g.figures.summary,24.0,top,16.0,0xffcb76,1.0)
+        return
+    }
+    let report = g.figures.details
+    let rows = std.num.min(report.gaps.len(),10)
+    block(mut ui,12.0,top+14.0,680.0,94.0+rows.to_f32()*23.0,0,0.85)
+    words(mut ui,1,"FIGURE LINKS     F8 to close",24.0,top,17.0,WHITE,1.0)
+    words(mut ui,0,"Arms ${report.arms}    Axe ${report.axe}    Cabin ${g.scene.passengers}/${report.passengers}    Animal models ${report.animal_models}    Placed ${report.animal_instances}",24.0,top-24.0,16.0,WHITE,1.0)
+    for i in 0..rows {
+        let gap = report.gaps[i]
+        words(mut ui,0,"${gap.code}   ${gap.owner}    ${gap.action}",24.0,top-49.0-i.to_f32()*23.0,15.0,0xffcb76,1.0)
+    }
+    words(mut ui,0,"Full report in the save directory    figure-report.json",24.0,top-55.0-rows.to_f32()*23.0,15.0,WHITE,1.0)
+}
 
 fn step_figures(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { false }
-
 fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
+fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" { return "" }; ",\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
 
-fn trace_figures(ui:Ui,g:Game) -> str { "" }
+fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
+    let a = c.out.figures.hand_slot
+    let b = c.out.figures.tool_slot
+    if a == b || b >= c.out.things.len() { return }
+    c.out.things[a].models = [-1;4]
+    c.out.things[b].models = [-1;4]
+    if scene_busy(g) || care_dozes(g) || g.building.placing.is_some() { return }
+    let axe = g.wood.item == 80 && g.wood.tool.is_some() && g.trees.shoulder.logs == 0
+    let phase = if axe { held_phase(g) } else { 0.0 }
+    let grip = grip_point(phase)
+    let camera = be.core.Quat.look_rotation(s.ahead,s.up)
+    if axe && c.out.figures.axe >= 0 {
+        let swing = be.core.sin(phase*3.1415927)
+        let tilt = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),swing*0.95)
+        let face = be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),-0.92)
+        let turn = camera.mul(tilt).mul(face).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),-1.72))
+        let at = be.core.Float4x4.trs_quat(camera_point(s,grip).add(turn.rotate(be.core.Vec3.new(-0.131,0.0,0.0))),turn,be.core.Vec3.splat(4.5))
+        forest.host.put_thing(mut c.out,b,c.out.figures.axe,at,4.0)
+    }
+    let model = c.out.figures.arms
+    if model < 0 { return }
+    let pose:Vec<be.core.Float4x4> = []
+    for side in [-1.0f32,1.0f32] {
+        let target = if side > 0.0 && axe { grip } else { be.core.Vec3.new(side*0.26,if g.trees.shoulder.logs > 0 { -0.14 } else { -0.31 },0.55) }
+        let turn = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),-1.35).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),-side*1.1))
+        let anchor = be.core.Vec3.new(side*1.62,2.73,0.38)
+        let size:f32 = 0.37
+        pose.push(be.core.Float4x4.trs_quat(target.sub(turn.rotate(anchor).scale(size)),turn,be.core.Vec3.splat(size)))
+    }
+    let m = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
+    let .Some(part) = c.out.figures.grip else { return }
+    if !forest.host.grip_frame(part,pose,mut c.figures.updates) { return }
+    forest.host.put_thing(mut c.out,a,model,m,4.0)
+    let start = c.out.models[model.cast_unsigned().to_u64()].base*forest.host.SHAPE
+    Gl.bind_buffer(ARRAY,c.vertices)
+    Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+}
