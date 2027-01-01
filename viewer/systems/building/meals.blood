@@ -1,0 +1,100 @@
+namespace viewer
+
+// Small procedural portions in the solid pass. Their depth hides the part of a flame behind them.
+struct Portion { at:be.core.Vec3, rack:bool, state:forest.rules.Cooked, small:bool }
+
+fn meal_spot(low:be.core.Vec3,high:be.core.Vec3,rack:bool,k:u64) -> be.core.Vec3 {
+    let span = high.sub(low)
+    let mid = low.add(span.scale(0.5))
+    if rack {
+        let across = (k.to_f32()-1.5)*0.22
+        let y = high.y-span.y*0.21
+        if span.x >= span.z { return be.core.Vec3.new(mid.x+span.x*across,y,mid.z) }
+        return be.core.Vec3.new(mid.x,y,mid.z+span.z*across)
+    }
+    let r = be.core.clamp(be.core.min(span.x,span.z)*0.21,0.29,0.55)
+    let x = if k%2 == 0 { -r } else { r }
+    let z = if k < 2 { -r } else { r }
+    be.core.Vec3.new(mid.x+x,low.y+span.y*0.72+0.08,mid.z+z)
+}
+
+fn prepare_meals(mut ui:Ui,g:Game) {
+    let rows:Vec<Portion> = []
+    for s in g.building.all {
+        if !s.lot.done || s.lot.meals.is_empty() { continue }
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)]
+        let rack = forest.rules.hearth_of(s.lot.kind).is_none()
+        for k in 0..std.num.min(MEALS_MOST,s.lot.meals.len()) {
+            let m = s.lot.meals[k]
+            let at = s.up.at.transform(meal_spot(plan.low,plan.high,rack,k))
+            rows.push(Portion { at,rack,state:forest.rules.cooked(m.age,rack),small:m.item == 207 })
+        }
+    }
+    ui.cards[0].ghosts.meals = rows
+}
+
+test "four fire portions stay separate and rack rows follow the longer axis" {
+    let a = be.core.Vec3.new(-1.0,0.0,-1.0)
+    let b = be.core.Vec3.new(1.0,0.5,1.0)
+    for k in 0..4 {
+        let p = meal_spot(a,b,false,k)
+        assert p.y > 0.0 && p.y < 0.6
+        for j in 0..k { assert p.sub(meal_spot(a,b,false,j)).length() > 0.55 }
+    }
+    let tall = be.core.Vec3.new(1.0,4.0,5.0)
+    assert meal_spot(a,tall,true,3).z > meal_spot(a,tall,true,0).z
+    assert meal_spot(a,tall,true,0).y > 2.0
+}
+
+const MEAL_VERTEX:str = """
+uniform vec4 place; uniform vec4 shape;
+out vec3 normal; out vec3 local;
+void main() {
+    int face = gl_VertexID / 6, k = gl_VertexID % 6;
+    float u = float(face % 16 + int(k==1 || k==2 || k==4))*0.39269908;
+    float v = float(face / 16 + int(k==2 || k>=4))*0.39269908-1.57079633;
+    local = vec3(cos(u)*cos(v),sin(v),sin(u)*cos(v));
+    vec3 r = place.w > 0.0 ? vec3(0.17,0.34,0.13) : vec3(0.27,0.105,0.19);
+    r *= shape.w;
+    normal = normalize(local/r);
+    vec3 p = local*r;
+    p.z *= 0.95+0.14*local.x;
+    p.x += 0.035*local.z*local.z;
+    gl_Position = project(place.xyz+p);
+}
+"""
+const MEAL_PIXEL:str = """
+uniform vec4 shape;
+in vec3 normal; in vec3 local; out vec4 result;
+void main() {
+    vec3 n = normalize(normal);
+    float band = smoothstep(0.82,0.98,sin(local.x*15.0+local.z*2.0+sin(6.0*local.z)));
+    float edge = smoothstep(0.74,0.92,abs(local.z));
+    vec3 meat = mix(shape.rgb,shape.rgb.bgr*vec3(1.6,1.25,0.25)+shape.r*0.3,edge*0.66);
+    float light = 0.45+0.65*max(dot(n,normalize(vec3(-0.6,1.0,0.4))),0.0);
+    result = vec4(meat*mix(0.045,1.0,clamp(f[5].r*2.0,0.0,1.0))*(1.0-band*0.22)*light,1.0);
+}
+"""
+
+fn draw_meals(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
+    if c.ghosts.meals.is_empty() { return }
+    let shader = c.ghosts.food.id
+    Gl.use_program(shader)
+    Gl.set_four(c.ghosts.food.frame,20,frame)
+    Gl.bind_array(c.empty)
+    Gl.off(0x0b44)
+    for p in c.ghosts.meals {
+        if !in_sight(s,p.at,0.5) || p.at.sub(s.eye).length() > 50.0 { continue }
+        let at:[f32;4] = [p.at.x,p.at.y,p.at.z,if p.rack { 1.0 } else { 0.0 }]
+        let tint = match p.state {
+            .Raw => be.core.Vec3.new(0.14,0.014,0.012)
+            .Done => be.core.Vec3.new(0.080,0.027,0.007)
+            .Burnt => be.core.Vec3.new(0.005,0.002,0.001)
+        }
+        let shape:[f32;4] = [tint.x,tint.y,tint.z,if p.small { 0.75 } else { 1.0 }]
+        Gl.set_four(c.ghosts.food_place,1,at)
+        Gl.set_four(c.ghosts.food_shape,1,shape)
+        Gl.draw(TRIANGLES,0,768)
+        c.calls += 1
+    }
+}

@@ -113,3 +113,18 @@ Example: tools/play run until:OPTIONS Return Return Return until:world shot:star
 Needs Xvnc, xdotool and xwd. It never opens a window on your own screen.
 
 ```
+
+## Fire visibility at night
+
+After building the viewer, run `python3 tests/firelight.py` with a local installation.
+This repeats the first part of the building smoke scenario at site 3. It measures a
+patch of ground to the left of the fire before and after lighting it. The red channel
+must increase by at least five levels out of 255. The first log must gain at least
+150 warm red pixels when a portion is placed. The trace must also report one
+meal in the draw list. The full building smoke checks the meal again after loading.
+
+`FOREST_NIGHT=1` starts a new traced game at midnight. It leaves normal launches
+and saved times alone. The light pass uses the eight nearest lit fires within
+80 metres and fades each light to zero at six metres. It uses the depth of
+visible surfaces and does not cast additional shadows. Meal shapes and rack
+positions are procedural approximations.

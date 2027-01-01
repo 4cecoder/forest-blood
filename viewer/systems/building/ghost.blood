@@ -11,7 +11,7 @@ struct Spook { at:be.core.Float4x4, model:u64, tint:[f32;4] }
 @derive(Copy)
 struct Blaze { at:be.core.Vec3, wide:f32, tall:f32, seed:f32 }
 
-struct GhostCard { shade:Shade, tint:i32, glow:i32, fire:Shade, spot:i32, size:i32, fire_glow:i32,
+struct GhostCard { food:Shade, food_place:i32, food_shape:i32, meals:Vec<Portion> = [], shade:Shade, tint:i32, glow:i32, fire:Shade, spot:i32, size:i32, fire_glow:i32,
     /// The world as it was before the ghosts and flames, so that flames can flicker without drawing it again.
     kept:u32, kept_size:[u64;2] = [0;2], sight:Option<Sight> = .None, frame:[f32;80] = [0.0;80], again:bool = false,
     pieces:Vec<Spook> = [], flames:Vec<Blaze> = [] }
@@ -32,13 +32,14 @@ void main() {
     float edge = pow(1.0-abs(dot(normalize(n+vec3(0.0,1e-5,0.0)),to)),3.0);
     float sheen = 0.05*(0.5+0.5*sin(world.y*1.5*3.0+f[0].w*8.0))*glow.y;
     float a = tint.a+edge*0.22+sheen;
-    result = vec4(tint.rgb*a*2.0*glow.x,a);
+    result = vec4(tint.rgb*a*(tint.g > 0.0 ? 2.65 : 2.0)*glow.x,a);
 }
 """
 
 fn make_ghost_card(mut made:Made) -> Option<GhostCard> needs { Gl,std.sys.Stdio } {
     let .Some(shade) = noted_shade(mut made,THING_VERTEX,GHOST_PIXEL) else { return .None }
     let .Some(fire) = noted_shade(mut made,FLAME_VERTEX,FLAME_PIXEL) else { return .None }
+    let .Some(food) = noted_shade(mut made,MEAL_VERTEX,MEAL_PIXEL) else { return .None }
     Gl.use_program(shade.id)
     Gl.set_int(Gl.uniform(shade.id,c"card"),0)
     let whole:[f32;4] = [1.0,1.0,0.0,0.0]
@@ -46,7 +47,7 @@ fn make_ghost_card(mut made:Made) -> Option<GhostCard> needs { Gl,std.sys.Stdio 
     let kept:[u32;1] = [0]
     Gl.textures(1,mut kept)
     note(mut made.textures,kept)
-    .Some(GhostCard { kept:kept[0],shade,tint:Gl.uniform(shade.id,c"tint"),glow:Gl.uniform(shade.id,c"glow"),fire,spot:Gl.uniform(fire.id,c"spot"),size:Gl.uniform(fire.id,c"size"),fire_glow:Gl.uniform(fire.id,c"glow") })
+    .Some(GhostCard { food,food_place:Gl.uniform(food.id,c"place"),food_shape:Gl.uniform(food.id,c"shape"),kept:kept[0],shade,tint:Gl.uniform(shade.id,c"tint"),glow:Gl.uniform(shade.id,c"glow"),fire,spot:Gl.uniform(fire.id,c"spot"),size:Gl.uniform(fire.id,c"size"),fire_glow:Gl.uniform(fire.id,c"glow") })
 }
 
 /// Remember the picture of the world while a fire burns. Called before the ghosts are drawn.
@@ -139,6 +140,7 @@ fn show_ghosts(mut ui:Ui,g:Game) {
         for q in placing_pieces(ui,g,plan,p) { spook(mut out,q,tint) }
     }
     ui.cards[0].ghosts.pieces = out
+    prepare_meals(mut ui,g)
     show_flames(mut ui,g)
 }
 

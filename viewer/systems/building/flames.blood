@@ -1,28 +1,53 @@
 namespace viewer
 
-// The flames of a lit fire, as a card that turns to the eye. The original uses particles and a light, which this engine
-// doesn't have yet; this is its own picture of a fire.
-
+// A central flame surrounded by smaller rising tongues and drifting embers.
+// One draw per fire. Each particle has its own height, lifetime and position in the bed.
 const FLAME_VERTEX:str = """
-uniform vec4 spot; uniform vec4 size; out vec2 uv;
+uniform vec4 spot; uniform vec4 size; out vec2 uv; flat out vec2 particle;
 void main() {
-    vec2 c = vec2(gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4 ? 1.0 : 0.0,gl_VertexID > 1 && gl_VertexID != 3 ? 1.0 : 0.0);
-    if (gl_VertexID == 3) c = vec2(0.0,0.0);
-    vec3 to = vec3(f[0].x-spot.x,0.0,f[0].z-spot.z);
-    vec3 side = normalize(vec3(-to.z,0.0,to.x)+vec3(1e-5,0.0,0.0));
+    int k = gl_VertexID % 6;
+    int index = gl_VertexID / 6;
+    vec2 c = vec2(k==1 || k==2 || k==4, k==2 || k>=4);
     uv = vec2(c.x*2.0-1.0,c.y);
-    gl_Position = project(spot.xyz+side*uv.x*size.x*0.5+vec3(0.0,c.y*size.y,0.0));
+    vec3 to = f[0].xyz-spot.xyz;
+    vec3 side = normalize(vec3(-to.z,0.0,to.x)+vec3(1e-5,0.0,0.0));
+    vec3 origin = spot.xyz;
+    vec2 span = size.xy;
+    particle = vec2(0.0,1.0);
+    if (index > 0) {
+        float seed = float(index)*2.39996+size.z;
+        float t = fract(f[0].w*(0.8+0.25*cos(seed))+seed);
+        vec3 drift = vec3(cos(seed),0.0,sin(seed));
+        float fade = sin(t*3.14159);
+        origin += drift*size.x*(0.17+0.09*t);
+        if (index <= 5) {
+            span *= vec2(0.45,0.25+0.35*fade);
+            origin.y += t*size.y*0.12;
+            particle = vec2(1.0,0.65*fade);
+        } else {
+            origin += vec3(0.18*t*t,t*size.y,0.0);
+            span = vec2(0.018,0.048)*fade;
+            particle = vec2(2.0,fade);
+        }
+    }
+    gl_Position = project(origin+side*uv.x*span.x*0.5+vec3(0.0,c.y*span.y,0.0));
 }
 """
 
 const FLAME_PIXEL:str = """
-in vec2 uv; out vec4 result; uniform vec4 size; uniform vec4 glow;
+in vec2 uv; flat in vec2 particle; out vec4 result; uniform vec4 size; uniform vec4 glow;
 float grain(vec2 p) { return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
 float smoke(vec2 p) {
     vec2 i = floor(p); vec2 u = fract(p); u = u*u*(3.0-2.0*u);
     return mix(mix(grain(i),grain(i+vec2(1.0,0.0)),u.x),mix(grain(i+vec2(0.0,1.0)),grain(i+vec2(1.0,1.0)),u.x),u.y);
 }
 void main() {
+    if (particle.x > 1.5) {
+        vec2 d = vec2(uv.x,uv.y*2.0-1.0);
+        float spark = max(0.0,1.0-dot(d,d))*particle.y;
+        result = vec4(vec3(1.4,0.5,0.05)*glow.x*spark,spark*0.25);
+        return;
+    }
     float time = mod(f[0].w,1000.0)+size.z*17.0;
     vec2 p = vec2(uv.x*1.6,uv.y*2.2-time*1.7);
     float n = smoke(p*2.0)*0.6+smoke(p*4.3+3.1)*0.3+smoke(p*9.0)*0.1;
@@ -30,7 +55,7 @@ void main() {
     float body = 1.0-abs(uv.x+lean)/(0.16+0.62*pow(1.0-uv.y,0.7));
     float heat = clamp(body*1.3+n*1.1-0.75-uv.y*0.55,0.0,1.0)*smoothstep(0.0,0.06,uv.y);
     vec3 c = mix(vec3(1.0,0.13,0.01),vec3(1.0,0.62,0.16),heat);
-    result = vec4(c*heat*2.2*glow.x,heat*0.35);
+    result = vec4(c*heat*2.2*glow.x,heat*0.35)*particle.y;
 }
 """
 
@@ -47,7 +72,7 @@ fn show_blazes(mut c:Card,frame:[f32;80],white:f32) needs { Gl } {
         let size:[f32;4] = [b.wide,b.tall,b.seed,0.0]
         Gl.set_four(c.ghosts.spot,1,at)
         Gl.set_four(c.ghosts.size,1,size)
-        Gl.draw(TRIANGLES,0,6)
+        Gl.draw(TRIANGLES,0,84)
         c.calls += 1
     }
 }
@@ -68,4 +93,36 @@ fn show_flames(mut ui:Ui,g:Game) {
         out.push(Blaze { at:s.up.at.transform(be.core.Vec3.new(0.0,foot,0.0)),wide:wide*(0.6+0.4*size),tall,seed:i.to_f32() })
     }
     ui.cards[0].ghosts.flames = out
+}
+
+// The eight closest sources share a fixed shader budget. Zero intensity ends the list.
+fn fire_lights(flames:Vec<Blaze>,eye:be.core.Vec3) -> [f32;32] {
+    let data:[f32;32] = [0.0;32]
+    let distances:[f32;8] = [80.0;8]
+    for b in flames {
+        let d = b.at.sub(eye).length()
+        if d >= distances[7] { continue }
+        let i:u64 = 7
+        while i > 0 && d < distances[i-1] {
+            distances[i] = distances[i-1]
+            for k in 0..4 { data[i*4+k] = data[(i-1)*4+k] }
+            i -= 1
+        }
+        distances[i] = d
+        data[i*4] = b.at.x
+        data[i*4+1] = b.at.y+b.tall*0.35
+        data[i*4+2] = b.at.z
+        data[i*4+3] = be.core.clamp(b.tall,0.5,3.0)
+    }
+    data
+}
+
+test "the closest eight flames light the ground and extinguished fires leave no light" {
+    let fires:Vec<Blaze> = []
+    for k in 0..10 {
+        fires.push(Blaze { at:be.core.Vec3.new((10-k).to_f32(),0.0,0.0),wide:1.0,tall:2.0,seed:0.0 })
+    }
+    let lights = fire_lights(fires,be.core.Vec3.ZERO)
+    for k in 0..8 { assert lights[k*4] == (k+1).to_f32() && lights[k*4+3] > 0.0 }
+    assert fire_lights([],be.core.Vec3.ZERO)[3] == 0.0
 }

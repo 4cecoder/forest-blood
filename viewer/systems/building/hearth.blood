@@ -14,7 +14,14 @@ fn burn_fires(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     let eye = g.session.eye.pos
     for i in 0..g.building.all.len() {
         if !g.building.all[i].lot.done { continue }
-        for k in 0..g.building.all[i].lot.meals.len() { if g.building.all[i].lot.flame.lit || !is_hearth(g,i) { g.building.all[i].lot.meals[k].age += dt } }
+        let rack = !is_hearth(g,i)
+        if rack || g.building.all[i].lot.flame.lit {
+            for k in 0..g.building.all[i].lot.meals.len() {
+                let age = g.building.all[i].lot.meals[k].age
+                g.building.all[i].lot.meals[k].age = age+dt
+                if forest.rules.cooked(age,rack) != forest.rules.cooked(age+dt,rack) { moved = true }
+            }
+        }
         let .Some(h) = forest.rules.hearth_of(g.building.all[i].lot.kind) else { continue }
         let was = g.building.all[i].lot.flame.lit
         match forest.rules.burn_down(mut g.building.all[i].lot.flame,h,g.building.rain,dt) { .Goes => {}, .Out => { moved = true }, .Falls => { gone = .Some(i) } }
@@ -102,6 +109,7 @@ fn lay_meal(mut ui:Ui,mut g:Game,i:u64) -> bool {
     let item = g.building.food
     if item == 0 || g.building.all[i].lot.meals.len() >= MEALS_MOST || !forest.rules.spend_one(mut g.bag,item) { return false }
     g.building.all[i].lot.meals.push(forest.host.Meal { item })
+    prepare_meals(mut ui,g)
     play_cue(mut ui,.Drop)
     true
 }
@@ -112,6 +120,7 @@ fn eat_meal(mut ui:Ui,mut g:Game,i:u64,k:u64,rack:bool) -> bool {
     let left:Vec<forest.host.Meal> = []
     for j in 0..g.building.all[i].lot.meals.len() { if j != k { left.push(g.building.all[i].lot.meals[j]) } }
     g.building.all[i].lot.meals = left
+    prepare_meals(mut ui,g)
     // An arm or a leg leaves its bone.
     if (m.item == 90 || m.item == 47) && ui.mat is .Some(mat) { let _ = forest.rules.gain_item(mat.scene.catalog,mut g.bag,178,1) }
     play_cue(mut ui,.Eat)

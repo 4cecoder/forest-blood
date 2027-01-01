@@ -634,10 +634,10 @@ SMOKE = {
     # A fire from the book: placed, filled, lit, fed and cooked on; a plan cancelled, one broken up; saved, and there again.
     "building": ["give:57:20,34:40,35:1,78:20"] + NEW + ["wait:1", "hold:w:4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "Escape", "until:\"placing\": null",
                  "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "look:0,60", "wait:0.5", "hold:r:0.5", "shot:ghost", "expect:\"clear\": true", "e", "until:plan 60",
-                 "e", "e", "e", "until:\"given\": 3", "shot:plan"] + ["e"] * 6 + ["until:use 60", "hold:e:0.9", "until:\"lit\": 1", "expect:\"warm\": true", "shot:fire", "c", "r", "wait:0.3", "c", "wait:0.3", "shot:cooking",
+                 "e", "e", "e", "until:\"given\": 3", "shot:plan"] + ["e"] * 6 + ["until:use 60", "hold:e:0.9", "until:\"lit\": 1", "expect:\"warm\": true", "shot:fire", "c", "r", "wait:0.3", "c", 'until:"meals": 1', "shot:cooking",
                  "look:900,0", "wait:0.4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "e", "until:\"stands\": 2", "until:plan 60", "e", "hold:c:0.9", "until:\"stands\": 1",
                  "look:0,-100", "c", "until:SLOT 2", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 2",
-                 "wait:0.5", "Return", "until:\"lit\": 1", "expect:\"stands\": 1", "shot:loaded"],
+                 "wait:0.5", "Return", "until:\"lit\": 1", "expect:\"stands\": 1", 'expect:"meals": 1', "shot:loaded"],
     # The opening in full, with the book left until its key shows; then skipped in its first seconds.
     "intro": ["intro"] + NEW + ["expect:\"act\": \"seat\"", "wait:6", "shot:seat", "look:200,120", "until:\"offered\": true", "shot:table", "e", "until:\"act\": \"book\"", "look:-190,-112", "wait:9", "shot:reading",
               "until:\"act\": \"fall\"", "wait:3", "shot:front-torn", "wait:6", "shot:falling", "wait:6", "until:\"down\": true", "wait:1.5", "shot:sliding", "until:\"act\": \"taken\"", "wait:5", "shot:floor", "wait:5", "shot:carried-off",

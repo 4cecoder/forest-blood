@@ -87,9 +87,10 @@ fn trace_building(ui:Ui,g:Game) -> str {
         if s.lot.flame.lit { lit += 1 }
         for n in s.lot.given { given += n }
     }
+    let meals = if ui.cards.is_empty() { 0 } else { ui.cards[0].ghosts.meals.len() }
     let placing = if g.building.placing is .Some(p) { "{\"kind\":${p.kind},\"clear\":${p.clear},\"points\":${p.points.len()},\"tall\":${p.tall ?? 0.0},\"at\":[${p.at.x},${p.at.y},${p.at.z}],\"yaw\":${p.yaw},\"pieces\":${ui.cards[0].ghosts.pieces.len()}}" } else { "null" }
     let near = match g.building.near { .Nothing => "", .Plan { at } => "plan ${g.building.all[at].lot.kind}", .Spot { at,.. } => "use ${g.building.all[at].lot.kind}" }
-    ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)}}"
+    ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)},\"meals\":$meals}"
 }
 
 /// Keys that mean something to a building here, so that they don't open a screen: saving and crafting share one.
