@@ -1,0 +1,126 @@
+namespace forest.rules
+
+// A tree that falls: a rod that turns about its cut, pulled over by its own weight.
+
+/// What the falling part of a tree is, in metres and its own directions: its foot is at 0 and it stands along +Y.
+@derive(Copy)
+pub struct Felling {
+    /// Where the cut is, how high the middle of its weight is above that, and how long the solid trunk is.
+    pub cut:f32, pub middle:f32, pub long:f32,
+    /// How high the point is that the original watches, how near the land it has to come, and the wait after that.
+    pub probe:f32, pub over:f32, pub wait:f32, pub drag:f32
+}
+
+@derive(Copy)
+pub struct Topple { pub lean:f32 = 0.0, pub speed:f32, pub time:f32 = 0.0, pub near:f32 = -1.0, pub landed:bool = false }
+
+@derive(Copy, Eq)
+pub enum Toppling { Falling, Lands, Breaks }
+
+/// How fast a tree starts to lean. A guess: the original pushes it with a force of 500 to 15000 at 15 m up and lets its
+/// physics, in which trunk and stump also push each other apart, do the rest.
+const FIRST_LEAN:f32 = 0.1
+/// The part of the body's air drag that slows the turning. A guess, so that a pine takes four to seven seconds.
+const TURN_DRAG:f32 = 0.33
+/// A tree that hangs somewhere breaks up after this long (TurnOffLeaves.Awake), and none before the first (doDelayStart).
+const TOPPLE_MOST:f32 = 13.0
+const TOPPLE_LEAST:f32 = 1.0
+
+pub fn start_topple() -> Topple { Topple { speed:FIRST_LEAN } }
+
+/// A point of the trunk, `up` from its foot, when the tree leans towards `to`. `foot` is the tree's place.
+pub fn timber_point(foot:be.core.Vec3,to:be.core.Vec3,w:Felling,lean:f32,up:f32) -> be.core.Vec3 {
+    let high = up-w.cut
+    be.core.Vec3.new(foot.x+to.x*high*be.core.sin(lean),foot.y+w.cut+high*be.core.cos(lean),foot.z+to.z*high*be.core.sin(lean))
+}
+
+/// Let time pass. `to` is level and one long; `land` gives the ground's height.
+pub fn step_topple(mut t:Topple,w:Felling,foot:be.core.Vec3,to:be.core.Vec3,gravity:f32,dt:f32,land:be.core.Vec3 -> f32) -> Toppling {
+    let out:Toppling = .Falling
+    // Short steps, so that a slow machine sees the same fall.
+    let left = dt
+    while left > 0.0 {
+        let h = be.core.min(left,0.01)
+        left -= h
+        t.time += h
+        // A rod about a point `middle` from its own: its inertia is that of its length and of the distance.
+        let pull = -gravity*w.middle/(w.middle*w.middle+w.long*w.long/12.0)
+        t.speed += (pull*be.core.sin(t.lean)-w.drag*TURN_DRAG*t.speed)*h
+        let was = t.lean
+        t.lean += t.speed*h
+        for k in 1..7 {
+            let p = timber_point(foot,to,w,t.lean,w.cut+(w.middle*2.0)*k.to_f32()/6.0)
+            if t.lean < 0.5 || p.y > land(p) { continue }
+            t.lean = was
+            t.speed = -0.15*be.core.abs(t.speed)
+            if !t.landed { t.landed = true; out = .Lands }
+            break
+        }
+        let p = timber_point(foot,to,w,t.lean,w.probe)
+        if t.near < 0.0 && t.time >= TOPPLE_LEAST && p.y < land(p)+w.over { t.near = t.time }
+        if t.near >= 0.0 && t.time >= t.near+w.wait || t.time >= TOPPLE_MOST { return .Breaks }
+    }
+    out
+}
+
+/// Which way a tree falls: away from whoever cuts it (nudgeTree.addPerpForce), level and one long.
+pub fn fall_way(ahead:be.core.Vec3) -> be.core.Vec3 {
+    let far = std.f32.sqrt(ahead.x*ahead.x+ahead.z*ahead.z)
+    if far < 0.001 { be.core.Vec3.new(0.0,0.0,1.0) } else { be.core.Vec3.new(ahead.x/far,0.0,ahead.z/far) }
+}
+
+priv fn pine() -> Felling { Felling { cut:6.4,middle:7.8,long:12.1,probe:21.8,over:5.0,wait:0.6,drag:1.5 } }
+
+// Steps until it breaks: seconds, the lean then, and whether it landed.
+priv fn felled(w:Felling,dt:f32,land:be.core.Vec3 -> f32) -> (f32,f32,bool) {
+    let t = start_topple()
+    let foot = be.core.Vec3.new(10.0,0.0,0.0)
+    for _ in 0..100000 {
+        let s = step_topple(mut t,w,foot,be.core.Vec3.new(0.0,0.0,1.0),-9.81,dt,land)
+        assert t.lean >= 0.0 && t.lean < 2.6
+        if s == .Breaks { break }
+    }
+    (t.time,t.lean,t.landed)
+}
+
+test "a pine stands a while, goes over and breaks up near the land" {
+    let (time,lean,_) = felled(pine(),0.0166667,|_p| 4.0)
+    assert time > 3.0 && time < 8.0 && lean > 1.1 && lean < 1.9
+}
+
+test "it waits its time after coming near the land" {
+    let (soon,late) = (pine(),pine())
+    soon.wait = 0.0
+    late.wait = 0.5
+    let a = felled(soon,0.01,|_p| 4.0).0
+    assert a > 2.0 && be.core.abs(felled(late,0.01,|_p| 4.0).0-a-0.5) < 0.03
+}
+
+test "the fall is the same in large and small steps" {
+    let a = felled(pine(),0.01,|_p| 4.0)
+    let b = felled(pine(),0.05,|_p| 4.0)
+    assert be.core.abs(a.0-b.0) < 0.08 && be.core.abs(a.1-b.1) < 0.05
+}
+
+test "the trunk stops at a hillside, and one that never comes near breaks up after thirteen seconds" {
+    let high = pine()
+    high.over = -100.0
+    let (time,lean,landed) = felled(high,0.0166667,|p| 4.0+p.z*0.4)
+    assert landed && lean < 1.4 && lean > 1.2 && time >= 13.0 && time < 13.1
+    let t = start_topple()
+    let lands:u64 = 0
+    for _ in 0..1200 { if step_topple(mut t,high,be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,1.0),-9.81,0.01,|_p| 4.0) == .Lands { lands += 1 } }
+    assert lands == 1
+    // Nothing of it is in the ground.
+    assert timber_point(be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,1.0),high,t.lean,high.cut+high.middle*2.0).y > 3.9
+}
+
+test "it falls where the axe pushes, about the cut" {
+    let to = fall_way(be.core.Vec3.new(3.0,-9.0,4.0))
+    assert be.core.abs(to.x-0.6) < 0.0001 && to.y == 0.0 && be.core.abs(to.z-0.8) < 0.0001 && fall_way(be.core.Vec3.ZERO).z == 1.0
+    let w = pine()
+    let cut = timber_point(be.core.Vec3.ZERO,to,w,1.2,w.cut)
+    assert be.core.abs(cut.y-w.cut) < 0.0001 && be.core.abs(cut.x) < 0.0001
+    let top = timber_point(be.core.Vec3.ZERO,to,w,1.5707963,w.cut+10.0)
+    assert be.core.abs(top.x-6.0) < 0.001 && be.core.abs(top.z-8.0) < 0.001 && be.core.abs(top.y-w.cut) < 0.001
+}

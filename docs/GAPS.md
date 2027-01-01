@@ -7,13 +7,13 @@ State of 1 January 2027. Each line links to an issue with the details, where the
 | --- | --- | --- | --- |
 | People and animals | nothing is drawn yet | bodies, arms in view, other players, enemies, animals | [1](https://github.com/4cecoder/forest-blood/issues/1) [2](https://github.com/4cecoder/forest-blood/issues/2) [3](https://github.com/4cecoder/forest-blood/issues/3) [4](https://github.com/4cecoder/forest-blood/issues/4) [5](https://github.com/4cecoder/forest-blood/issues/5) |
 | Opening | flight, crash, waking | Timmy, passengers, some sounds, the storm | [6](https://github.com/4cecoder/forest-blood/issues/6) |
-| Trees | swinging the axe | see the issue for how far felling is | [7](https://github.com/4cecoder/forest-blood/issues/7) |
+| Trees | felling trees, carrying logs, cutting bushes | harm from falling trees, sap, rolling logs, loose sticks after loading | [7](https://github.com/4cecoder/forest-blood/issues/7) |
 | Luggage and litter | cases open and stay open; litter over the island | the original's exact places, cloth's model, caves | [8](https://github.com/4cecoder/forest-blood/issues/8) |
-| Building | walls, fences, floors, roofs, stairs, shelters, fires, storage | dock, garden, bridge; legs and tree houses; working traps; damage; rafts | [9](https://github.com/4cecoder/forest-blood/issues/9) [22](https://github.com/4cecoder/forest-blood/issues/22) [23](https://github.com/4cecoder/forest-blood/issues/23) [24](https://github.com/4cecoder/forest-blood/issues/24) [25](https://github.com/4cecoder/forest-blood/issues/25) |
+| Building | walls, fences, floors, roofs, stairs, shelters, fires, storage | plans drawn from points; dock, garden, bridge; legs and tree houses; working traps; damage; rafts | [9](https://github.com/4cecoder/forest-blood/issues/9) [22](https://github.com/4cecoder/forest-blood/issues/22) [23](https://github.com/4cecoder/forest-blood/issues/23) [24](https://github.com/4cecoder/forest-blood/issues/24) [25](https://github.com/4cecoder/forest-blood/issues/25) |
 | Graphics options | many change the picture and are kept | the greyed rows | [10](https://github.com/4cecoder/forest-blood/issues/10) |
 | Inventory | items, recipes, equipping, holding to use | faster redraw, held parts, water skins, ammunition | [11](https://github.com/4cecoder/forest-blood/issues/11) |
 | Movement | walk, run, jump, crouch, swim, slopes | sand, snow, slippery ground, pushing | [12](https://github.com/4cecoder/forest-blood/issues/12) |
-| Keys | 25 default keys | quick slots, map, walkie-talkie, chat; gamepads | [18](https://github.com/4cecoder/forest-blood/issues/18) |
+| Keys | 25 default keys | quick slots, map, walkie-talkie, chat; two hidden keys; gamepads | [18](https://github.com/4cecoder/forest-blood/issues/18) |
 | Overlay | marks, gauges, notes | marks hidden behind things, pictures in notes | [20](https://github.com/4cecoder/forest-blood/issues/20) |
 | World | day and night, sea, plants, rocks | rain, snow, caves | [13](https://github.com/4cecoder/forest-blood/issues/13) |
 | Sound | events, mixing, steps, places | echoes, cues that nobody calls | [14](https://github.com/4cecoder/forest-blood/issues/14) |
@@ -21,4 +21,4 @@ State of 1 January 2027. Each line links to an issue with the details, where the
 | Saving | with C; everything comes back | only at shelters, sleeping, older saves | [19](https://github.com/4cecoder/forest-blood/issues/19) |
 | Files | levels, shared archives, sound banks | AssetBundles | [28](https://github.com/4cecoder/forest-blood/issues/28) |
 | Tests | rules, and playing by script | a parity command; the list of what no test sees | [16](https://github.com/4cecoder/forest-blood/issues/16) [26](https://github.com/4cecoder/forest-blood/issues/26) |
-| Speed and systems | Linux on X11 | budgets, less memory; Windows and macOS | [27](https://github.com/4cecoder/forest-blood/issues/27) [17](https://github.com/4cecoder/forest-blood/issues/17) |
+| Speed and systems | Linux on X11 | memory grows in three of six leak tests; budgets; Windows and macOS | [29](https://github.com/4cecoder/forest-blood/issues/29) [27](https://github.com/4cecoder/forest-blood/issues/27) [17](https://github.com/4cecoder/forest-blood/issues/17) |

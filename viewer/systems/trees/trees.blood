@@ -1,0 +1,190 @@
+namespace viewer
+
+// Felling trees and cutting bushes. This file keeps what is cut and says what a blow does; falling.blood moves what
+// falls, carrying.blood is logs and sticks on the ground and on the shoulder, and woodpile.blood saves it all.
+
+/// A tree that is begun: its four sides, and what is drawn of it.
+struct Begun { stem:u64, bole:forest.rules.Bole, shows:forest.host.Cutting }
+
+/// Tops on their way down.
+struct Falling { stem:u64, thing:u64, to:be.core.Vec3, by:forest.rules.Topple }
+
+/// A log or stick out there. `age` is in seconds.
+struct Lying { kind:u64, thing:u64, drop:forest.rules.Dropped, age:f32 = 0.0 }
+
+/// A piece of a cut bush, which vanishes.
+struct Bit { thing:u64, model:i32, middle:be.core.Vec3, from:be.core.Float4x4, drop:forest.rules.Dropped, left:f32 }
+
+struct Trees {
+    begun:Vec<Begun> = [], falling:Vec<Falling> = [], lying:Vec<Lying> = [], bits:Vec<Bit> = [],
+    /// Trees that are down and bushes that are gone, by their stems; and what bushes have lost that still stand.
+    felled:Vec<u64> = [], cut:Vec<u64> = [], worn:Map<u64,f32> = Map.new<u64,f32>(),
+    shoulder:forest.rules.Shoulder = forest.rules.Shoulder {},
+    /// Which of `lying` is in reach.
+    focus:Option<u64> = .None,
+    /// Places among the world's things that nothing uses.
+    free:Vec<u64> = [], clock:f64 = 0.0, blows:u64 = 0,
+    /// The saved file couldn't be read, so it is left alone.
+    broken:bool = false
+}
+
+fn trunk_of(ui:Ui,stem:u64,kind:u64) -> forest.rules.Trunk {
+    let k = ui.cards[0].out.trees.trees[kind]
+    let at = ui.cards[0].out.things[ui.cards[0].out.trees.stems[stem].thing].at
+    let mid = k.middles[0].add(k.middles[1]).add(k.middles[2]).add(k.middles[3]).scale(0.25)
+    let cut = at.transform(mid)
+    forest.rules.Trunk { cut,foot:forest.host.ground_height(ui.cards[0].out.land,cut.x,cut.z) ?? at.c3.y,thick:k.thick }
+}
+
+fn shrub_of(ui:Ui,stem:u64,kind:u64) -> forest.rules.Shrub {
+    let k = ui.cards[0].out.trees.bushes[kind]
+    forest.rules.Shrub { at:ui.cards[0].out.things[ui.cards[0].out.trees.stems[stem].thing].at.transform(k.middle),reach:k.reach,half:k.half }
+}
+
+fn begun_at(g:Game,stem:u64) -> Option<u64> { for i in 0..g.trees.begun.len() { if g.trees.begun[i].stem == stem { return .Some(i) } }; .None }
+
+/// Whether a stem can still be hit: a begun tree's own pictures are gone too.
+fn stands_yet(ui:Ui,g:Game,stem:u64) -> bool { !forest.host.stem_gone(ui.cards[0].out,stem) || begun_at(g,stem).is_some() }
+
+// The tree or bush that a blow along the gaze meets first.
+fn stem_met(ui:Ui,g:Game,reach:f32) -> Option<u64> {
+    let gaze = gaze_of(g.session.eye)
+    let best:Option<u64> = .None
+    let least:f32 = 1000.0
+    for i in 0..ui.cards[0].out.trees.stems.len() {
+        let d = ui.cards[0].out.things[ui.cards[0].out.trees.stems[i].thing].middle.sub(gaze.at)
+        if d.x*d.x+d.z*d.z > NEAR_STEMS*NEAR_STEMS || !stands_yet(ui,g,i) { continue }
+        let away:Option<f32> = if forest.host.tree_kind(ui.cards[0].out,i) is .Some(k) { forest.rules.trunk_met(gaze,trunk_of(ui,i,k),reach) }
+            else if forest.host.bush_kind(ui.cards[0].out,i) is .Some(k) { forest.rules.shrub_met(gaze,shrub_of(ui,i,k),reach) } else { .None }
+        if away is .Some(a) && a < least { least = a; best = .Some(i) }
+    }
+    best
+}
+const NEAR_STEMS:f32 = 20.0
+
+/// A blow lands. True when a tree or bush took it. The wood system calls this at its moment.
+fn hit_trees(mut ui:Ui,mut g:Game,tool:forest.unity.Weapon) -> bool {
+    if ui.cards.is_empty() { return false }
+    let .Some(stem) = stem_met(ui,g,forest.rules.strike_reach(tool)) else { return false }
+    g.trees.blows += 1
+    if forest.host.tree_kind(ui.cards[0].out,stem) is .Some(k) { chop_tree(mut ui,mut g,stem,k,tool) }
+    else if forest.host.bush_kind(ui.cards[0].out,stem) is .Some(k) { chop_bush(mut ui,mut g,stem,k,tool) }
+    true
+}
+
+fn chop_tree(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
+    play_cue(mut ui,.HitWood) // a stick is heard too, and does no harm
+    if tool.bite <= 0.0 { return }
+    let maple = ui.cards[0].out.trees.trees[kind].maple
+    let i = match begun_at(g,stem) {
+        .Some(have) => have,
+        .None => {
+            let .Some(shows) = forest.host.open_bark(mut ui.cards[0].out,mut g.trees.free,stem,[0.0;4]) else { return }
+            g.trees.begun.push(Begun { stem,bole:forest.rules.Bole {},shows })
+            g.trees.begun.len()-1
+        }
+    }
+    let at = ui.cards[0].out.things[ui.cards[0].out.trees.stems[stem].thing].at
+    let m = ui.cards[0].out.trees.trees[kind].middles
+    let middles:[be.core.Vec3;4] = [at.transform(m[0]),at.transform(m[1]),at.transform(m[2]),at.transform(m[3])]
+    let side = forest.rules.side_hit(middles,g.session.eye.pos,g.trees.begun[i].bole) ?? 0
+    match forest.rules.chop(mut g.trees.begun[i].bole,side,tool.bite,maple,g.trees.clock) {
+        .Nothing | .Marked => {}
+        .Notch { .. } | .Through => { forest.host.show_side(mut ui.cards[0].out,g.trees.begun[i].shows,stem,side,g.trees.begun[i].bole.worn[side]) }
+        .Falls => { fell_tree(mut ui,mut g,i) }
+    }
+}
+
+// The top comes off, and nobody bumps into the trunk any more.
+fn fell_tree(mut ui:Ui,mut g:Game,i:u64) {
+    let stem = g.trees.begun[i].stem
+    let thing = forest.host.part_tree(mut ui.cards[0].out,mut g.trees.free,g.trees.begun[i].shows,stem)
+    drop_begun(mut g,i)
+    g.trees.felled.push(stem)
+    leave_stump(ui,mut g,stem)
+    g.trees.falling.push(Falling { stem,thing,to:forest.rules.fall_way(gaze_of(g.session.eye).ahead),by:forest.rules.start_topple() })
+    play_cue(mut ui,.TreeFalls)
+    tell_story(mut ui,mut g,.TreeFelled)
+}
+
+fn drop_begun(mut g:Game,i:u64) {
+    let left:Vec<Begun> = []
+    let k:u64 = 0
+    for b in move std.mem.take(mut g.trees.begun) { if k != i { left.push(b) }; k += 1 }
+    g.trees.begun = left
+}
+
+fn leave_stump(ui:Ui,mut g:Game,stem:u64) {
+    forest.host.sink_stem(ui.cards[0].out,mut g.session,stem)
+    let stand = forest.host.Standing {} // stumps stay for good
+    forest.host.make_firm(mut g.session,mut stand,forest.host.stump_blocks(ui.cards[0].out,stem))
+}
+
+fn chop_bush(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
+    play_cue(mut ui,.HitPlant)
+    if ui.mat is .Some(mat) {
+        let many = forest.rules.gain_item(mat.scene.catalog,mut g.bag,forest.rules.LEAF,forest.rules.leaves_of(g.run.site,stem,g.trees.blows))
+        if many > 0 { forest.rules.add_note(mut g.things.notes,forest.rules.LEAF,many,false,g.things.clock) }
+    }
+    let (worn,down) = forest.rules.hew(g.trees.worn.lookup(stem) ?? 0.0,ui.cards[0].out.trees.bushes[kind].health,tool.damage)
+    if !down { g.trees.worn.insert(stem,worn); return }
+    let _ = g.trees.worn.remove(stem)
+    let at = ui.cards[0].out.things[ui.cards[0].out.trees.stems[stem].thing].at
+    take_bush(mut ui,mut g,stem)
+    scatter_bush(mut ui,mut g,kind,at)
+}
+
+/// A bush is gone: what it was drawn with, and what it stopped the player with.
+fn take_bush(mut ui:Ui,mut g:Game,stem:u64) {
+    g.trees.cut.push(stem)
+    ui.cards[0].out.things[ui.cards[0].out.trees.stems[stem].thing].models = [-1,-1,-1,-1]
+    forest.host.sink_stem(ui.cards[0].out,mut g.session,stem)
+}
+
+fn step_felling(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    if ui.cards.is_empty() { return false }
+    g.trees.clock += dt.to_f64()
+    let moved = step_falling(mut ui,mut g,dt)
+    moved = step_lying(mut ui,mut g,dt) || moved
+    moved = step_bits(mut ui,mut g,dt) || moved
+    step_carrying(mut ui,mut g) || moved
+}
+
+// The nearest tree and bush that stand, for whoever plays by script: where the blow has to go, and the stem.
+fn near_stem(ui:Ui,g:Game,trees:bool) -> str {
+    let out = "null"
+    let least:f32 = 80.0
+    let eye = g.session.eye.pos
+    for i in 0..ui.cards[0].out.trees.stems.len() {
+        let d = ui.cards[0].out.things[ui.cards[0].out.trees.stems[i].thing].middle.sub(eye)
+        if d.length() > least+20.0 || !stands_yet(ui,g,i) { continue }
+        let p:Option<be.core.Vec3> = if trees { if forest.host.tree_kind(ui.cards[0].out,i) is .Some(k) { let t = trunk_of(ui,i,k); .Some(be.core.Vec3.new(t.cut.x,t.foot+1.5,t.cut.z)) } else { .None } }
+            else { if forest.host.bush_kind(ui.cards[0].out,i) is .Some(k) && !ui.cards[0].out.trees.bushes[k].gives.is_empty() { .Some(shrub_of(ui,i,k).at) } else { .None } }
+        let .Some(at) = p else { continue }
+        let away = at.sub(eye).length()
+        if away < least { least = away; out = "[$i,${at.x},${at.y},${at.z}]" }
+    }
+    out
+}
+
+// What is drawn of the tree that was begun last: the stump, the top and the four sides, as model numbers.
+fn trace_begun(ui:Ui,g:Game) -> str {
+    if g.trees.begun.is_empty() { return "null" }
+    let b = g.trees.begun[g.trees.begun.len()-1]
+    "{\"stem\":${b.stem},\"shows\":[${join_numbers(forest.host.cutting_models(ui.cards[0].out,b.shows))}],\"worn\":[${b.bole.worn[0]},${b.bole.worn[1]},${b.bole.worn[2]},${b.bole.worn[3]}]}"
+}
+
+fn join_numbers(all:Vec<i32>) -> str {
+    let out = ""
+    for n in all { out = if out == "" { "$n" } else { "$out,$n" } }
+    out
+}
+
+fn trace_trees(ui:Ui,g:Game) -> str {
+    if ui.cards.is_empty() { return "" }
+    let w = ui.cards[0].out.trees
+    let lean:f32 = 0.0
+    if !g.trees.falling.is_empty() { lean = g.trees.falling[0].by.lean }
+    let item = if g.trees.focus is .Some(i) { w.drops[g.trees.lying[i].kind].item } else { 0 }
+    ",\"trees\":{\"stems\":${w.stems.len()},\"kinds\":[${w.trees.len()},${w.bushes.len()},${w.drops.len()}],\"blows\":${g.trees.blows},\"begun\":${trace_begun(ui,g)},\"falling\":${g.trees.falling.len()},\"lean\":$lean,\"felled\":${g.trees.felled.len()},\"bushes\":${g.trees.cut.len()},\"lying\":${g.trees.lying.len()},\"bits\":${g.trees.bits.len()},\"carried_logs\":${g.trees.shoulder.logs},\"reach\":$item,\"tree\":${near_stem(ui,g,true)},\"bush\":${near_stem(ui,g,false)},\"drops\":[${trace_lying(ui,g)}]}"
+}

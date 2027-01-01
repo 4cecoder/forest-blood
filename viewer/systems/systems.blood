@@ -9,6 +9,7 @@ fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.
     begin_care(mut ui,mut g,base)
     begin_wood(mut ui,mut g,base) // before begin_things, which counts the spots that it lays out
     begin_things(mut ui,mut g,base)
+    begin_trees(mut ui,mut g,base)
     begin_building(mut ui,mut g,base)
     begin_figures(mut ui,mut g,base)
     begin_scene(mut ui,mut g,base)
@@ -21,6 +22,7 @@ fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.
     if scene_busy(g) { step_noises(mut ui,mut g,dt); return true }
     moved = step_bag(mut ui,mut g,dt) || moved
     moved = step_care(mut ui,mut g,dt) || moved
+    moved = step_felling(mut ui,mut g,dt) || moved // before the building, which takes the same key
     moved = step_building(mut ui,mut g,dt) || moved
     moved = step_things(mut ui,mut g,dt) || moved
     moved = step_figures(mut ui,mut g,dt) || moved
@@ -35,6 +37,7 @@ fn draw_systems(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks
     if scene_busy(g) { draw_scene(mut ui,mut g); return }
     draw_held(mut ui,mut g)
     draw_things(mut ui,mut g)
+    draw_trees(mut ui,mut g)
     draw_story(mut ui,mut g)
     draw_building(mut ui,mut g)
     draw_care(mut ui,mut g)
@@ -48,10 +51,11 @@ fn save_systems(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
     save_care(ui,g,base)
     save_things(ui,g,base)
     save_wood(ui,g,base)
+    save_trees(ui,g,base)
     save_building(ui,g,base)
     save_figures(ui,g,base)
     save_story(ui,g,base)
 }
 
 /// More of the state for tools/play: each gives "" or a piece like `,"name":{...}`.
-fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_bag(g)}${trace_sound(ui)}${trace_story(ui,g)}${trace_wood(ui,g)}" }
+fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_bag(g)}${trace_sound(ui)}${trace_story(ui,g)}${trace_wood(ui,g)}${trace_trees(ui,g)}" }

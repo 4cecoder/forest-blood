@@ -1,0 +1,157 @@
+namespace viewer
+
+// Logs and sticks on the ground, and logs on the shoulder: two at most (rules/things/logs.blood).
+
+/// Logs and sticks that lie about at most; the oldest go first. Ours: the original keeps as many logs as there are.
+const LYING_MOST:u64 = 200
+const DROP_FAR:f32 = 250.0
+
+/// Put a log or stick into the world. It falls from there, unless it lies already.
+fn lay_drop(mut ui:Ui,mut g:Game,kind:u64,at:be.core.Vec3,along:be.core.Vec3,lies:bool) {
+    if kind >= ui.cards[0].out.trees.drops.len() { return }
+    if g.trees.lying.len() >= LYING_MOST { drop_lying(mut ui,mut g,0) }
+    let (half,thick) = (ui.cards[0].out.trees.drops[kind].half,ui.cards[0].out.trees.drops[kind].thick)
+    let thing = forest.host.spare_thing(mut ui.cards[0].out,mut g.trees.free)
+    let one = Lying { kind,thing,drop:forest.rules.Dropped { at,along:along.normalize(),half,thick,lies } }
+    show_lying(mut ui,one)
+    g.trees.lying.push(one)
+}
+
+fn show_lying(mut ui:Ui,l:Lying) {
+    let k = ui.cards[0].out.trees.drops[l.kind]
+    forest.host.put_thing(mut ui.cards[0].out,l.thing,k.model,forest.host.lying(k,l.drop.at,l.drop.along),DROP_FAR)
+}
+
+fn drop_lying(mut ui:Ui,mut g:Game,i:u64) {
+    forest.host.clear_thing(mut ui.cards[0].out,mut g.trees.free,g.trees.lying[i].thing)
+    let left:Vec<Lying> = []
+    let k:u64 = 0
+    for l in move std.mem.take(mut g.trees.lying) { if k != i { left.push(l) }; k += 1 }
+    g.trees.lying = left
+    g.trees.focus = .None
+}
+
+fn step_lying(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    let moved = false
+    let old:Option<u64> = .None
+    for i in 0..g.trees.lying.len() {
+        g.trees.lying[i].age += dt
+        let moves = {
+            let o:view forest.host.Outdoors = ui.cards[0].out
+            forest.rules.step_dropped(mut g.trees.lying[i].drop,g.session.gravity.y,dt,|p| land_at(o,p))
+        }
+        if moves { show_lying(mut ui,g.trees.lying[i]); moved = true }
+        let stick = ui.cards[0].out.trees.drops[g.trees.lying[i].kind].item != forest.rules.LOG
+        if !forest.rules.stays_lying(stick,g.trees.lying[i].age,g.trees.lying[i].drop.at.sub(g.session.eye.pos).length()) { old = .Some(i) }
+    }
+    if old is .Some(i) { drop_lying(mut ui,mut g,i); moved = true }
+    moved
+}
+
+fn lying_in_reach(ui:Ui,g:Game) -> Option<u64> {
+    let balls:Vec<forest.rules.Ball> = []
+    let gone:Vec<bool> = []
+    for l in g.trees.lying { balls.push(forest.rules.Ball { at:l.drop.at,reach:ui.cards[0].out.trees.drops[l.kind].reach }); gone.push(!l.drop.lies) }
+    forest.rules.in_reach(gaze_of(g.session.eye),balls,gone)
+}
+
+// What is in reach is taken with the key; a log goes onto the shoulder. What the level itself has there comes first, and
+// somebody at a plan gives it their logs before they take up more.
+fn step_carrying(mut ui:Ui,mut g:Game) -> bool {
+    let changed = false
+    let focus = lying_in_reach(ui,g)
+    if focus != g.trees.focus { g.trees.focus = focus; changed = true }
+    if care_dozes(g) { return changed }
+    // Nothing goes into hands that hold a log.
+    if g.trees.shoulder.logs > 0 { for slot in [0u64,1u64] { if forest.rules.in_slot(g.bag,slot).is_some() { let _ = forest.rules.put_away(mut g.bag,slot) } } }
+    if g.trees.shoulder.logs > 0 && take_press(mut g,bit(ACT_DROP)) { put_log_down(mut ui,mut g); return true }
+    let .Some(i) = focus else { return changed }
+    if g.things.focus.is_some() || g.trees.shoulder.logs > 0 && g.building.near is .Plan { .. } { return changed }
+    if g.hands.fresh & bit(ACT_TAKE) == 0 { return changed }
+    if !take_lying(mut ui,mut g,i) { return changed }
+    let _ = take_press(mut g,bit(ACT_TAKE) | bit(ACT_BUILD))
+    true
+}
+
+fn take_lying(mut ui:Ui,mut g:Game,i:u64) -> bool {
+    let item = ui.cards[0].out.trees.drops[g.trees.lying[i].kind].item
+    if gain_wood(ui,mut g,item) == 0 {
+        forest.rules.add_note(mut g.things.notes,item,0,true,g.things.clock)
+        return false
+    }
+    if item != forest.rules.LOG { forest.rules.add_note(mut g.things.notes,item,1,false,g.things.clock) }
+    drop_lying(mut ui,mut g,i)
+    play_cue(mut ui,.Take)
+    tell_story(mut ui,mut g,.Gained { item })
+    true
+}
+
+/// One of an item for the player, from wherever: a log goes onto the shoulder, all else into the bag. 0 when there's no room.
+fn gain_wood(ui:Ui,mut g:Game,item:u64) -> u64 {
+    if item == forest.rules.LOG { return if forest.rules.lift_log(mut g.trees.shoulder,mut g.bag) { 1 } else { 0 } }
+    let .Some(mat) = ui.mat else { return 0 }
+    forest.rules.gain_item(mat.scene.catalog,mut g.bag,item,1)
+}
+
+/// Take one of an item from the player for a building: a log from the shoulder first. False when there is none.
+fn spend_wood(ui:Ui,mut g:Game,item:u64) -> bool {
+    if item == forest.rules.LOG && g.trees.shoulder.logs > 0 { return shoulder_less(ui,mut g) }
+    forest.rules.spend_one(mut g.bag,item)
+}
+
+fn shoulder_less(ui:Ui,mut g:Game) -> bool {
+    if ui.mat is .Some(mat) { return forest.rules.drop_log(mut g.trees.shoulder,mat.scene.catalog,mut g.bag) }
+    false
+}
+
+// The original lays it two metres behind its place on the shoulder's front and turns it across (LogControler.PutDown).
+fn put_log_down(mut ui:Ui,mut g:Game) {
+    let .Some(kind) = log_kind(ui) else { return }
+    if !shoulder_less(ui,mut g) { return }
+    let ahead = flat_ahead(g)
+    let at = forest.host.feet(g.session).add(ahead.scale(LOG_AHEAD)).add(be.core.Vec3.new(0.0,LOG_UP,0.0))
+    lay_drop(mut ui,mut g,kind,at,be.core.Vec3.new(ahead.z,0.0,-ahead.x),false)
+    play_cue(mut ui,.Drop)
+}
+/// Where a log is let go, from the feet. Guesses.
+const LOG_AHEAD:f32 = 2.5
+const LOG_UP:f32 = 3.0
+
+fn log_kind(ui:Ui) -> Option<u64> { for i in 0..ui.cards[0].out.trees.drops.len() { if ui.cards[0].out.trees.drops[i].item == forest.rules.LOG { return .Some(i) } }; .None }
+
+/// The mark on the log or stick in reach, and the logs on the shoulder as pictures, until the arms carry them.
+fn draw_trees(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
+    if ui.cards.is_empty() || care_dozes(g) { return }
+    let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+    let e = g.session.eye
+    let s = sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),ui.w.to_f32()/ui.h.to_f32())
+    let half = TALL*0.5
+    if g.trees.focus is .Some(i) && g.things.focus.is_none() && i < g.trees.lying.len() {
+        let over = g.trees.lying[i].drop.at.add(be.core.Vec3.new(0.0,MARK_OVER,0.0))
+        if on_screen(s,over) is .Some((x,y,z)) {
+            let size = MARK_SIZE*be.core.min(z/MARK_NEAR,1.0)*half
+            let (cx,cy) = (ui_wide(ui)*0.5+x*half,y*half)
+            bag_stamp(mut ui,mut mat,ITEM_KEYS+ui.cards[0].out.trees.drops[g.trees.lying[i].kind].item,cx-size,cy+size,size*2.0,size*2.0,.Some(MARK_INK),0.4)
+            key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),cx,cy,0.0)
+        }
+    }
+    for n in 0..g.trees.shoulder.logs {
+        let side = LOG_SIDE*half
+        bag_stamp(mut ui,mut mat,ITEM_KEYS+forest.rules.LOG,ui_wide(ui)*0.5+0.3*half,(-0.45+0.22*n.to_f32())*half+side*0.5,side,side,.None,1.0)
+    }
+    ui.mat = .Some(mat)
+}
+const LOG_SIDE:f32 = 0.7
+
+// The nearest logs and sticks that lie: item, and where.
+fn trace_lying(ui:Ui,g:Game) -> str {
+    let out = ""
+    let n:u64 = 0
+    for l in g.trees.lying {
+        if n == 12 { break }
+        if !l.drop.lies { continue }
+        out = "$out${if n == 0 { "" } else { "," }}[${ui.cards[0].out.trees.drops[l.kind].item},${l.drop.at.x},${l.drop.at.y},${l.drop.at.z},${l.drop.along.y},${land_at(ui.cards[0].out,l.drop.at)}]"
+        n += 1
+    }
+    out
+}

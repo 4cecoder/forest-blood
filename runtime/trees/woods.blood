@@ -1,0 +1,220 @@
+namespace forest.host
+
+// The trees and bushes that can be cut: what of each is known while the game runs. Read by reading.blood with the level.
+
+/// What a log or stick is on the ground. `along` is the way it's long in its own model, `middle` its middle there.
+pub struct DropKind { pub item:u64, pub model:i32, pub along:be.core.Vec3, pub middle:be.core.Vec3, pub half:f32, pub thick:f32, pub reach:f32 }
+
+/// A kind of tree. Models and places are in the tree's own directions, from its foot.
+pub struct TreeKind {
+    pub maple:bool = false,
+    /// What stays, the part above the cut while it stands, and the same as it falls.
+    stump:i32 = -1, top:i32 = -1, falls:i32 = -1,
+    /// What each of the four sides shows, whole first, and where its middle is.
+    sides:[[i32;4];4] = [[-1;4];4], pub middles:[be.core.Vec3;4] = [be.core.Vec3.ZERO;4],
+    pub fell:forest.rules.Felling, pub thick:f32,
+    /// What comes of it: which of `Woods.drops`, and where along the trunk.
+    pub gives:Vec<(u64,be.core.Vec3)> = [], stops:Vec<Block> = []
+}
+
+/// A kind of bush or small tree. `bits` fall off it and vanish after `bits_stay` seconds.
+pub struct BushKind {
+    pub health:f32, pub middle:be.core.Vec3, pub reach:f32, pub half:f32,
+    pub bits:Vec<(i32,be.core.Vec3)> = [], pub bits_stay:f32 = 2.0, pub gives:Vec<(u64,be.core.Vec3)> = []
+}
+
+pub enum StemKind { Neither, Tree { at:u64 }, Bush { at:u64 } }
+
+/// One that stands in the world: which thing it is, and which of `Woods.kinds`. A saved game counts by these.
+@derive(Copy)
+pub struct Stem { pub thing:u64, pub kind:u64 }
+
+pub struct Woods {
+    pub stems:Vec<Stem> = [], pub kinds:Vec<StemKind> = [], pub trees:Vec<TreeKind> = [], pub bushes:Vec<BushKind> = [], pub drops:Vec<DropKind> = [],
+    /// The prefab of each kind, by archive and object, until they are read.
+    wanted:Vec<(u64,u64)> = []
+}
+
+/// What is drawn of a tree that somebody has begun to cut: places in `Outdoors.things`.
+pub struct Cutting { stump:u64, top:u64, sides:[u64;4] }
+
+fn hidden_thing(o:Outdoors,at:be.core.Float4x4) -> Thing { Thing { at,middle:at.transform(be.core.Vec3.ZERO),reach:1.0,models:[-1,-1,-1,-1],until:[0.0;4] } }
+
+/// Add a thing that shows nothing yet, or take one that is free.
+pub fn spare_thing(mut o:Outdoors,mut free:Vec<u64>) -> u64 {
+    if free.is_empty() { o.things.push(hidden_thing(o,be.core.Float4x4.IDENTITY)); return o.things.len()-1 }
+    let i = free[free.len()-1]
+    free.truncate(free.len()-1)
+    i
+}
+
+/// Show one model at a place, until `far` metres away. -1 shows nothing.
+pub fn put_thing(mut o:Outdoors,i:u64,model:i32,at:be.core.Float4x4,far:f32) {
+    let m = model.cast_unsigned().to_u64()
+    let reach = if model >= 0 && m < o.models.len() { o.models[m].reach } else { 1.0 }
+    let wide = be.core.max(at.c0.length(),be.core.max(at.c1.length(),at.c2.length()))
+    o.things[i] = Thing { at,middle:at.transform(be.core.Vec3.ZERO),reach:reach*wide,models:[model,-1,-1,-1],until:[far,0.0,0.0,0.0] }
+}
+
+/// Take a thing's picture away and keep its place for the next.
+pub fn clear_thing(mut o:Outdoors,mut free:Vec<u64>,i:u64) { o.things[i].models = [-1,-1,-1,-1]; free.push(i) }
+
+/// What a model shows as of this thing; -1 is nothing. For whoever checks by script.
+pub fn shown_model(o:Outdoors,i:u64) -> i32 { for m in o.things[i].models { if m >= 0 { return m } }; -1 }
+
+/// The model numbers of a begun tree: stump, top, then the four sides.
+pub fn cutting_models(o:Outdoors,c:Cutting) -> Vec<i32> {
+    let out:Vec<i32> = [shown_model(o,c.stump),shown_model(o,c.top)]
+    for i in c.sides { out.push(shown_model(o,i)) }
+    out
+}
+
+/// Whether the crash or an axe has taken this one away, so that there is nothing to hit.
+pub fn stem_gone(o:Outdoors,i:u64) -> bool { gone(o,.Some(o.trees.stems[i].thing)) }
+
+pub fn tree_kind(o:Outdoors,stem:u64) -> Option<u64> { if o.trees.kinds[o.trees.stems[stem].kind] is .Tree { at } { .Some(at) } else { .None } }
+pub fn bush_kind(o:Outdoors,stem:u64) -> Option<u64> { if o.trees.kinds[o.trees.stems[stem].kind] is .Bush { at } { .Some(at) } else { .None } }
+
+/// Metres from which a cut tree isn't drawn: as far as the original's card of a tree.
+const TREE_FAR:f32 = 2000.0
+const STUMP_FAR:f32 = 300.0
+
+/// Swap a tree for the one with four sides. All its far pictures go with it.
+pub fn open_bark(mut o:Outdoors,mut free:Vec<u64>,stem:u64,worn:[f32;4]) -> Option<Cutting> {
+    let .Some(k) = tree_kind(o,stem) else { return .None }
+    let thing = o.trees.stems[stem].thing
+    let at = o.things[thing].at
+    o.things[thing].models = [-1,-1,-1,-1]
+    let c = Cutting { stump:spare_thing(mut o,mut free),top:0,sides:[0;4] }
+    put_thing(mut o,c.stump,o.trees.trees[k].stump,at,STUMP_FAR)
+    c.top = spare_thing(mut o,mut free)
+    put_thing(mut o,c.top,o.trees.trees[k].top,at,TREE_FAR)
+    for i in 0..4 { c.sides[i] = spare_thing(mut o,mut free); show_side(mut o,c,stem,i,worn[i]) }
+    .Some(c)
+}
+
+/// Show how deep one side is cut: nothing once it is through.
+pub fn show_side(mut o:Outdoors,c:Cutting,stem:u64,side:u64,worn:f32) {
+    let .Some(k) = tree_kind(o,stem) else { return }
+    let model = if worn >= 4.0 { -1 } else { o.trees.trees[k].sides[side][worn.to_u64()] }
+    put_thing(mut o,c.sides[side],model,o.things[o.trees.stems[stem].thing].at,STUMP_FAR)
+}
+
+/// The top comes off: it gets the model that falls, and only the stump stays. Gives the falling thing.
+pub fn part_tree(mut o:Outdoors,mut free:Vec<u64>,c:Cutting,stem:u64) -> u64 {
+    for i in c.sides { clear_thing(mut o,mut free,i) }
+    if tree_kind(o,stem) is .Some(k) { put_thing(mut o,c.top,o.trees.trees[k].falls,o.things[o.trees.stems[stem].thing].at,TREE_FAR) }
+    c.top
+}
+
+/// A falling tree's matrix: it leans by `lean` towards `to` about its cut.
+pub fn leaning(at:be.core.Float4x4,cut:f32,to:be.core.Vec3,lean:f32) -> be.core.Float4x4 {
+    let p = at.transform(be.core.Vec3.ZERO).add(be.core.Vec3.new(0.0,cut,0.0))
+    let axis = be.core.Vec3.new(0.0,1.0,0.0).cross(to)
+    be.core.Float4x4.trs_quat(p,be.core.Quat.axis_angle(axis,lean),be.core.Vec3.splat(1.0)).mul(be.core.Float4x4.translate(p.scale(-1.0))).mul(at)
+}
+
+/// The matrix of something dropped, whose middle is at `at` and which points `way`.
+pub fn lying(k:DropKind,at:be.core.Vec3,way:be.core.Vec3) -> be.core.Float4x4 {
+    be.core.Float4x4.trs_quat(at,be.core.Quat.from_to(k.along,way),be.core.Vec3.splat(1.0)).mul(be.core.Float4x4.translate(k.middle.scale(-1.0)))
+}
+
+/// Take what a stem stops the player with out of the way. The shapes stay in their places, far below, because the index
+/// of near things counts by place.
+pub fn sink_stem(o:Outdoors,mut s:Session,stem:u64) {
+    let thing = o.trees.stems[stem].thing
+    for f in o.solids.firm {
+        if f.thing != .Some(thing) { continue }
+        let w = CollisionWorld { boxes:[],spheres:[] }
+        if f.shape.size.len() == 2 { add_capsule(mut w,f.at,f.shape.size,xyz(f.shape.center),f.shape.direction) } else { add_solid(mut w,f.at,f.shape.size,xyz(f.shape.center)) }
+        for x in w.boxes { for i in 0..s.solids.boxes.len() { if s.solids.boxes[i].center == x.center && s.solids.boxes[i].half == x.half { s.solids.boxes[i].center.y = SUNK_TO } } }
+        for x in w.spheres { for i in 0..s.solids.spheres.len() { if s.solids.spheres[i].center == x.center && s.solids.spheres[i].radius == x.radius { s.solids.spheres[i].center.y = SUNK_TO } } }
+        for x in w.capsules { for i in 0..s.solids.capsules.len() { if s.solids.capsules[i].center == x.center && s.solids.capsules[i].radius == x.radius { s.solids.capsules[i].center.y = SUNK_TO } } }
+    }
+    for w in o.solids.walls {
+        if w.thing != .Some(thing) || w.shape >= s.g.shapes.len() { continue }
+        let bound = world_bounds(s.g.shapes[w.shape],w.at)
+        for i in 0..s.g.surfaces.len() { if s.g.surfaces[i].mesh == w.shape && s.g.surfaces[i].bound.center == bound.center { s.g.surfaces[i].bound.center.y = SUNK_TO } }
+    }
+}
+const SUNK_TO:f32 = -1000000.0
+
+/// What a stump stops the player with.
+pub fn stump_blocks(o:Outdoors,stem:u64) -> Vec<Block> {
+    let out:Vec<Block> = []
+    let .Some(k) = tree_kind(o,stem) else { return out }
+    let at = o.things[o.trees.stems[stem].thing].at
+    for b in o.trees.trees[k].stops { out.push(Block { at:at.mul(b.at),size:b.size.clone(),center:b.center,direction:b.direction }) }
+    out
+}
+
+fn wood_fixture() -> Outdoors {
+    let o = no_outdoors()
+    for i in 0..30 { o.models.push(Model { base:0,parts:[],reach:2.0+i.to_f32(),low:0.0,high:1.0,wide:1.0,card:false }) }
+    let fell = forest.rules.Felling { cut:2.0,middle:4.0,long:8.0,probe:9.0,over:2.0,wait:0.5,drag:1.0 }
+    let sides:[[i32;4];4] = [[10,11,12,13],[14,15,16,17],[18,19,20,21],[22,23,24,25]]
+    o.trees.trees.push(TreeKind { stump:5,top:6,falls:7,sides,fell,thick:0.5 })
+    o.trees.kinds.push(.Neither)
+    o.trees.kinds.push(.Tree { at:0 })
+    for x in [0.0f32,40.0f32] { o.things.push(Thing { at:be.core.Float4x4.translate(be.core.Vec3.new(x,3.0,0.0)),middle:be.core.Vec3.new(x,3.0,0.0),reach:1.0,models:[0,1,2,3],until:[15.0,60.0,110.0,2000.0] }) }
+    o.trees.stems = [Stem { thing:0,kind:0 },Stem { thing:1,kind:1 }]
+    o
+}
+
+test "a tree that is begun shows its four sides, its notches, and none of its old pictures at any distance" {
+    let o = wood_fixture()
+    let free:Vec<u64> = []
+    assert open_bark(mut o,mut free,0,[0.0;4]).is_none()
+    let .Some(c) = open_bark(mut o,mut free,1,[0.0,2.0,4.0,0.0]) else { assert false; return }
+    assert o.things[1].models == [-1,-1,-1,-1] && o.things[0].models[0] == 0
+    assert shown_model(o,c.stump) == 5 && shown_model(o,c.top) == 6 && o.things[c.top].middle.x == 40.0
+    assert shown_model(o,c.sides[0]) == 10 && shown_model(o,c.sides[1]) == 16 && shown_model(o,c.sides[2]) == -1
+    show_side(mut o,c,1,0,1.0)
+    assert shown_model(o,c.sides[0]) == 11
+}
+
+test "once it's through only the stump stays, and the sides' places are used again" {
+    let o = wood_fixture()
+    let free:Vec<u64> = []
+    let .Some(c) = open_bark(mut o,mut free,1,[0.0;4]) else { assert false; return }
+    let n = o.things.len()
+    let top = part_tree(mut o,mut free,c,1)
+    assert shown_model(o,top) == 7 && shown_model(o,c.stump) == 5 && free.len() == 4
+    for i in c.sides { assert shown_model(o,i) == -1 }
+    clear_thing(mut o,mut free,top)
+    for _ in 0..5 { let _ = spare_thing(mut o,mut free) }
+    assert o.things.len() == n && free.is_empty()
+}
+
+test "a leaning tree turns about its cut, towards where it falls" {
+    let at = be.core.Float4x4.translate(be.core.Vec3.new(40.0,3.0,0.0))
+    let m = leaning(at,2.0,be.core.Vec3.new(0.0,0.0,1.0),1.5707963)
+    let cut = m.transform(be.core.Vec3.new(0.0,2.0,0.0))
+    let high = m.transform(be.core.Vec3.new(0.0,12.0,0.0))
+    assert cut.sub(be.core.Vec3.new(40.0,5.0,0.0)).length() < 0.001 && high.sub(be.core.Vec3.new(40.0,5.0,10.0)).length() < 0.001
+    // The same as the rule's own point.
+    let fell = wood_fixture().trees.trees[0].fell
+    let p = forest.rules.timber_point(be.core.Vec3.new(40.0,3.0,0.0),be.core.Vec3.new(0.0,0.0,1.0),fell,0.7,9.0)
+    assert leaning(at,2.0,be.core.Vec3.new(0.0,0.0,1.0),0.7).transform(be.core.Vec3.new(0.0,9.0,0.0)).sub(p).length() < 0.001
+}
+
+test "a log's middle lies where it was dropped, and it points that way" {
+    let k = DropKind { item:78,model:0,along:be.core.Vec3.new(1.0,0.0,0.0),middle:be.core.Vec3.new(0.1,0.34,0.0),half:2.58,thick:0.4,reach:1.0 }
+    let m = lying(k,be.core.Vec3.new(5.0,6.0,7.0),be.core.Vec3.new(0.0,0.0,1.0))
+    assert m.transform(k.middle).sub(be.core.Vec3.new(5.0,6.0,7.0)).length() < 0.001
+    assert m.rotate(k.along).sub(be.core.Vec3.new(0.0,0.0,1.0)).length() < 0.001
+}
+
+test "a felled tree stops nobody, its neighbour does, and the index still holds" {
+    let o = wood_fixture()
+    let s = gallery_fixture()
+    let none = forest.unity.Link { file:0,path:"0" }
+    for i in 0..2 { o.solids.firm.push(Firm { at:o.things[i].at,shape:forest.unity.PrimitiveCollider { owner:none.clone(),trigger:false,enabled:true,size:[0.5,20.0],center:[0.0,5.0,0.0],direction:1 },thing:.Some(i) }) }
+    make_solid(o,mut s)
+    let at = be.core.Vec3.new(40.0,6.0,0.0)
+    assert near_codes(s,at,2.0).len() == 1
+    sink_stem(o,mut s,1)
+    assert near_codes(s,at,2.0).is_empty() && near_codes(s,be.core.Vec3.new(0.0,6.0,0.0),2.0).len() >= 1
+    let clear = move_camera(s.solids,at.add(be.core.Vec3.new(3.0,0.0,0.0)),at.sub(be.core.Vec3.new(3.0,0.0,0.0)))
+    assert be.core.abs(clear.x-37.0) < 0.01
+}

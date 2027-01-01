@@ -1,0 +1,133 @@
+namespace forest.unity
+
+// What the original keeps about trees and bushes that can be cut: its scripts TreeHealth, TreeCutChunk, TurnOffLeaves,
+// SpawnItemFromPool, CutBush2 and BushDamage. Field orders are those of Assembly-CSharp.dll.
+
+/// A TreeHealth: the tree that stands there once it's begun (`cut`), and what falls. `cut` is for a tree that is begun.
+pub struct TreeScript { pub health:u64, pub begun:bool, pub cut:Link, pub falls:Link }
+
+pub fn tree_script(b:[u8],entry:Entry) -> TreeScript fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    TreeScript { health:counted(b,mut c,1000)?,begun:flag(b,mut c)?,cut:link(b,mut c)?,falls:link(b,mut c)? }
+}
+
+/// A TreeCutChunk: what one side shows, whole first and then at three depths.
+pub struct ChunkScript { pub shows:Vec<Link>, pub maple:bool }
+
+pub fn chunk_script(b:[u8],entry:Entry) -> ChunkScript fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    advance(mut c,16)? // the chips' kind and the tree
+    let shows:Vec<Link> = []
+    for _ in 0..4 { shows.push(link(b,mut c)?) }
+    ChunkScript { shows,maple:flag(b,mut c)? }
+}
+
+/// A TurnOffLeaves: the falling tree breaks up `wait` seconds after its `probe` is lower than `over` above the land.
+pub struct BreakScript { pub lower:Link, pub upper:Link, pub probe:Link, pub over:f32, pub wait:f32 }
+
+pub fn break_script(b:[u8],entry:Entry) -> BreakScript fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    advance(mut c,24)? // the leaves and the rig
+    let lower = link(b,mut c)?
+    let upper = link(b,mut c)?
+    advance(mut c,12)? // the dust
+    let probe = link(b,mut c)?
+    advance(mut c,12)?
+    let v = vector(b,mut c,2)?
+    BreakScript { lower,upper,probe,over:v[0].to_f32(),wait:v[1].to_f32() }
+}
+
+/// A SpawnItemFromPool: the prefab it puts where it is.
+pub fn spawn_script(b:[u8],entry:Entry) -> Link fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    link(b,mut c)?
+}
+
+/// A TurnOff: whole seconds until its object goes.
+pub fn gone_after(b:[u8],entry:Entry) -> u64 fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    counted(b,mut c,1000)?
+}
+
+/// A CutBush2, or with `damage` a BushDamage: how much it takes, what it comes apart into, and where. A `sapling`'s
+/// pieces come at `burst`, others' at the bush itself.
+pub struct BushScript { pub health:u64, pub cut:Link, pub burst:Link, pub sapling:bool }
+
+pub fn bush_script(b:[u8],entry:Entry,damage:bool) -> BushScript fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    let health = counted(b,mut c,1000)?
+    advance(mut c,if damage { 24 } else { 12 })?
+    let cut = link(b,mut c)?
+    let burst = link(b,mut c)?
+    if damage { return BushScript { health,cut,burst,sapling:false } }
+    advance(mut c,12)?
+    BushScript { health,cut,burst,sapling:flag(b,mut c)? }
+}
+
+/// How much the air slows each body that has weight, by its GameObject.
+pub fn body_drags(b:[u8]) -> Map<str,f32> fails { std.Malformed } {
+    let dir = serialized(b)?
+    let out = Map.new<str,f32>()
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != 54 { continue }
+        let c = object_reader(b,dir,i,54)?
+        let (owner,drag) = drag_of(b,mut c)?
+        if owner.file == 0 { out.insert(owner.path,drag) }
+    }
+    out
+}
+
+fn drag_of(b:[u8],mut c:Cursor) -> (Link,f32) fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    advance(mut c,4)? // mass
+    (owner,vector(b,mut c,1)?[0].to_f32())
+}
+
+test "a body's drag comes after its mass" {
+    let b = Vec.filled<u8>(28,0)
+    put32(mut b,4,2734)
+    put32(mut b,12,0x43480000)
+    put32(mut b,16,0x3fc00000)
+    let (owner,drag) = drag_of(b,mut Cursor { pos:0,end:28,be:false })?
+    assert owner.path == "2734" && drag == 1.5
+}
+
+// An object of a script with these whole numbers after its head, which is 32 bytes long without a name.
+priv fn scripted(all:Vec<u64>) -> (Vec<u8>,Entry) {
+    let b = Vec.filled<u8>(20+32+all.len()*4,0)
+    for i in 0..all.len() { put32(mut b,52+i*4,all[i]) }
+    let size = 32+all.len()*4
+    (b,Entry { name:"1",offset:20,size,flags:0,class_id:114 })
+}
+
+test "a tree's script names what it becomes and what falls" {
+    let (b,e) = scripted([4,1,0,2962,0,0,2734,0])
+    let t = tree_script(b,e)?
+    assert t.health == 4 && t.begun && t.cut.path == "2962" && t.falls.path == "2734"
+    e.size -= 4
+    assert (try tree_script(b,e)).is_err()
+}
+
+test "a side's four looks and whether it is a maple's" {
+    let (b,e) = scripted([2,0,9,0,0,11,0,0,12,0,0,13,0,0,14,0,1])
+    let t = chunk_script(b,e)?
+    assert t.shows.len() == 4 && t.shows[0].path == "11" && t.shows[3].path == "14" && t.maple
+}
+
+test "when a falling tree breaks up, and what it leaves" {
+    let (b,e) = scripted([0,0,0,0,0,0,0,2858,0,0,2860,0,0,1,0,0,2582,0,0,0,0,0x40a00000,0x3f000000])
+    let t = break_script(b,e)?
+    assert t.lower.path == "2858" && t.upper.path == "2860" && t.probe.path == "2582" && t.over == 5.0 && t.wait == 0.5
+    let (d,f) = scripted([1,14669,0,7])
+    let l = spawn_script(d,f)?
+    assert l.file == 1 && l.path == "14669"
+}
+
+test "both kinds of bush" {
+    let (b,e) = scripted([8,3,3840,0,0,4226,0,0,5906,0,0,0,0,1])
+    let one = bush_script(b,e,false)?
+    assert one.health == 8 && one.cut.path == "4226" && one.burst.path == "5906" && one.sapling
+    let (d,f) = scripted([5,3,26324,0,0,0,0,0,6055,0,0,5768,0])
+    let two = bush_script(d,f,true)?
+    assert two.health == 5 && two.cut.path == "6055" && two.burst.path == "5768" && !two.sapling
+}

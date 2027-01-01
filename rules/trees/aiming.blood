@@ -1,0 +1,67 @@
+namespace forest.rules
+
+// Which trunk or bush a blow lands on. The original swings a shape against shapes; here the blow goes along the gaze.
+
+/// Upright room for a blow on a trunk: from a little below its foot to this much over the cut. Ours: in the original the
+/// swing itself is raised to the cut (treeHitTrigger.setAxeHeight).
+const TRUNK_BELOW:f32 = 2.0
+const TRUNK_OVER:f32 = 4.0
+
+/// A trunk as a blow sees it: where the cut goes round it, and how thick it is there.
+@derive(Copy)
+pub struct Trunk { pub cut:be.core.Vec3, pub foot:f32, pub thick:f32 }
+
+/// How far away a blow along the gaze meets the trunk, level with the ground. None if it goes past or falls short.
+pub fn trunk_met(g:Gaze,t:Trunk,reach:f32) -> Option<f32> {
+    let flat = std.f32.sqrt(g.ahead.x*g.ahead.x+g.ahead.z*g.ahead.z)
+    if flat < 0.2 { return .None }
+    let (ax,az) = (g.ahead.x/flat,g.ahead.z/flat)
+    let (dx,dz) = (t.cut.x-g.at.x,t.cut.z-g.at.z)
+    let along = dx*ax+dz*az
+    if along <= 0.0 || along-t.thick > reach { return .None }
+    if be.core.abs(dx*az-dz*ax) > t.thick+BLOW_WIDE { return .None }
+    let y = g.at.y+g.ahead.y*along/flat
+    if y < t.foot-TRUNK_BELOW || y > t.cut.y+TRUNK_OVER { return .None }
+    .Some(along)
+}
+
+/// A bush: a ball at its middle, or an upright capsule with its two middles `half` above and below.
+@derive(Copy)
+pub struct Shrub { pub at:be.core.Vec3, pub reach:f32, pub half:f32 }
+
+/// How far along the gaze a blow meets a bush, as `blow_meets` has it.
+pub fn shrub_met(g:Gaze,b:Shrub,reach:f32) -> Option<f32> {
+    let d = b.at.sub(g.at)
+    if d.length() > reach+b.reach+b.half+BLOW_WIDE { return .None }
+    // The ball inside the capsule that lies nearest the gaze where it passes.
+    let flat = g.ahead.x*g.ahead.x+g.ahead.z*g.ahead.z
+    let along = if flat > 0.01 { be.core.clamp((d.x*g.ahead.x+d.z*g.ahead.z)/flat,0.0,reach) } else { 0.0 }
+    let up = be.core.clamp(g.at.y+g.ahead.y*along-b.at.y,-b.half,b.half)
+    if blow_meets(g,[Ball { at:b.at.add(be.core.Vec3.new(0.0,up,0.0)),reach:b.reach }],[false],reach) is .Some(h) { .Some(h.1) } else { .None }
+}
+
+priv fn facing(pitch:f32) -> Gaze { Gaze { at:be.core.Vec3.new(0.0,4.5,0.0),right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:be.core.Vec3.new(0.0,be.core.sin(pitch),be.core.cos(pitch)) } }
+priv fn trunk(x:f32,z:f32) -> Trunk { Trunk { cut:be.core.Vec3.new(x,2.3,z),foot:0.0,thick:0.7 } }
+
+test "a trunk in front is met and one aside, behind or out of reach isn't" {
+    let g = facing(0.0)
+    assert trunk_met(g,trunk(0.0,5.0),5.6) == .Some(5.0) && trunk_met(g,trunk(0.9,5.0),5.6).is_some()
+    assert trunk_met(g,trunk(1.2,5.0),5.6).is_none() && trunk_met(g,trunk(0.0,-3.0),5.6).is_none()
+    // Its bark counts, not its middle.
+    assert trunk_met(g,trunk(0.0,6.2),5.6).is_some() && trunk_met(g,trunk(0.0,6.4),5.6).is_none()
+}
+
+test "looking down at the foot still hits the trunk, and far up or at one's feet doesn't" {
+    assert trunk_met(facing(-0.8),trunk(0.0,4.0),5.6).is_some()
+    assert trunk_met(facing(1.0),trunk(0.0,4.0),5.6).is_none() && trunk_met(facing(-1.5),trunk(0.0,4.0),5.6).is_none()
+}
+
+test "a bush is met where its ball is, and a sapling at any height of its stem" {
+    let b = Shrub { at:be.core.Vec3.new(0.0,2.0,4.0),reach:2.0,half:0.0 }
+    assert shrub_met(facing(-0.4),b,5.6).is_some() && shrub_met(facing(-0.4),b,1.5).is_none()
+    assert shrub_met(facing(1.2),b,5.6).is_none()
+    let stem = Shrub { at:be.core.Vec3.new(0.0,6.0,4.0),reach:0.5,half:5.0 }
+    assert shrub_met(facing(-0.6),stem,5.6).is_some() && shrub_met(facing(0.6),stem,5.6).is_some()
+    stem.half = 0.0
+    assert shrub_met(facing(-0.6),stem,5.6).is_none()
+}

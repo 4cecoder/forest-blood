@@ -21,6 +21,7 @@ desktop copy of the game. This is an unofficial fan project, not made, endorsed 
 | Inventory and crafting mat | items, recipes, equipping |
 | Survival | health, energy, fullness, thirst, cold, saving and loading |
 | Survival guide and story | the book, to-do list, passengers, clues |
+| Trees | felling, logs to carry and build with, bushes |
 | Building | plans with ghosts, filling them, shelters, fires, storage, walls, floors, roofs and stairs |
 | Sound | the FMOD banks, decoded and mixed in Blood |
 | Live coding | new code goes into the running game without closing it |

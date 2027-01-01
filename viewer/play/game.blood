@@ -10,7 +10,7 @@ struct Game {
     vitals:forest.rules.Vitals = forest.rules.Vitals {},
     bag:forest.rules.Satchel = forest.rules.Satchel {},
     hands:Hands = Hands {},
-    care:Care = Care {}, things:Things = Things {}, building:Building = Building {}, figures:Figures = Figures {}, scene:Scene = Scene {}, story:Story = Story {}, wood:Wood = Wood {}
+    care:Care = Care {}, things:Things = Things {}, building:Building = Building {}, figures:Figures = Figures {}, scene:Scene = Scene {}, story:Story = Story {}, wood:Wood = Wood {}, trees:Trees = Trees {}
 }
 
 /// Actions that move the player while they are held.

@@ -10,7 +10,7 @@ pub struct Outdoors {
     pub things:Vec<Thing>, pub look:i64 = -1, pub sites:Vec<Site>, pub beds:Vec<be.core.Vec3> = [], pub hull:(u64,u64), pub hull_from:be.core.Float4x4,
     solids:Solids, pub waters:Waters, loose:Vec<Loose> = [],
     /// What other systems read along with the world; each has its own file.
-    pub props:Props = Props {}, pub plans:Plans = Plans {}, pub scenery:Scenery = Scenery {}, pub figures:Bodies = Bodies {}, pub sounds:SoundPlaces = SoundPlaces {}, pub story:StorySpots = StorySpots {}, pub litter:Litter = Litter {},
+    pub props:Props = Props {}, pub plans:Plans = Plans {}, pub scenery:Scenery = Scenery {}, pub figures:Bodies = Bodies {}, pub sounds:SoundPlaces = SoundPlaces {}, pub story:StorySpots = StorySpots {}, pub litter:Litter = Litter {}, pub trees:Woods = Woods {},
     /// The plane in flight, for a new game only.
     pub flight:Vec<Flight> = []
 }
@@ -83,6 +83,7 @@ fn furnish(data:str,s:Stock,fresh:bool) -> (Outdoors,Vec<(u64,str)>,Vec<(u64,str
     read_sounds(s,mut w,c,names,index)?
     read_story(s,mut w,c,names,index)?
     read_litter(s,mut w,c,casts,names,index)?
+    read_trees(s,mut w,casts,names)?
     let flown:Vec<(u64,str)> = if fresh { (try read_flight(s,mut w,casts)).ok() ?? [] } else { [] } // without a flight the game begins in the wreck
     (w.out,w.wanted,flown)
 }

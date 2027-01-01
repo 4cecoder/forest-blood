@@ -23,12 +23,11 @@ fn step_use(mut ui:Ui,mut g:Game,i:u64,u:u64,dt:f32) -> bool {
 // ItemHolder: the take key takes one, the craft key puts one in.
 fn use_holder(mut ui:Ui,mut g:Game,i:u64,item:u64,most:u64) -> bool {
     if take_press(mut g,bit(ACT_TAKE) | bit(ACT_BUILD)) {
-        let .Some(mat) = ui.mat else { return false }
-        if g.building.all[i].lot.store == 0 || forest.rules.gain_item(mat.scene.catalog,mut g.bag,item,1) == 0 { return false }
+        if g.building.all[i].lot.store == 0 || gain_wood(ui,mut g,item) == 0 { return false }
         g.building.all[i].lot.store -= 1
         play_cue(mut ui,.Take)
     } else if take_press(mut g,bit(ACT_CRAFT)) {
-        if g.building.all[i].lot.store >= most || !forest.rules.spend_one(mut g.bag,item) { return false }
+        if g.building.all[i].lot.store >= most || !spend_wood(ui,mut g,item) { return false }
         g.building.all[i].lot.store += 1
         play_cue(mut ui,.AddPiece)
     } else { return false }
