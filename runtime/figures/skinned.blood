@@ -3,6 +3,7 @@ namespace forest.host
 /// One scene renderer. Slots are transform indices in the caller's pose, in mesh palette order.
 pub struct SkinPart {
     pub model:u32, pub slots:Vec<u32>, pub show:Phase,
+    closed:Vec<be.core.Float4x4> = [], pub socket:Option<be.core.Float4x4> = .None,
     bind:Vec<[f32;16]>, weights:Vec<forest.unity.Influence>, rest:Vec<f32>
 }
 
@@ -141,13 +142,59 @@ fn read_passengers(s:Stock,mut w:Work,mut rig:Rig,c:Cast) {
     }
 }
 
-/// Place the two rest-pose hierarchies in view space until a hand clip supplies joint transforms.
-/// Partition by joint origin, never by vertex position. Shared weights retain their original blend.
-pub fn grip_frame(part:SkinPart,hands:[be.core.Float4x4],mut out:Vec<u32>) -> bool {
+// Cache a procedural grip on the installed finger chains until a clip supplies the pose.
+fn finger_turn(name:str) -> be.core.Quat {
+    for finger in ["Index","Middle","Ring","Pinky"] {
+        for (joint,bend) in [("1",-0.92f32),("2",-1.38f32),("3",-0.85f32)] {
+            if name == "char_RightHand${finger}${joint}" { return be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),bend) }
+        }
+    }
+    match name {
+        "char_RightHandThumb1" => be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),0.72),
+        "char_RightHandThumb2" | "char_RightHandThumb3" => be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),-0.52),
+        _ => be.core.Quat.IDENTITY
+    }
+}
+
+fn cache_grip(mut part:SkinPart,c:Cast,bones:[forest.unity.Link]) {
+    let names = names_of(c)
+    let turns = Map.new<str,be.core.Float4x4>()
+    for i in 0..bones.len() {
+        let .Some(j) = c.ids.lookup(bones[i].path) else { return }
+        let name = names.lookup(c.scene.transforms[j].owner.path) ?? ""
+        let bind = forest.unity.mat_from_array(part.bind[i])
+        if name == "char_RightHandWeapon" { part.socket = .Some(bind.inverse()) }
+        let q = finger_turn(name)
+        if q == be.core.Quat.IDENTITY { continue }
+        let local = be.core.Float4x4.trs_quat(be.core.Vec3.ZERO,q,be.core.Vec3.splat(1.0))
+        turns.insert(bones[i].path.clone(),bind.inverse().mul(local).mul(bind))
+    }
+    // Ascend from each joint so helpers inherit bends regardless of palette order.
+    for i in 0..bones.len() {
+        let m = forest.unity.mat_from_array(part.bind[i]).inverse()
+        let path = bones[i].path.clone()
+        for _ in 0..bones.len() {
+            let .Some(j) = c.ids.lookup(path) else { break }
+            if turns.lookup(path) is .Some(turn) { m = turn.mul(m) }
+            let parent = c.scene.transforms[j].parent
+            if parent.file != 0 || parent.path == "0" { break }
+            path = parent.path.clone()
+        }
+        part.closed.push(m)
+    }
+}
+
+test "a tool bends the gripping fingers only" {
+    assert finger_turn("char_RightHandIndex2") != be.core.Quat.IDENTITY
+    assert finger_turn("char_LeftHandIndex2") == be.core.Quat.IDENTITY
+    assert finger_turn("char_RightHandWeapon") == be.core.Quat.IDENTITY
+}
+
+pub fn grip_frame(part:SkinPart,hands:[be.core.Float4x4],holding:bool,mut out:Vec<u32>) -> bool {
     if hands.len() != 2 { return false }
     let pose:Vec<be.core.Float4x4> = []
-    for b in part.bind {
-        let joint = forest.unity.mat_from_array(b).inverse()
+    for i in 0..part.bind.len() {
+        let joint = if holding && part.closed.len() == part.bind.len() { part.closed[i] } else { forest.unity.mat_from_array(part.bind[i]).inverse() }
         let side:u64 = if joint.c3.x < 0.0 { 0 } else { 1 }
         pose.push(hands[side].mul(joint))
     }
@@ -161,6 +208,6 @@ test "arm influences blend two joint placements even when the vertex is on the o
     let part = SkinPart { model:0,slots:[0,1],show:.Always,bind:[left,right],weights:[forest.unity.Influence { weights:[0.75,0.25,0.0,0.0],bones:[0,1,0,0] }],rest:[2.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,-1.0,0.3,0.4] }
     let lift = be.core.Float4x4.trs_quat(be.core.Vec3.new(0.0,4.0,0.0),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))
     let v:Vec<u32> = []
-    assert grip_frame(part,[lift,be.core.Float4x4.IDENTITY],mut v)
+    assert grip_frame(part,[lift,be.core.Float4x4.IDENTITY],false,mut v)
     assert std.f32.from_bits(v[0]) == 2.0 && std.f32.from_bits(v[1]) == 3.0
 }

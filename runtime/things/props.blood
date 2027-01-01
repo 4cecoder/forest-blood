@@ -6,14 +6,18 @@ namespace forest.host
 pub struct Spot {
     pub what:forest.unity.Pickup, pub at:be.core.Vec3, pub reach:f32,
     /// Things in the world that are gone once it's taken.
-    pub shows:Vec<u64>, hull:bool
+    pub shows:Vec<u64>, hull:bool, pub marker:Option<be.core.Vec3> = .None
 }
 
 /// In the archives' own order, which a saved game counts by.
 pub struct Props { pub spots:Vec<Spot> = [] }
 
 fn shift_spots(mut p:Props,by:be.core.Float4x4) {
-    for i in 0..p.spots.len() { if p.spots[i].hull { p.spots[i].at = by.transform(p.spots[i].at) } }
+    for i in 0..p.spots.len() {
+        if !p.spots[i].hull { continue }
+        p.spots[i].at = by.transform(p.spots[i].at)
+        if p.spots[i].marker is .Some(point) { p.spots[i].marker = .Some(by.transform(point)) }
+    }
 }
 
 /// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects.
@@ -30,6 +34,15 @@ fn read_props(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:M
 fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentIndex,names:Map<str,str>,root:Option<u64>,story:bool) fails { std.Malformed } {
     let b:[u8] = s.crates[from].bytes
     let balls = trigger_balls(s,from)?
+    let markers = Map.new<str,be.core.Vec3>()
+    if root.is_some() {
+        for entity in c.scene.entities {
+            if entity.name != "BillBoardPickUp" { continue }
+            let .Some(j) = c.owners.lookup(entity.id) else { continue }
+            let parent = c.scene.transforms[j].parent
+            if parent.file == 0 { markers.insert(parent.path.clone(),c.matrices[j].transform(be.core.Vec3.ZERO)) }
+        }
+    }
     for one in index.components {
         if !one.enabled { continue }
         let .Some(k) = follow(s,from,one.script) else { continue }
@@ -47,7 +60,7 @@ fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentInd
         if c.owners.lookup(what.target.path) is .Some(t) { shows = shown_under(w.placed,from,c,t) }
         // Unity makes a ball as wide as its object's largest side.
         let size = be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length()))
-        w.out.props.spots.push(Spot { what,at:m.transform(ball.0),reach:ball.1*size,shows,hull:root.is_some() })
+        w.out.props.spots.push(Spot { what,at:m.transform(ball.0),reach:ball.1*size,shows,hull:root.is_some(),marker:markers.lookup(c.scene.transforms[i].id) })
     }
 }
 
@@ -81,8 +94,9 @@ pub fn hide_spot(mut o:Outdoors,spot:u64) {
 test "pick-ups of the wreck come down with it and the island's stay" {
     let none = forest.unity.Link { file:0,path:"0" }
     let what = forest.unity.Pickup { owner:none.clone(),enabled:true,item:1,least:1,most:1,extra:[],target:none,presses:0,stays_in_bag:false,gone_if_full:false,gone_if_owned:false,endless:false,edible:false,every:false,needs:[] }
-    let p = Props { spots:[Spot { what:what.clone(),at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:true },Spot { what,at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:false }] }
+    let p = Props { spots:[Spot { what:what.clone(),at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:true,marker:.Some(be.core.Vec3.new(2.0,3.0,4.0)) },Spot { what,at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:false }] }
     shift_spots(mut p,be.core.Float4x4.translate(be.core.Vec3.new(10.0,0.0,0.0)))
+    assert p.spots[0].marker == .Some(be.core.Vec3.new(12.0,3.0,4.0))
     assert p.spots[0].at.x == 11.0 && p.spots[1].at.x == 1.0
 }
 

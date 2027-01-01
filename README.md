@@ -116,6 +116,10 @@ scene skeleton. Empty seatbelt markers do not create occupants.
 Run `python3 tests/cabin.py` with a local install and built viewer to check
 passenger draws, cabin effects, skip cleanup and outdoor audio after waking.
 
+The report checks the weapon socket and the attendant placement in the wreck.
+It also counts pickup markers linked to wreck props. The equipped axe uses a
+procedural finger pose until animation clips are bound.
+
 An animal placement is a zone marker
 with a model and does not indicate movement or AI.
 Each entry in `links` identifies the owning object, source archive and mesh,
@@ -133,6 +137,8 @@ rabbit, deer and tortoise prefabs. Other scene objects are outside this audit.
 | B104 | Bind, transform and vertex counts disagree |
 | T101 | Material for a submesh is unavailable |
 | N101 | No passenger meshes loaded for a requested flight |
+| N102 | Attendant missing from the wreck placement list |
+| P103 | Right-hand weapon joint missing |
 | P101, P102 | Player arms or held axe model unavailable |
 | Z101 | No dry terrain at the animal's zone markers |
 | C101, C102 | Missing animation binding for the grip or animal |

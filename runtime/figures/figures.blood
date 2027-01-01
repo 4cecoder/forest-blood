@@ -13,6 +13,7 @@ pub struct FigureLink {
 pub struct FigureReport {
     pub links:Vec<FigureLink> = [],
     pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
+    pub attendant:bool = false, pub weapon_socket:bool = false, pub wreck_markers:u64 = 0,
     pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
 }
 
@@ -51,7 +52,9 @@ fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
         if slots.len() != r.bones.len() || slots.is_empty() {
             gap(mut w.out.figures,"B103",s.crates[k].name,r.owner,"resolve player bone references")
         } else if skin_model(s,mut w,k,r,slots,.Always,"player arms") is .Some(part) {
+            cache_grip(mut part,c,r.bones)
             w.out.figures.arms = part.model.cast_signed()
+            w.out.figures.report.weapon_socket = part.socket.is_some()
             w.out.figures.report.arms = true
             w.out.figures.grip = .Some(part)
         } else { gap(mut w.out.figures,"M102",s.crates[k].name,r.owner,"check arm mesh and material slots") }
@@ -101,8 +104,21 @@ fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names
     if s.names.lookup("globalgamemanagers.assets") is .Some(k) {
         if casts[k] is .Some(own) { player_parts(s,mut w,k,own) }
     }
+    for spot in w.out.props.spots { if spot.marker.is_some() { w.out.figures.report.wreck_markers += 1 } }
+    if s.names.lookup("sharedassets2.assets") is .Some(k) {
+        if casts[k] is .Some(wreck) {
+            for e in wreck.scene.entities {
+                if e.name != "Stewardess_Neglige_low" { continue }
+                let .Some(n) = w.placed.lookup("$k/${e.id}") else { continue }
+                let (first,count) = w.out.hull
+                if n >= first && n < first+count { w.out.figures.report.attendant = true }
+            }
+        }
+    }
+    if !w.out.figures.report.attendant { gap(mut w.out.figures,"N102","sharedassets2.assets","wreck","check attendant mesh and wreck placement") }
+    if !w.out.figures.report.weapon_socket { gap(mut w.out.figures,"P103","globalgamemanagers.assets","player","resolve right hand weapon joint") }
     if !w.out.figures.report.arms { gap(mut w.out.figures,"P101","globalgamemanagers.assets","player","resolve first-person arms") }
-    else { gap(mut w.out.figures,"C101","globalgamemanagers.assets","player","bind hand animation clips; currently using grip placement") }
+    else { gap(mut w.out.figures,"C101","globalgamemanagers.assets","player","bind hand animation clips; procedural grip active") }
     if !w.out.figures.report.axe { gap(mut w.out.figures,"P102","globalgamemanagers.assets","Plane_Axe","resolve held tool material and model") }
     wildlife(s,mut w,c,casts,"globalgamemanagers.assets","rabbitGo","char2_rabbitOld","Rabbits")
     wildlife(s,mut w,c,casts,"sharedassets2.assets","deerGo","char_deer_geo_low","Deer")
