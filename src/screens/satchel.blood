@@ -131,6 +131,9 @@ pub fn mesh_of(b:[u8]) -> Ref fails { std.Malformed } { let c = whole(b); advanc
 
 pub fn one_mesh(b:[u8]) -> Geometry fails { std.Malformed } { decode_mesh(b,entry_for(b,43)?)? }
 
+/// Decode a standalone mesh through the same skin reader as a full archive.
+pub fn one_skin(b:[u8]) -> MeshSkin fails { std.Malformed } { mesh_skin_at(b,entry_for(b,43)?)? }
+
 /// Bind poses, row by row, and four bones and weights for each vertex.
 pub struct Bones { pub poses:Vec<Vec<f64>>, pub weights:Vec<Vec<f64>>, pub joints:Vec<Vec<u64>> }
 pub fn mesh_skin(b:[u8]) -> Bones fails { std.Malformed } {

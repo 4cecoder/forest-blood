@@ -160,27 +160,22 @@ fn quad() -> forest.unity.Geometry {
         indices:[0,1,2,1,0,3],sections:[forest.unity.Section { first:0,count:6,topology:0 }] }
 }
 
-fn column(p:Vec<f64>,c:u64) -> be.core.Float4 { be.core.Float4 { x:p[c].to_f32(),y:p[4+c].to_f32(),z:p[8+c].to_f32(),w:p[12+c].to_f32() } }
-
 fn pose(mut m:MatScene,w:Walk,renderer:u64,mesh:u64) needs { std.sys.Fs } {
     let b = grab(m.store,mesh)
     let .Ok(g) = (try forest.unity.one_mesh(b)) else { return }
-    let .Ok(skin) = (try forest.unity.mesh_skin(b)) else { return }
+    let .Ok(skin) = (try forest.unity.one_skin(b)) else { return }
     let .Ok(r) = (try forest.unity.shown(grab(m.store,renderer),true)) else { return }
-    if skin.poses.len() != r.bones.len() || skin.weights.len() != g.positions.len() { return }
-    let bones:Vec<be.core.Float4x4> = []
-    for k in 0..r.bones.len() {
-        let p = skin.poses[k]
-        let bind = be.core.Float4x4 { c0:column(p,0),c1:column(p,1),c2:column(p,2),c3:column(p,3) }
-        bones.push((w.worlds.lookup(r.bones[k].id) ?? be.core.Float4x4.IDENTITY).mul(bind))
-    }
+    if skin.poses.len() != r.bones.len() || skin.vertices.len() != g.positions.len() { return }
+    let current:Vec<be.core.Float4x4> = []
+    for bone in r.bones { current.push(w.worlds.lookup(bone.id) ?? be.core.Float4x4.IDENTITY) }
+    let bones = forest.unity.bone_palette(current,skin.poses)
     for i in 0..g.positions.len() {
         let p = be.core.Vec3.ZERO
         let n = be.core.Vec3.ZERO
         let t = be.core.Vec3.ZERO
         for k in 0..4 {
-            let share = skin.weights[i][k].to_f32()
-            let j = skin.joints[i][k]
+            let share = skin.vertices[i].weights[k]
+            let j = skin.vertices[i].bones[k].to_u64()
             if share <= 0.0 || j >= bones.len() { continue }
             p = p.add(bones[j].transform(xyz(g.positions[i])).scale(share))
             if i < g.normals.len() { n = n.add(bones[j].rotate(xyz(g.normals[i])).scale(share)) }

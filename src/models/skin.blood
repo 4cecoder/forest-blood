@@ -2,7 +2,7 @@ namespace forest.unity
 
 pub struct Influence { pub weights:[f32;4], pub bones:[u32;4] }
 pub struct MeshSkin {
-    /// Unity column-major inverse bind transforms in palette order.
+    /// Inverse bind transforms in palette order, converted to engine column-major layout.
     pub poses:Vec<[f32;16]>, pub hashes:Vec<u32>, pub root:u32,
     pub vertices:Vec<Influence>
 }
@@ -23,8 +23,10 @@ fn skin_buffers(b:[u8],mut c:Cursor) -> MeshSkin fails { std.Malformed } {
     for i in 0..count {
         let matrix:[f32;16] = [0.0;16]
         for j in 0..16 {
-            matrix[j] = float32(b,mut c)?
-            if !matrix[j].is_finite() { fail std.Malformed { at:c.pos-4 } }
+            // Serialized rows become columns in memory. Preserve the inverse bind itself.
+            let value = float32(b,mut c)?
+            matrix[(j%4)*4+j/4] = value
+            if !value.is_finite() { fail std.Malformed { at:c.pos-4 } }
         }
         poses.push(matrix)
     }
@@ -83,7 +85,8 @@ fn skin_buffers(b:[u8],mut c:Cursor) -> MeshSkin fails { std.Malformed } {
 test "one bone with a translated bind pose and one fully weighted vertex" {
     let b:[u8;136] = [0;136]
     b[0]=1
-    b[55]=64
+    for i in [6u64,26,46,66] { b[i]=128; b[i+1]=63 }
+    b[19]=64
     b[68]=1
     b[72]=42
     b[76]=9
@@ -93,7 +96,10 @@ test "one bone with a translated bind pose and one fully weighted vertex" {
     b[128]=1
     let c = Cursor { pos:0,end:b.len(),be:false }
     let skin = skin_buffers(b,mut c)?
-    assert skin.poses[0][12] == 2.0
+    assert skin.poses[0][12] == 2.0 && skin.poses[0][3] == 0.0
+    let palette = bone_palette([be.core.Float4x4.IDENTITY],skin.poses)
+    let moved = deform_point(palette,skin.vertices[0],be.core.Vec3.new(1.0,2.0,3.0))
+    assert moved.x == 3.0 && moved.y == 2.0 && moved.z == 3.0
     assert skin.hashes[0] == 42 && skin.root == 9
     assert skin.vertices[0].weights[0] == 1.0
     b[108]=1
@@ -144,7 +150,7 @@ test "packed weights complete the fourth influence before the next vertex" {
 }
 
 @derive(std.Json)
-pub struct SkinReport { pub meshes:u64, pub weighted:u64, pub vertices:u64, pub rejected:Vec<u64> }
+pub struct SkinReport { pub binds:u64 = 0, pub non_affine:u64 = 0, pub meshes:u64, pub weighted:u64, pub vertices:u64, pub rejected:Vec<u64> }
 
 /// Summarise compatibility without exporting mesh data.
 pub fn skin_report(b:[u8]) -> SkinReport fails { std.Malformed } {
@@ -157,6 +163,10 @@ pub fn skin_report(b:[u8]) -> SkinReport fails { std.Malformed } {
         r.meshes += 1
         match try mesh_skin_at(b,entry) {
             .Ok(skin) => {
+                for p in skin.poses {
+                    r.binds += 1
+                    if be.core.abs(p[3])+be.core.abs(p[7])+be.core.abs(p[11])+be.core.abs(p[15]-1.0) > 0.0001 { r.non_affine += 1 }
+                }
                 if skin.vertices.len() != 0 {
                     r.weighted += 1
                     r.vertices += skin.vertices.len()
