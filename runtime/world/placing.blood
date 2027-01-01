@@ -43,6 +43,7 @@ fn place_plants(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,
         let back = be.core.Float4x4.scaling(xyz(p.scene.transforms[root].scale)).mul(p.matrices[root].inverse())
         let thing = w.out.things.len()-1
         add_firm(mut w,p,root,unscaled(c.matrices[i]).mul(back),.Some(thing))
+        note_stem(mut w,f,root,thing)
     }
 }
 

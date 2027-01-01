@@ -24,6 +24,8 @@ Steps for run, in order:
   look:DX,DY   move the mouse by that much       size:WxH     resize the window
   goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
   face:WHAT    walk to the nearest of what a tool works on, by its name in the trace's "wood" (case), and aim at it
+  stem:WHAT    the same for what can be cut: tree, bush, or the item number of a log or stick that lies
+  strike:TEXT  swing what is in hand until the trace shows TEXT
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
@@ -382,6 +384,14 @@ class Game:
             self.walk_to(int(rest))
         elif verb == "face":
             self.face(rest)
+        elif verb == "stem":
+            self.walk_to(int(rest) if rest.isdigit() else rest, "trees")
+        elif verb == "strike":
+            end = time.time() + 120
+            while rest not in json.dumps(self.trace):
+                assert time.time() < end, f"never saw {rest!r}; state is {json.dumps(self.trace.get('trees'))}"
+                self.x("click", "1")
+                time.sleep(0.25)
         elif verb == "size":
             self.x("windowsize", "--sync", self.window, *rest.split("x"))
             self.settle(was)
@@ -429,16 +439,31 @@ class Game:
             card = int(found.group(1)) if found else None
         return {"own": own, "card": card}
 
-    def walk_to(self, item):
+    def spot_of(self, item, group):
+        """Whether it is in reach, and the nearest of it with its place, as the trace has it."""
+        t = self.trace.get(group, {})
+        if group == "things":
+            return t.get("focus") == item, next((n for n in t.get("near", []) if n[0] == item), None)
+        if isinstance(item, int):
+            lying = [d for d in t.get("drops", []) if d[0] == item]
+            return t.get("reach") == item, min(lying, key=lambda d: math.dist(d[1:4], self.trace["position"]), default=None)
+        spot = t.get(item)
+        if not spot:
+            return False, None
+        x, _, z = (a - b for a, b in zip(spot[1:], self.trace["position"]))
+        aside = (math.atan2(x, z) - self.trace["yaw"] + math.pi) % math.tau - math.pi
+        return math.hypot(x, z) < 4.2 and abs(aside) < 0.08, spot
+
+    def walk_to(self, item, group="things"):
         """Turn and walk in short goes, looking again after each, until the item is the one in reach. Steps aside when stuck."""
         last, side = None, "a"
-        for _ in range(20):
-            things = self.trace.get("things", {})
-            if things.get("focus") == item:
+        stand = 4 if isinstance(item, str) else 1  # metres: a trunk is struck from further off than a thing is taken
+        for _ in range(20 if group == "things" else 60):
+            near, spot = self.spot_of(item, group)
+            if near:
                 return
-            spot = next((n for n in things.get("near", []) if n[0] == item), None)
-            assert spot, f"item {item} is not among the nearest: {things}"
-            x, y, z = (a - b for a, b in zip(spot[1:], self.trace["position"]))
+            assert spot, f"item {item} is not among the nearest: {self.trace.get(group)}"
+            x, y, z = (a - b for a, b in zip(spot[1:4], self.trace["position"]))
             turn = (math.atan2(x, z) - self.trace["yaw"] + math.pi) % math.tau - math.pi
             away = math.hypot(x, z)
             tilt = math.atan2(y, away) - self.trace["pitch"]
@@ -446,12 +471,12 @@ class Game:
             # Radians to a pixel of the mouse, as the game turns with its first settings.
             self.x("mousemove_relative", "--", str(round(turn / PIXEL_TURN[0])), str(round(-tilt / PIXEL_TURN[1])))
             self.settle(was)
-            if away > 1 and last and math.dist(last, self.trace["position"]) < 0.25:
+            if away > stand and last and math.dist(last, self.trace["position"]) < 0.25:
                 self.step(f"hold:{side}:0.25")
                 side = "d" if side == "a" else "a"
             last = self.trace["position"]
-            if away > 1:
-                self.step(f"hold:w:{min(max((away - 1) / 5, 0.1), 0.8):.2f}")
+            if away > stand:
+                self.step(f"hold:w:{min(max((away - stand) / 5, 0.1), 0.8):.2f}")
             # The state is told four times a second.
             time.sleep(0.3)
         raise AssertionError(f"could not reach item {item}: {self.trace}")
@@ -602,6 +627,10 @@ SMOKE = {
     "wood": ["site:3"] + NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.5", "face:case", "shot:shut", "click", 'until:"opened": 1', 'expect:"blows": 1', "wait:0.5", "shot:open", "goto:33", "e", 'until:"taken": 2', "shot:taken",
                    "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1",
                    "wait:0.5", "Return", "until:world", "wait:1", 'expect:"opened": 1', 'expect:"taken": 2', "shot:loaded"],
+    # A tree felled with the plane axe: its sides, its fall, its logs; one carried and put down; all there after loading.
+    "trees": ["give:80:1"] + NEW + ["wait:1", "hold:w:4", "i", 'until:"open": true', "at:80", "wait:0.4", "press:1", 'until:"hands": [80]', 'until:"open": false', "wait:1", "stem:tree", 'strike:"begun": {', 'strike:"falling": 1', 'until:"falling": 0', 'expect:"felled": 1', "stem:78", "e", 'until:"carried_logs": 1',
+                    "g", 'until:"carried_logs": 0', "wait:2", "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE",
+                    "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", 'until:"felled": 1', 'expect:"drops": [[78,'],
     # The graphics tab from the pause menu: each row that works is changed and shown, and the world is drawn with it.
     "settings": NEW + ["wait:1", "look:400,0", "hold:w:1", "wait:1", "shot:as-it-was", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:DISPLAY SETTINGS", "click:270,94", "until:GRAPHIC SETTINGS",
                        "click:471,187", "until:ANTIALIASING: DISABLED", "click:471,222", "until:\"SHADOWS: DISABLED", "click:471,291", "until:DRAW DISTANCE: HIGH", "click:471,464", "until:GRASS DISTANCE: NEAR",

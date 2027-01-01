@@ -1,0 +1,116 @@
+namespace viewer
+
+// What is cut, saved beside the slot as "$base.trees.json", and done again when the game is opened.
+
+@derive(std.Json)
+struct BegunTree { stem:u64, worn:Vec<f32> }
+
+@derive(std.Json)
+struct WornBush { stem:u64, worn:f32 }
+
+/// A log that lies out there: its middle, and which way it points.
+@derive(std.Json)
+struct LaidLog { at:Vec<f32>, along:Vec<f32> }
+
+@derive(std.Json)
+struct TreesFile { version:u64, stems:u64, felled:Vec<u64>, cut:Vec<u64>, begun:Vec<BegunTree>, worn:Vec<WornBush>, logs:Vec<LaidLog>, carried:u64, before:Vec<u64> }
+
+/// None for a file that doesn't fit this island: it must know the same number of stems.
+fn read_woodpile(text:str,stems:u64) -> Option<TreesFile> {
+    let .Ok(f) = (try std.json.decode<TreesFile>(text)) else { return .None }
+    if f.version != 1 || f.stems != stems || f.carried > forest.rules.LOGS_MOST || f.before.len() > 2 || f.logs.len() > LYING_MOST { return .None }
+    // Each stem is in one list, once.
+    let seen = Set.new<u64>()
+    for i in f.felled { if i >= stems || !seen.insert(i) { return .None } }
+    for i in f.cut { if i >= stems || !seen.insert(i) { return .None } }
+    for b in f.begun {
+        if b.stem >= stems || !seen.insert(b.stem) || b.worn.len() != 4 { return .None }
+        for w in b.worn { if !(w >= 0.0 && w < 100.0) { return .None } }
+    }
+    for b in f.worn { if b.stem >= stems || !seen.insert(b.stem) || !(b.worn >= 0.0 && b.worn < 1000.0) { return .None } }
+    for l in f.logs {
+        if l.at.len() != 3 || l.along.len() != 3 { return .None }
+        for v in l.at { if !v.is_finite() { return .None } }
+        for v in l.along { if !v.is_finite() { return .None } }
+    }
+    .Some(f)
+}
+
+fn begin_trees(mut ui:Ui,mut g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    if base == "" || ui.cards.is_empty() { return }
+    let path = "$base.trees.json"
+    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,4194304)) else { return }
+    let text = (try raw.into_vec().to_str()).ok() ?? ""
+    let .Some(f) = read_woodpile(text,ui.cards[0].out.trees.stems.len()) else {
+        std.sys.Stdio.eprintln("$path is damaged and is left as it is: every tree stands again")
+        g.trees.broken = true
+        return
+    }
+    for stem in f.felled {
+        let .Some(shows) = forest.host.open_bark(mut ui.cards[0].out,mut g.trees.free,stem,[0.0;4]) else { continue }
+        let top = forest.host.part_tree(mut ui.cards[0].out,mut g.trees.free,shows,stem)
+        forest.host.clear_thing(mut ui.cards[0].out,mut g.trees.free,top)
+        leave_stump(ui,mut g,stem)
+        g.trees.felled.push(stem)
+    }
+    for stem in f.cut { if forest.host.bush_kind(ui.cards[0].out,stem).is_some() { take_bush(mut ui,mut g,stem) } }
+    for b in f.begun {
+        let worn:[f32;4] = [b.worn[0],b.worn[1],b.worn[2],b.worn[3]]
+        if forest.host.open_bark(mut ui.cards[0].out,mut g.trees.free,b.stem,worn) is .Some(shows) { g.trees.begun.push(Begun { stem:b.stem,bole:forest.rules.Bole { cut:true,worn },shows }) }
+    }
+    for b in f.worn { g.trees.worn.insert(b.stem,b.worn) }
+    if log_kind(ui) is .Some(k) { for l in f.logs { lay_drop(mut ui,mut g,k,be.core.Vec3.new(l.at[0],l.at[1],l.at[2]),be.core.Vec3.new(l.along[0],l.along[1],l.along[2]),true) } }
+    g.trees.shoulder = forest.rules.Shoulder { logs:f.carried,before:f.before.clone() }
+}
+
+/// The state as the file has it. A tree that is still falling is saved as down, and its logs are lost, as the
+/// original loses what moves.
+fn woodpile_of(ui:Ui,g:Game) -> TreesFile {
+    let f = TreesFile { version:1,stems:ui.cards[0].out.trees.stems.len(),felled:g.trees.felled.clone(),cut:g.trees.cut.clone(),begun:[],worn:[],logs:[],carried:g.trees.shoulder.logs,before:g.trees.shoulder.before.clone() }
+    for b in g.trees.begun { f.begun.push(BegunTree { stem:b.stem,worn:[b.bole.worn[0],b.bole.worn[1],b.bole.worn[2],b.bole.worn[3]] }) }
+    for stem in g.trees.worn.keys_view() { f.worn.push(WornBush { stem,worn:g.trees.worn.lookup(stem) ?? 0.0 }) }
+    for l in g.trees.lying {
+        if ui.cards[0].out.trees.drops[l.kind].item != forest.rules.LOG { continue }
+        let d = l.drop
+        f.logs.push(LaidLog { at:[d.at.x,d.at.y,d.at.z],along:[d.along.x,d.along.y,d.along.z] })
+    }
+    f
+}
+
+fn save_trees(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    if ui.cards.is_empty() || g.trees.broken { return }
+    if (try std.sys.Fs.write_atomic("$base.trees.json",std.json.encode(woodpile_of(ui,g)))).is_err() { std.sys.Stdio.eprintln("Could not save what was cut down") }
+}
+
+priv fn pile() -> TreesFile { TreesFile { version:1,stems:9,felled:[3],cut:[1,5],begun:[BegunTree { stem:4,worn:[1.0,0.0,4.0,0.0] }],worn:[WornBush { stem:7,worn:5.0 }],logs:[LaidLog { at:[1.0,2.0,3.0],along:[1.0,0.0,0.0] }],carried:2,before:[80] } }
+priv fn refused(f:TreesFile) -> bool { read_woodpile(std.json.encode(f),9).is_none() }
+
+test "what was cut comes back as it was saved" {
+    let .Some(f) = read_woodpile(std.json.encode(pile()),9) else { assert false; return }
+    assert f.felled == [3] && f.cut == [1,5] && f.begun[0].worn == [1.0,0.0,4.0,0.0] && f.worn[0].worn == 5.0 && f.logs[0].at == [1.0,2.0,3.0] && f.carried == 2 && f.before == [80]
+}
+
+test "a file of another island, or with what can't be, is refused" {
+    assert read_woodpile(std.json.encode(pile()),8).is_none() && read_woodpile("",9).is_none()
+    let f = pile()
+    f.version = 2
+    assert refused(f)
+    f = pile()
+    f.carried = 3
+    assert refused(f)
+    f = pile()
+    f.cut = [9]
+    assert refused(f)
+    f = pile()
+    f.cut = [3]
+    assert refused(f)
+    f = pile()
+    f.begun[0].worn = [1.0]
+    assert refused(f)
+    f = pile()
+    f.logs[0].at = [1.0]
+    assert refused(f)
+    f = pile()
+    f.worn[0].worn = -1.0
+    assert refused(f)
+}

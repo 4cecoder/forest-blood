@@ -3,7 +3,7 @@ namespace viewer
 // Bringing a plan what it needs, and breaking it up again.
 
 /// What of an item is with the player. Carried logs join here: they count once the bag has them as item 78.
-fn has_item(g:Game,item:u64) -> bool { forest.rules.held_of(g.bag,item) > 0 }
+fn has_item(g:Game,item:u64) -> bool { forest.rules.held_of(g.bag,item) > 0 || item == forest.rules.LOG && g.trees.shoulder.logs > 0 }
 
 /// Has the player a log? The one place to join what they carry on the shoulder.
 fn has_log(g:Game) -> bool { has_item(g,forest.rules.LOG) }
@@ -15,7 +15,7 @@ fn step_filling(mut ui:Ui,mut g:Game,i:u64,dt:f32) -> bool {
     let has:Vec<bool> = [has_item(g,n.item) for n in g.building.all[i].up.needs]
     if !stands_clear(ui,g,i) { return false }
     let .Some(k) = forest.rules.next_need(g.building.all[i].lot.given,needed,has) else { return false }
-    if !forest.rules.spend_one(mut g.bag,g.building.all[i].up.needs[k].item) { return false }
+    if !spend_wood(ui,mut g,g.building.all[i].up.needs[k].item) { return false }
     g.building.all[i].lot.given[k] += 1
     play_cue(mut ui,.AddPiece)
     if forest.rules.all_given(g.building.all[i].lot.given,needed) { finish(mut ui,mut g,i) }

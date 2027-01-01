@@ -44,7 +44,7 @@ fn land_blow(mut ui:Ui,mut g:Game) {
     let balls:Vec<forest.rules.Ball> = []
     let shut:Vec<bool> = []
     for c in ui.cards[0].out.litter.cases { balls.push(forest.rules.Ball { at:c.middle,reach:CASE_WIDE }); shut.push(c.open) }
-    let .Some((i,_)) = forest.rules.blow_meets(gaze_of(g.session.eye),balls,shut,forest.rules.strike_reach(tool)) else { return }
+    let .Some((i,_)) = forest.rules.blow_meets(gaze_of(g.session.eye),balls,shut,forest.rules.strike_reach(tool)) else { let _ = hit_trees(mut ui,mut g,tool); return }
     for spot in forest.host.open_case(mut ui.cards[0].out,i) { g.things.balls[spot].at = ui.cards[0].out.props.spots[spot].at }
     play_cue(mut ui,.HitWood) // the mixer has no cue for a case yet
 }

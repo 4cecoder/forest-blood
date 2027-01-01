@@ -27,6 +27,8 @@ A system NAME has up to three folders: `rules/NAME/`, `runtime/NAME/` and `viewe
 | `bag` | what is carried, the mat, crafting, holding and wearing |
 | `book` | the survival book |
 | `things` | what can be picked up, hit or felled, and using what is in hand |
+| `wood` | swinging the axe, luggage, and small things scattered about |
+| `trees` | cutting, falling, logs and sticks |
 | `building` | plans, ghosts, bringing pieces, finished buildings, fire |
 | `figures` | bones and clips: animals, people, the player's arms |
 | `scene` | the flight, the crash, standing up |

@@ -3,7 +3,7 @@ namespace viewer
 // Single sounds that the rest of the game asks for, and the original's event for each (its `PlayerSfx` and menus).
 
 @derive(Copy, Eq, Show)
-enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, Craft, Eat, Drink, Swing, HitWood, HitStone, HitFlesh, TreeFalls,
+enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, Craft, Eat, Drink, Swing, HitWood, HitPlant, HitStone, HitFlesh, TreeFalls, TreeLands,
     PlacePlan, AddPiece, Built, LightFire, Hurt, Die, Crash }
 
 /// A cue's name as the trace gives it.
@@ -37,9 +37,11 @@ fn cue_sound(c:Cue) -> CueSound {
         .Drink => CueSound { path:"event:/player/actions/drink",over:true }
         .Swing => CueSound { path:"event:/player/foley/whoosh/axe_whoosh" }
         .HitWood => CueSound { path:"event:/combat/weapons/axe/axe_plane_hits_tree" }
+        .HitPlant => CueSound { path:"event:/combat/weapons/axe/axe_plane_hits_plant" }
         .HitStone => CueSound { path:"event:/player/actions/impacts/axe_rock" }
         .HitFlesh => CueSound { path:"event:/combat/weapons/axe/axe_plane_hits_flesh" }
         .TreeFalls => CueSound { path:"event:/player/build/tree_fall_heavy" }
+        .TreeLands => CueSound { path:"event:/player/build/tree_ground" }
         .PlacePlan => CueSound { path:"event:/player/foley/place_ghost" }
         .AddPiece => CueSound { path:"event:/player/build/hammer" }
         .Built => CueSound { path:"event:/ui/ingame/ui_complete" }

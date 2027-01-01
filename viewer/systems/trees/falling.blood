@@ -1,0 +1,74 @@
+namespace viewer
+
+// Trees on their way down, and the pieces of bushes.
+
+fn land_at(o:forest.host.Outdoors,p:be.core.Vec3) -> f32 { forest.host.ground_height(o.land,p.x,p.z) ?? p.y }
+
+fn step_falling(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    if g.trees.falling.is_empty() { return false }
+    let left:Vec<Falling> = []
+    for f in move std.mem.take(mut g.trees.falling) {
+        let .Some(k) = forest.host.tree_kind(ui.cards[0].out,f.stem) else { continue }
+        let w = ui.cards[0].out.trees.trees[k].fell
+        let at = ui.cards[0].out.things[ui.cards[0].out.trees.stems[f.stem].thing].at
+        let now = {
+            let o:view forest.host.Outdoors = ui.cards[0].out
+            forest.rules.step_topple(mut f.by,w,at.transform(be.core.Vec3.ZERO),f.to,g.session.gravity.y,dt,|p| land_at(o,p))
+        }
+        let m = forest.host.leaning(at,w.cut,f.to,f.by.lean)
+        if now == .Breaks {
+            forest.host.clear_thing(mut ui.cards[0].out,mut g.trees.free,f.thing)
+            play_cue(mut ui,.TreeLands)
+            let gives = ui.cards[0].out.trees.trees[k].gives.clone()
+            for (kind,p) in gives { lay_drop(mut ui,mut g,kind,m.transform(p),m.rotate(be.core.Vec3.new(0.0,1.0,0.0)),false) }
+            continue
+        }
+        ui.cards[0].out.things[f.thing].at = m
+        ui.cards[0].out.things[f.thing].middle = m.transform(be.core.Vec3.ZERO)
+        left.push(f)
+    }
+    g.trees.falling = left
+    true
+}
+
+// A cut bush comes apart: its pieces fall outwards, and its sticks drop where they were.
+fn scatter_bush(mut ui:Ui,mut g:Game,kind:u64,at:be.core.Float4x4) {
+    let k = ui.cards[0].out.trees.bushes[kind]
+    let (bits,gives,left) = (k.bits.clone(),k.gives.clone(),k.bits_stay)
+    for (model,middle) in bits {
+        let p = at.transform(middle)
+        let out = p.sub(at.transform(be.core.Vec3.ZERO))
+        let drop = forest.rules.Dropped { at:p,along:be.core.Vec3.new(0.0,1.0,0.0),half:0.5,thick:0.1,speed:be.core.Vec3.new(out.x,1.0,out.z) }
+        let thing = forest.host.spare_thing(mut ui.cards[0].out,mut g.trees.free)
+        let b = Bit { thing,model,middle:p,from:at,drop,left }
+        show_bit(mut ui,b)
+        g.trees.bits.push(b)
+    }
+    for (kind,p) in gives { lay_drop(mut ui,mut g,kind,at.transform(p),at.rotate(be.core.Vec3.new(0.0,1.0,0.0)),false) }
+}
+/// Metres from which a piece shows.
+const BIT_FAR:f32 = 60.0
+
+// A piece turns with the way it points, which was up at first.
+fn show_bit(mut ui:Ui,b:Bit) {
+    let one = be.core.Vec3.splat(1.0)
+    let turned = be.core.Float4x4.trs_quat(b.drop.at,be.core.Quat.from_to(be.core.Vec3.new(0.0,1.0,0.0),b.drop.along),one)
+    forest.host.put_thing(mut ui.cards[0].out,b.thing,b.model,turned.mul(be.core.Float4x4.translate(b.middle.scale(-1.0))).mul(b.from),BIT_FAR)
+}
+
+fn step_bits(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    if g.trees.bits.is_empty() { return false }
+    let left:Vec<Bit> = []
+    for b in move std.mem.take(mut g.trees.bits) {
+        b.left -= dt
+        if b.left <= 0.0 { forest.host.clear_thing(mut ui.cards[0].out,mut g.trees.free,b.thing); continue }
+        let moves = {
+            let o:view forest.host.Outdoors = ui.cards[0].out
+            forest.rules.step_dropped(mut b.drop,g.session.gravity.y,dt,|p| land_at(o,p))
+        }
+        if moves { show_bit(mut ui,b) }
+        left.push(b)
+    }
+    g.trees.bits = left
+    true
+}

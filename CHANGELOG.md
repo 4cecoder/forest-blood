@@ -7,13 +7,15 @@ What changed for players and contributors, newest first. There are no numbered r
 ### Added
 - Floors, roofs, stairs and rock walls, drawn from point to point. They are saved and come back.
 - Small things scattered over the island, the same on every visit. Suitcases give their cloth and stay open after loading.
-- Steps `face:` and `site:` for `tools/play`, and a play-through for wood and luggage.
+- Trees, bushes and saplings can be cut. Trees fall and leave logs to carry, put down and build with; they stay felled after loading.
+- Steps `face:`, `site:`, `stem:` and `strike:` for `tools/play`, and play-throughs for luggage and trees.
 - Documentation in order: an index, the original's files and how it works, gaps, testing, good habits, Blood, porting, and a roadmap.
 
 ### Changed
 - Small things are numbered anew. A save from before may show the wrong ones as taken.
 
 ### Known faults
+- Memory grows while walking and opening screens: [issue 29](https://github.com/4cecoder/forest-blood/issues/29).
 - Plans on walls and ceilings, and plans that change by where you look, have only been tested as rules.
 
 ## 1 January 2027

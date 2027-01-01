@@ -1,0 +1,34 @@
+namespace forest.rules
+
+// Cutting bushes and small trees (CutBush2, BushDamage and what weaponInfo does to things tagged "SmallTree").
+
+/// What a blow does to a bush that has lost `worn` of its `health`: what it has lost now, and whether it's down.
+/// The original takes the weapon's damage without its fraction, and things with nothing in hand take none.
+pub fn hew(worn:f32,health:f32,damage:f32) -> (f32,bool) {
+    let now = worn+be.core.floor(be.core.max(damage,0.0))
+    (now,now >= health && now > worn)
+}
+
+/// Leaves that one blow gives, one or two (PlayerInventory.GotLeaf: Random.Range(1,3)).
+pub fn leaves_of(game:u64,bush:u64,blow:u64) -> u64 {
+    1+be.core.hash_end(be.core.hash_word(be.core.hash_word(be.core.hash_word(be.core.HASH_START,game),bush),blow))%2
+}
+
+test "a sapling takes two blows of the plane axe, a fern one, and a stick needs four" {
+    // Plane axe 5, stick 2; a sapling has 8 and a fern 1.
+    let (worn,down) = hew(0.0,8.0,5.0)
+    assert worn == 5.0 && !down && hew(worn,8.0,5.0).1 && hew(0.0,1.0,5.0).1
+    let (left,blows) = (0.0f32,0u64)
+    while blows < 20 { let (now,end) = hew(left,8.0,2.9); left = now; blows += 1; if end { break } }
+    assert blows == 4
+    assert !hew(3.0,3.0,0.5).1 && hew(0.0,5.0,5.0).1 && hew(2.0,5.0,-9.0).0 == 2.0
+}
+
+test "a blow gives one or two leaves, the same again in one game" {
+    let seen:[u64;4] = [0;4]
+    for i in 0..400 { seen[leaves_of(7,i,0)] += 1; assert leaves_of(7,i,0) == leaves_of(7,i,0) }
+    assert seen[0] == 0 && seen[3] == 0 && seen[1] > 150 && seen[2] > 150
+    let differ:u64 = 0
+    for k in 0..40 { if leaves_of(7,3,k) != leaves_of(7,3,k+1) { differ += 1 } }
+    assert differ > 5
+}

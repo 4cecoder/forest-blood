@@ -37,6 +37,8 @@ Steps for run, in order:
   look:DX,DY   move the mouse by that much       size:WxH     resize the window
   goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
   face:WHAT    walk to the nearest of what a tool works on, by its name in the trace's "wood" (case), and aim at it
+  stem:WHAT    the same for what can be cut: tree, bush, or the item number of a log or stick that lies
+  strike:TEXT  swing what is in hand until the trace shows TEXT
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
