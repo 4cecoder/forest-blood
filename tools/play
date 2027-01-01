@@ -3,6 +3,7 @@
 
   tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
   tools/play smoke              play the standard scenarios side by side and check them
+  tools/play parity [SYSTEM]    compare format, physics or world facts with the installation, without a window
   tools/play check              types, lint, unit tests and the build, side by side
   tools/play leaks [NAME...]    do the same things over and over, and fail if memory grows, on the computer or the card
   tools/play all                check, then smoke
@@ -716,12 +717,17 @@ def check(_):
         env.setdefault("CLANG_NO_DEFAULT_CONFIG", "1")
     jobs = {"test": ["test", "--engine", "native"], "lint": ["lint"], "build": ["build", "viewer.main", "--release", "-o", HOME + "/forest-view"]}
 
+    jobs["parity"] = [sys.executable, HOME + "/tests/parity_command.py"]
+
     def one(item):
         name, args = item
         began = time.time()
-        r = subprocess.run(["nice", "-n", "5", HOME + "/tools/inspector.sh", *args], env=env, capture_output=True, text=True)
+        command = args if name == "parity" else [HOME + "/tools/inspector.sh", *args]
+        r = subprocess.run(["nice", "-n", "5", *command], env=env, capture_output=True, text=True)
         text = (r.stdout + r.stderr).splitlines()
         wrong = [l[:300] for l in text if re.search(r"rejected|^error|^fail| error | warning lint|refused=[1-9]", l)][:20]
+        if name == "parity" and r.returncode:
+            wrong = text[-20:]
         last = next((l for l in reversed(text) if l.strip()), "")
         ok = r.returncode == 0 and not (name == "lint" and wrong)
         return name, {"ok": ok, "seconds": round(time.time() - began, 1), "last": last[:200], "errors": [] if ok else wrong}
@@ -759,7 +765,7 @@ def main():
         print(__doc__)
         return 0
     verb, rest = args[0], args[1:]
-    o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + "/forest-view", "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
+    o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + ("/unity" if verb == "parity" else "/forest-view"), "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
     while rest and rest[0].startswith("--"):
         name = rest[0][2:]
         if name not in o or len(rest) < 2:
@@ -787,6 +793,9 @@ def main():
         r = live(rest, o)
     elif verb == "doctor":
         r = doctor(o)
+    elif verb == "parity":
+        from parity import parity
+        r = parity(o["binary"], o["install"], rest)
     elif verb == "check":
         r = check(o)
     elif verb == "all":
