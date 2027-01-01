@@ -9,6 +9,7 @@ What changed for players and contributors, newest first. There are no numbered r
 - Small things scattered over the island, the same on every visit. Suitcases give their cloth and stay open after loading.
 - Trees, bushes and saplings can be cut. Trees fall and leave logs to carry, put down and build with; they stay felled after loading.
 - Steps `face:`, `site:`, `stem:` and `strike:` for `tools/play`, and play-throughs for luggage and trees.
+- GAPS.md: plans drawn from points and hidden keys added; #23 moved to step 2 (Wood and shelter).
 - Documentation in order: an index, the original's files and how it works, gaps, testing, good habits, Blood, porting, and a roadmap.
 
 ### Changed
