@@ -1,0 +1,143 @@
+namespace forest.rules
+
+// What is worn. Ten pieces at most, from `PlayerStats.ArmorSets` and its AddArmorVisible and HitArmor.
+
+/// The original's ArmorSet.Types, by which the effects of items name them.
+@derive(Copy, Eq, std.Json)
+pub enum Suit { None, Lizard, Deer, Leaves, Bone, Warm, Creepy }
+
+@derive(Copy)
+pub struct Cloth { item:u64, lasts:f32, armor:f32 = 0.0, cold:f32 = 0.0, stealth:f32 = 0.0, burns:f32 = 0.0, rgb:u32 }
+
+pub const PIECES:u64 = 10
+
+pub fn cloth(s:Suit) -> Cloth {
+    match s {
+        .None => Cloth { item:0,lasts:0.0,rgb:0 },
+        .Lizard => Cloth { item:92,lasts:20.0,armor:20.0,rgb:0x676969 },
+        .Deer => Cloth { item:126,lasts:10.0,armor:10.0,cold:0.1,rgb:0x4b3316 },
+        .Leaves => Cloth { item:137,lasts:20.0,armor:20.0,stealth:2.5,burns:0.2,rgb:0x1a3a0d },
+        .Bone => Cloth { item:204,lasts:40.0,armor:40.0,rgb:0xbdbdb5 },
+        .Warm => Cloth { item:299,lasts:40.0,cold:1.0,rgb:0x4b3316 },
+        .Creepy => Cloth { item:301,lasts:80.0,armor:80.0,rgb:0xde29f2 }
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Piece { suit:Suit = .None, left:f32 = 0.0 }
+
+/// Every place for a piece. care_save.blood says how it reads and writes.
+@derive(Copy, Eq)
+pub struct Pieces { at:[Piece;10] = [Piece {};10] }
+
+@derive(Copy, Eq, std.Json)
+pub struct Worn {
+    pieces:Pieces = Pieces {},
+    /// The slot that the next piece goes into, round and round.
+    next:u64 = 0,
+    /// Unhurt pieces that came off. The bag takes them back.
+    spare:Pieces = Pieces {},
+    /// What other things than pieces add: an item's own armour, warmth, stealth and so on.
+    armor:f32 = 0.0, cold:f32 = 0.0, stealth:f32 = 0.0, burns:f32 = 1.0, hush:f32 = 1.0, snow:f32 = 0.0
+}
+
+fn shed(mut w:Worn,k:u64) {
+    let old = w.pieces.at[k]
+    if old.suit != .None && old.left >= cloth(old.suit).lasts { for i in 0..PIECES { if w.spare.at[i].suit == .None { w.spare.at[i] = old; break } } }
+    w.pieces.at[k] = Piece {}
+}
+
+/// Put on one more piece. The oldest makes room for it. A warm suit takes the place of everything.
+pub fn wear(mut v:Vitals,suit:Suit) {
+    if suit == .None { return }
+    let warm = suit == .Warm || v.worn.pieces.at[0].suit == .Warm
+    if warm { for k in 0..PIECES { shed(mut v.worn,k) }; v.worn.next = 0 }
+    shed(mut v.worn,v.worn.next)
+    v.worn.pieces.at[v.worn.next] = Piece { suit,left:cloth(suit).lasts }
+    v.worn.next = (v.worn.next+1)%PIECES
+}
+
+/// Take one unhurt piece that came off, as the item that it is. 0 when there is none.
+pub fn take_spare(mut v:Vitals) -> u64 {
+    for k in 0..PIECES { if v.worn.spare.at[k].suit != .None { let item = cloth(v.worn.spare.at[k].suit).item; v.worn.spare.at[k] = Piece {}; return item } }
+    0
+}
+
+// The newest piece takes the blow first. What is left over goes on to the next, and in the end to the body.
+fn hit_armor(mut v:Vitals,amount:f32) -> f32 {
+    let left = amount
+    for i in 0..PIECES {
+        let k = (v.worn.next+PIECES*2-1-i)%PIECES
+        if v.worn.pieces.at[k].suit == .None || left <= 0.0 { continue }
+        let takes = std.num.min(left,v.worn.pieces.at[k].left)
+        left -= takes
+        v.worn.pieces.at[k].left -= takes
+        if v.worn.pieces.at[k].left <= 0.0 { v.worn.pieces.at[k] = Piece {}; tell(mut v,NEWS_BROKE) }
+    }
+    left
+}
+
+pub fn armor_of(v:Vitals) -> f32 {
+    let out = v.worn.armor
+    for p in v.worn.pieces.at { out += cloth(p.suit).armor }
+    be.core.clamp(out,0.0,2000.0)
+}
+
+/// 1 keeps out all frost.
+pub fn cold_armor(v:Vitals) -> f32 {
+    let out = v.worn.cold
+    for p in v.worn.pieces.at { out += cloth(p.suit).cold }
+    be.core.clamp(out,0.0,2.0)
+}
+
+/// How much harder the player is to see. Mud hides as well as four pieces of leaves.
+pub fn stealth(v:Vitals) -> f32 {
+    let out = v.worn.stealth
+    for p in v.worn.pieces.at { out += cloth(p.suit).stealth }
+    (if v.harm.muddy { std.num.max(out,10.0) } else { out })*toll(v.mode).stealth
+}
+
+pub fn flammable(v:Vitals) -> f32 {
+    let out = v.worn.burns
+    for p in v.worn.pieces.at { out += cloth(p.suit).burns }
+    out
+}
+
+pub fn warm_suited(v:Vitals) -> bool { v.worn.pieces.at[0].suit == .Warm }
+
+/// What the HUD and the book show in place `i`, the newest first. A warm suit fills every place.
+pub fn piece_shown(v:Vitals,i:u64) -> Suit {
+    if warm_suited(v) { return .Warm }
+    v.worn.pieces.at[(v.worn.next+PIECES*2-1-i)%PIECES].suit
+}
+
+test "armour takes blows before the body, the newest piece first, but not a fall" {
+    let v = Vitals {}
+    wear(mut v,.Lizard)
+    wear(mut v,.Bone)
+    assert armor_of(v) == 60.0 && piece_shown(v,0) == .Bone && piece_shown(v,1) == .Lizard && piece_shown(v,2) == .None
+    hurt(mut v,50.0,.Blow)
+    assert v.health == 100.0 && armor_of(v) == 20.0 && v.worn.pieces.at[0].left == 10.0 && take_news(mut v) == NEWS_BROKE
+    hurt(mut v,15.0,.Blow)
+    assert v.health == 95.0 && armor_of(v) == 0.0
+    wear(mut v,.Bone)
+    hurt(mut v,5.0,.Fall)
+    assert v.health == 90.0 && armor_of(v) == 40.0
+}
+
+test "the eleventh piece takes the oldest's place and an unhurt one goes back in the bag" {
+    let v = Vitals {}
+    wear(mut v,.Leaves)
+    for _ in 0..9 { wear(mut v,.Deer) }
+    assert about_same(cold_armor(v),0.9,0.0001) && about_same(stealth(v),2.5,0.0001) && about_same(flammable(v),1.2,0.0001) && take_spare(mut v) == 0
+    wear(mut v,.Deer)
+    assert take_spare(mut v) == 137 && take_spare(mut v) == 0 && about_same(cold_armor(v),1.0,0.0001) && stealth(v) == 0.0
+    v.harm.muddy = true
+    assert stealth(v) == 10.0
+    wear(mut v,.Warm)
+    let back:u64 = 0
+    while take_spare(mut v) == 126 { back += 1 }
+    assert back == 10 && warm_suited(v) && piece_shown(v,7) == .Warm && armor_of(v) == 0.0
+    wear(mut v,.Bone)
+    assert take_spare(mut v) == 299 && !warm_suited(v) && armor_of(v) == 40.0
+}

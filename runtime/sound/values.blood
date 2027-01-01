@@ -1,0 +1,156 @@
+namespace forest.host
+
+// What an event's properties come to at this moment: its base, moved by curves over its parameters and by modulators.
+
+/// What a playing event knows of itself. `who` and `now` go together: a parameter's number in the book and its value.
+struct EventState { event:u64, seed:u64, who:Vec<u64> = [], now:Vec<f32> = [], want:Vec<f32> = [], cursor:f32 = 0.0, age:f32 = 0.0, since:f32 = -1.0 }
+
+/// Where the listener is, and what the world tells every sound.
+@derive(Copy)
+pub struct Ear { pub at:be.core.Vec3 = be.core.Vec3.ZERO, pub right:be.core.Vec3 = be.core.Vec3.new(1.0,0.0,0.0), pub hour:f32 = 12.0, pub wind:f32 = 0.0, pub rain:f32 = 0.0 }
+
+// Numbers of properties, as the banks have them.
+const PROP_VOLUME:u64 = 0
+const PROP_PITCH:u64 = 1
+const PROP_SHARE:u64 = 4
+const PROP_AZIMUTH:u64 = 5
+const PROP_SKIP:u64 = 9
+const PROP_EFFECT:u64 = 1000
+const PAN_EXTENT:u64 = 16
+const PAN_FLAT:u64 = 17
+
+fn event_state(l:SoundLibrary,event:u64,seed:u64) -> EventState {
+    let s = EventState { event,seed }
+    for n in l.book.events[event].sheets {
+        let .Some(sheet) = forest.unity.seat_of(l.book,n,.Sheet) else { continue }
+        let p = l.book.sheets[sheet].param
+        let .Some(at) = forest.unity.seat_of(l.book,p,.Param) else { continue }
+        s.who.push(p)
+        s.now.push(l.book.params[at].start)
+        s.want.push(l.book.params[at].start)
+    }
+    s
+}
+
+/// Ask for a parameter by name. At the start it's there at once; later it goes at the parameter's own pace.
+fn set_value(l:SoundLibrary,mut s:EventState,name:str,value:f32) {
+    for i in 0..s.who.len() {
+        let .Some(at) = forest.unity.seat_of(l.book,s.who[i],.Param) else { continue }
+        let p:view forest.unity.SoundParam = l.book.params[at]
+        if p.name == name { ask_value(mut s,i,std.f32.clamp(value,p.least,std.f32.max(p.least,p.most))) }
+    }
+}
+
+fn ask_value(mut s:EventState,i:u64,value:f32) {
+    s.want[i] = value
+    if s.age == 0.0 { s.now[i] = value }
+}
+
+/// Parameters after `dt` seconds. `b` is where the sound lies.
+fn step_values(l:SoundLibrary,mut s:EventState,ear:Ear,b:forest.rules.Bearing,dt:f32) {
+    for i in 0..s.who.len() {
+        let .Some(at) = forest.unity.seat_of(l.book,s.who[i],.Param) else { continue }
+        let p:view forest.unity.SoundParam = l.book.params[at]
+        let told = match p.kind {
+            .Distance => b.distance
+            .Bearing => b.degrees
+            .Height => b.height
+            .Game => if p.name == "time" { ear.hour } else if p.name == "wind" { ear.wind } else if p.name == "rain" { ear.rain } else { s.want[i]+p.drift*dt }
+            _ => s.want[i]
+        }
+        s.want[i] = std.f32.clamp(told,p.least,std.f32.max(p.least,p.most))
+        let gap = s.want[i]-s.now[i]
+        let most = p.chase*dt
+        if s.age == 0.0 || p.chase <= 0.0 || be.core.abs(gap) <= most { s.now[i] = s.want[i] } else { s.now[i] += if gap > 0.0 { most } else { -most } }
+    }
+}
+
+fn value_of(s:EventState,number:u64) -> Option<f32> {
+    for i in 0..s.who.len() { if s.who[i] == number { return .Some(s.now[i]) } }
+    .None
+}
+
+/// A property's value now. A curve takes the base's place, several add up or, where the project says so, multiply; modulators
+/// come on top, and `seed` is the chance of whoever owns the property. Loudness is added up on the mixer's own scale and then turned into dB by the map.
+fn prop_now(l:SoundLibrary,s:EventState,seed:u64,props:[forest.unity.SoundProp],id:u64,base:f32) -> f32 {
+    for p in props {
+        if p.id != id { continue }
+        let curves:u64 = 0
+        let sum:f32 = if p.adds { 0.0 } else { 1.0 }
+        for n in p.controls {
+            let .Some(at) = forest.unity.seat_of(l.book,n,.Control) else { continue }
+            let c = l.book.controls[at]
+            let .Some(curve) = forest.unity.seat_of(l.book,c.curve,.Curve) else { continue }
+            let x:f32 = s.cursor
+            if forest.unity.seat_of(l.book,c.input,.Line).is_none() {
+                let .Some(v) = value_of(s,c.input) else { continue }
+                x = v
+            }
+            let y = forest.rules.curve_at(l.book.curves[curve],x)
+            sum = if p.adds { sum+y } else { sum*y }
+            curves += 1
+        }
+        let more:f32 = 0.0
+        for n in p.mods {
+            let .Some(at) = forest.unity.seat_of(l.book,n,.Mod) else { continue }
+            let m:view forest.unity.SoundMod = l.book.mods[at]
+            if m.kind == 0 { more += forest.rules.envelope(m.values,s.age,s.since) }
+            if m.kind == 1 && m.values.len() >= 2 { more += m.values[0]+(m.values[1]-m.values[0])*forest.rules.chance(seed,n) }
+        }
+        let map = forest.unity.seat_of(l.book,p.map,.Map)
+        if id == PROP_VOLUME { return if curves > 0 { through_map(l,map,sum+more) } else { base+through_map(l,map,more) } }
+        return if curves > 0 { through_map(l,map,sum)+more } else { base+more }
+    }
+    base
+}
+
+fn through_map(l:SoundLibrary,map:Option<u64>,x:f32) -> f32 { if map is .Some(at) { forest.rules.mapped(l.book.maps[at],x) } else { x } }
+
+/// The longest fade that an event's envelopes make once it's told to stop, in seconds.
+fn fade_time(l:SoundLibrary,props:[forest.unity.SoundProp]) -> f32 {
+    let out:f32 = 0.0
+    for p in props {
+        if p.id != PROP_VOLUME { continue }
+        for n in p.mods {
+            let .Some(at) = forest.unity.seat_of(l.book,n,.Mod) else { continue }
+            let m:view forest.unity.SoundMod = l.book.mods[at]
+            if m.kind == 0 && m.values.len() >= 7 { out = std.f32.max(out,m.values[6]) }
+        }
+    }
+    out
+}
+
+/// What a sound has gathered on its way through tracks and buses.
+@derive(Copy)
+struct Flow { dB:f32 = 0.0, pitch:f32 = 0.0, low:f32 = 0.0, high:f32 = 22000.0, side:f32 = 0.0, extent:f32 = 0.0, flat:f32 = 1.0, cut:bool = false, place:Option<be.core.Vec3> = .None }
+
+/// Add one bus: its loudness, its pitch and the effects that are played. A panner adds its own fall with distance.
+fn through_bus(l:SoundLibrary,s:EventState,mut f:Flow,bus:u64,b:forest.rules.Bearing) {
+    let it:view forest.unity.SoundBus = l.book.buses[bus]
+    f.dB += prop_now(l,s,s.seed,it.props,PROP_VOLUME,it.volume)
+    f.pitch += prop_now(l,s,s.seed,it.props,PROP_PITCH,it.pitch)
+    for n in it.effects {
+        let .Some(at) = forest.unity.seat_of(l.book,n,.Effect) else { continue }
+        let e:view forest.unity.SoundEffect = l.book.effects[at]
+        if e.off || e.values.is_empty() { continue }
+        if e.dsp == forest.unity.LOW_PASS { f.high = std.f32.min(f.high,prop_now(l,s,s.seed,e.props,PROP_EFFECT,e.values[0])) }
+        if e.dsp == forest.unity.HIGH_PASS { f.low = std.f32.max(f.low,prop_now(l,s,s.seed,e.props,PROP_EFFECT,e.values[0])) }
+        if e.dsp != forest.unity.PANNER || e.values.len() < 18 || e.values[0] != 2.0 { continue }
+        let gain = forest.rules.rolloff(e.values[11].to_u64(),e.values[12],e.values[13],b.distance)
+        f.dB += if gain > 0.0001 { 20.0*std.f32.log10(gain) } else { -80.0 }
+        f.side = b.side
+        f.extent = prop_now(l,s,s.seed,e.props,PROP_EFFECT+PAN_EXTENT,e.values[PAN_EXTENT])
+        f.flat = prop_now(l,s,s.seed,e.props,PROP_EFFECT+PAN_FLAT,e.values[PAN_FLAT])
+    }
+}
+
+/// Follow a player's track to its event's master, or an event's input to the mixer's top. `stop` is where to end.
+fn through_buses(l:SoundLibrary,s:EventState,mut f:Flow,first:u64,stop:u64,b:forest.rules.Bearing) {
+    let n = first
+    for _ in 0..16 {
+        if n == stop || n == 0 { return }
+        let .Some(at) = forest.unity.seat_of(l.book,n,.Bus) else { return }
+        through_bus(l,s,mut f,at,b)
+        n = l.book.buses[at].out
+    }
+}

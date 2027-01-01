@@ -1,0 +1,15 @@
+forest-view
+/unity
+/live.so
+.cache/
+.build.*
+scratch/
+blood-publish*
+*.ppm
+*.png
+*.wav
+*.assets
+*.resS
+*.bank
+*.bundle
+forest-view-level*.json

@@ -1,0 +1,140 @@
+namespace forest.rules
+
+// The sound of feet: when a step falls, on what, and how hard the player lands. From the original's FirstPersonHeadBob.
+
+const STRIDE_RATE:f32 = 1.5 // headBobFrequency
+const STRIDE_GROWS:f32 = 0.3 // bobStrideSpeedLengthen
+const HALF_STRIDE:f32 = 0.5
+const AIR_TIME:f32 = 0.4 // airTimeThreshold, in seconds
+const SNOW_SOUTH:f32 = -300.0 // IsOnSnow: there is no snow north of this z
+
+const VOICED_LANDING:f32 = 28.5 // PlayLandVocals
+
+@derive(Copy, Eq, Show)
+pub enum Underfoot { Default, Mud, Rock, Sand, Leaves, Snow, Wood, Metal }
+
+/// What the feet did: a step, or a landing after long enough in the air.
+@derive(Copy, Eq)
+pub enum Footfall { None, Step, Land }
+
+@derive(Copy)
+pub struct Stride { cycle:f32 = 0.0, next:f32 = 0.5, aloft:f32 = 0.0, grounded:bool = true }
+
+/// `dt` seconds at `speed` along the ground. The feet leave the cycle where it is while the player is in the air.
+pub fn stride(mut s:Stride,speed:f32,grounded:bool,dt:f32) -> Footfall {
+    if dt <= 0.0 || !speed.is_finite() { return .None }
+    s.cycle += speed/(1.0+speed*STRIDE_GROWS)*(dt/STRIDE_RATE)
+    let was = s.grounded
+    s.grounded = grounded
+    if !grounded {
+        s.aloft = if was { dt } else { s.aloft+dt }
+        return .None
+    }
+    if !was {
+        let long = s.aloft > AIR_TIME
+        s.aloft = 0.0
+        if long {
+            s.next = s.cycle+HALF_STRIDE
+            return .Land
+        }
+        return .None
+    }
+    if s.cycle <= s.next { return .None }
+    s.next = s.cycle+HALF_STRIDE
+    .Step
+}
+
+/// The land's eight layers in the order of its material, by GetFootstepForPosition.
+pub fn ground_of_layer(layer:u64) -> Underfoot {
+    match layer { 1 => .Mud, 2 | 3 | 5 | 7 => .Rock, 4 => .Sand, 6 => .Leaves, _ => .Default }
+}
+
+/// Whether the land is white here. `up` is the vertical part of its slope's normal, `from` and `fade` the material's height
+/// of snow and the stretch over which it comes, `roll` a chance that decides in between.
+pub fn snowed(z:f32,y:f32,up:f32,from:f32,fade:f32,roll:f32) -> bool {
+    let start = from+fade/4.0
+    if z >= SNOW_SOUTH || y <= start { return false }
+    let soft = fade/2.0
+    if soft <= 0.0 { return true }
+    let share = (y-start)/soft-(1.0-up*up)*2.0+0.5
+    share >= 1.0 || share > 0.0 && roll < share
+}
+
+pub fn step_event(g:Underfoot) -> str {
+    match g {
+        .Default => "event:/player/foots/foot_default"
+        .Mud => "event:/player/foots/foot_mud"
+        .Rock => "event:/player/foots/foot_rock"
+        .Sand => "event:/player/foots/foot_sand"
+        .Leaves => "event:/player/foots/foot_leaves"
+        .Snow => "event:/player/foots/foot_snow"
+        .Wood => "event:/player/foots/foot_wood"
+        .Metal => "event:/player/foots/foot_metal"
+    }
+}
+
+pub fn land_event(g:Underfoot,wet:bool) -> str {
+    if g == .Snow { return "event:/player/foots/foot_jump_snow" }
+    if wet && g != .Wood && g != .Metal { return "event:/player/foots/foot_jump_water" }
+    match g {
+        .Mud => "event:/player/foots/foot_jump_mud"
+        .Sand => "event:/player/foots/foot_jump_sand"
+        _ => "event:/player/foots/foot_jump_default"
+    }
+}
+
+/// The steps' `speed`: -1 creeping, 0 walking, 1 running (CalculateSpeedParameter).
+pub fn step_speed(v:f32,creep:f32,walk:f32,run:f32) -> f32 {
+    if v > walk { std.f32.clamp((v-walk)/(run-walk),0.0,1.0) } else { std.f32.clamp((v-creep)/(walk-creep),0.0,1.0)-1.0 }
+}
+
+/// The steps' `depth`: 5 to 10 in water, by how much of the body is under; on land the rain from 0 to 1.
+pub fn step_depth(under:f32,tall:f32,rain:f32) -> f32 {
+    if under >= 0.0 && tall > 0.0 { std.f32.clamp(under/tall,0.0,1.0)*5.0+5.0 } else { rain }
+}
+
+/// How much a landing hurts to hear, from the speed of the fall.
+pub fn land_cry(v:f32) -> f32 {
+    if v > VOICED_LANDING { (v/VOICED_LANDING-1.0)*0.5+0.5 } else { std.f32.clamp(v/VOICED_LANDING,0.0,1.0)*0.45 }
+}
+
+/// Steps in `seconds` at a steady speed, for tests and for tuning.
+fn steps_in(speed:f32,seconds:f32) -> u64 {
+    let s = Stride {}
+    let n:u64 = 0
+    for _ in 0..(seconds*60.0).to_u64() { if stride(mut s,speed,true,1.0/60.0) == .Step { n += 1 } }
+    n
+}
+
+test "steps follow the pace as the original's" {
+    // 6.5/(1+1.95)/1.5*2 = 2.94 steps a second walking, 3.56 running, 2.55 creeping; nothing standing.
+    let walk = steps_in(6.5,20.0)
+    assert walk >= 56 && walk <= 59
+    assert steps_in(13.5,20.0) > walk+8 && steps_in(4.5,20.0) < walk-4 && steps_in(0.0,20.0) == 0
+}
+
+test "a short hop is silent and a long one lands once" {
+    let s = Stride {}
+    for _ in 0..20 { assert stride(mut s,0.0,false,1.0/60.0) == .None }
+    assert stride(mut s,0.0,true,1.0/60.0) == .None
+    for _ in 0..30 { assert stride(mut s,0.0,false,1.0/60.0) == .None }
+    assert stride(mut s,0.0,true,1.0/60.0) == .Land && stride(mut s,0.0,true,1.0/60.0) == .None
+}
+
+test "what the ground is called" {
+    assert ground_of_layer(0) == .Default && ground_of_layer(4) == .Sand && ground_of_layer(6) == .Leaves && ground_of_layer(7) == .Rock
+    assert step_event(.Leaves) == "event:/player/foots/foot_leaves" && land_event(.Sand,false).ends_with("sand")
+    assert land_event(.Sand,true).ends_with("water") && land_event(.Metal,true).ends_with("default") && land_event(.Snow,true).ends_with("snow")
+}
+
+test "snow lies high in the south and not on cliffs" {
+    assert !snowed(0.0,400.0,1.0,100.0,40.0,0.0) && !snowed(-400.0,105.0,1.0,100.0,40.0,0.0)
+    assert snowed(-400.0,130.0,1.0,100.0,40.0,0.99) && !snowed(-400.0,130.0,0.2,100.0,40.0,0.5)
+    assert snowed(-400.0,111.0,1.0,100.0,40.0,0.4) && !snowed(-400.0,111.0,1.0,100.0,40.0,0.9)
+}
+
+test "speed, depth and the cry of a fall" {
+    assert step_speed(6.5,4.5,6.5,13.5) == 0.0 && step_speed(13.5,4.5,6.5,13.5) == 1.0 && step_speed(1.0,4.5,6.5,13.5) == -1.0 && step_speed(5.5,4.5,6.5,13.5) == -0.5
+    assert step_depth(-1.0,4.7,0.3) == 0.3 && step_depth(0.0,4.7,0.3) == 5.0 && step_depth(9.0,4.7,0.3) == 10.0
+    assert land_cry(0.0) == 0.0 && land_cry(28.5) == 0.45 && land_cry(57.0) == 1.0
+}

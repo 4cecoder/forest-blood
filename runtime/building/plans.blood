@@ -1,0 +1,310 @@
+namespace forest.host
+
+// What the survival book can build: each plan's ghost, pieces, ingredients and finished thing, read from level 2's list of
+// blueprints and from the prefabs that it names.
+
+/// One mesh of a building, in the building's own space.
+@derive(Copy)
+pub struct PlanPiece { pub model:i32, pub at:be.core.Float4x4 }
+
+/// An ingredient, and which pieces of the ghost stand for it, in the order they appear.
+pub struct PlanNeed { pub item:u64, pub amount:u64, pub count:u64, pub pieces:Vec<u64> }
+
+/// What a finished building is for, where the player has to be for it, and how near.
+@derive(Copy, Eq)
+pub enum Use { Fire, Rest, Water, Rack, Holder { item:u64 } }
+pub struct UseSpot {
+    pub what:Use, pub middle:be.core.Vec3, pub reach:f32,
+    /// What shows as a holder fills.
+    pub shown:Vec<PlanPiece>
+}
+
+/// A solid shape of a finished building: `at` takes it to the building's space.
+pub struct PlanSolid { pub at:be.core.Float4x4, pub shape:forest.unity.PrimitiveCollider }
+
+/// `unlit` shows until a fire is lit for the first time, and `lit` from then on.
+pub struct Plan {
+    pub kind:u64, pub away:u64, pub corners:f32, pub group:u64, pub ground:forest.rules.Ground,
+    /// It pays no heed to what stands in the way.
+    pub anywhere:bool,
+    pub ghost:Vec<PlanPiece>, pub needs:Vec<PlanNeed>, pub room:bool,
+    /// The kind that the rotate key changes it into.
+    pub swap:Option<u64>,
+    pub low:be.core.Vec3, pub high:be.core.Vec3,
+    pub built:Vec<PlanPiece>, pub unlit:Vec<PlanPiece>, pub lit:Vec<PlanPiece>,
+    pub solids:Vec<PlanSolid>, pub uses:Vec<UseSpot>,
+    /// It is drawn from point to point, and not put down whole.
+    pub free:bool,
+    /// For those: one log of what stands when finished, one of the floor on it, and both logs' boxes.
+    pub log:Vec<PlanPiece>, pub deck:Vec<PlanPiece>, pub log_size:be.core.Vec3, pub deck_size:be.core.Vec3
+}
+
+pub struct Plans { pub all:Vec<Plan> = [], pub at:Map<u64,u64> = Map.new<u64,u64>() }
+
+pub fn plan_of(p:Plans,kind:u64) -> Option<u64> { p.at.lookup(kind) }
+
+/// The Constructions script's GameObject in level 2 has one script of this name.
+const CONSTRUCTIONS:str = "Constructions"
+
+/// One archive that buildings come from, with its tables.
+/// `later` are the objects that stand in for another from some way off.
+struct Yard { scripts:Map<str,Vec<(str,u64)>>, solids:Map<str,Vec<forest.unity.PrimitiveCollider>>, later:Map<str,bool> }
+
+// Each GameObject's scripts by name, and which entry each is.
+fn yard_scripts(s:Stock,k:u64,names:Map<str,str>) -> Map<str,Vec<(str,u64)>> fails { std.Malformed } {
+    let out = Map.new<str,Vec<(str,u64)>>()
+    for one in forest.unity.components(s.crates[k].bytes)?.components {
+        let .Some(file) = follow(s,k,one.script) else { continue }
+        let name = names.lookup("$file/${one.script.path}") ?? ""
+        if !wanted_script(name) { continue }
+        let .Some(at) = s.crates[k].at.lookup(one.id) else { continue }
+        let list = out.lookup(one.owner.path) ?? []
+        list.push((name,at))
+        out.insert(one.owner.path.clone(),list)
+    }
+    out
+}
+
+fn wanted_script(name:str) -> bool {
+    match name {
+        "Craft_Structure" | "Fire2" | "ShelterTrigger" | "WaterSource" | "DryingRack" | "ItemHolder" => true,
+        _ => false
+    }
+}
+
+fn yard_solids(b:[u8]) -> Map<str,Vec<forest.unity.PrimitiveCollider>> fails { std.Malformed } {
+    let out = Map.new<str,Vec<forest.unity.PrimitiveCollider>>()
+    for p in move forest.unity.primitive_colliders(b)? {
+        if !p.enabled { continue }
+        let owner = p.owner.path.clone()
+        let all = out.lookup(owner) ?? []
+        all.push(p)
+        out.insert(owner,all)
+    }
+    out
+}
+
+// The coarser copies among objects with levels of detail. Buildings keep their finest one at every distance.
+fn yard_later(s:Stock,k:u64,names:Map<str,str>,c:Cast) -> Map<str,bool> fails { std.Malformed } {
+    let b:[u8] = s.crates[k].bytes
+    let spans = Map.new<str,(f32,f32)>()
+    group_spans(s,k,c,mut spans)?
+    let owner = forest.unity.renderer_owners(b)?
+    for one in forest.unity.components(b)?.components {
+        let .Some(file) = follow(s,k,one.script) else { continue }
+        let name = names.lookup("$file/${one.script.path}") ?? ""
+        if name != "LOD_GroupToggle" && name != "LOD_SimpleToggle" { continue }
+        let .Some(at) = s.crates[k].at.lookup(one.id) else { continue }
+        for p in forest.unity.toggles(b,s.crates[k].dir.entries[at],name != "LOD_SimpleToggle")? { if owner.lookup(p.renderer) is .Some(o) { spans.insert(o,(p.from.to_f32(),p.until.to_f32())) } }
+    }
+    let out = Map.new<str,bool>()
+    for (o,span) in spans.entries() { if span.0 > 0.01 && span.0 < 1.0e6 { out.insert(o.clone(),true) } }
+    out
+}
+
+struct Tree { root:u64, back:be.core.Float4x4, all:Vec<u64> }
+
+// Every object of a prefab. Those that are switched off come with their own flag, in `c.live`.
+fn tree_of(c:Cast,owner:str) -> Option<Tree> {
+    let .Some(root) = c.owners.lookup(owner) else { return .None }
+    let out = Tree { root,back:be.core.Float4x4.scaling(xyz(c.scene.transforms[root].scale)).mul(c.matrices[root].inverse()),all:[] }
+    let left:Vec<u64> = [root]
+    while !left.is_empty() {
+        let i = left[left.len()-1]
+        left.truncate(left.len()-1)
+        out.all.push(i)
+        for k in c.children.lookup(c.scene.transforms[i].id) ?? [] { left.push(k) }
+    }
+    .Some(out)
+}
+
+// A mesh in some material as a model, shared by every building that has it.
+fn piece_model(s:Stock,mut w:Work,k:u64,c:Cast,owner:str,dress:Vec<forest.unity.Link>) -> i32 {
+    let .Some(link) = c.meshes.get_view(owner) else { return -1 }
+    let key = "piece $k ${link.file}/${link.path}"
+    for r in if dress.is_empty() { c.slots.lookup(owner) ?? [] } else { dress.clone() } { key = "$key ${r.file}/${r.path}" }
+    let .Some(have) = w.models.lookup(key) else {
+        let n = add_dressed(s,mut w,k,c,[(owner.clone(),be.core.Float4x4.IDENTITY)],dress)
+        w.models.insert(key,n)
+        return n
+    }
+    have
+}
+
+fn place_pieces(s:Stock,mut w:Work,k:u64,c:Cast,t:Tree,picks:Vec<u64>) -> Vec<PlanPiece> {
+    let out:Vec<PlanPiece> = []
+    for i in picks {
+        let model = piece_model(s,mut w,k,c,c.scene.transforms[i].owner.path,[])
+        if model >= 0 { out.push(PlanPiece { model,at:t.back.mul(c.matrices[i]) }) }
+    }
+    out
+}
+
+fn named_like(c:Cast,at:u64,root:u64,mark:str,tags:Map<str,str>) -> bool {
+    let i = at
+    for _ in 0..16 {
+        if (tags.lookup(c.scene.transforms[i].owner.path) ?? "").contains(mark) { return true }
+        if i == root { return false }
+        let .Some(up) = c.ids.lookup(c.scene.transforms[i].parent.path) else { return false }
+        i = up
+    }
+    false
+}
+
+// The ghost: the pieces of each ingredient in turn, in the materials they have when they stand.
+fn read_ghost(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,mut p:Plan) fails { std.Malformed } {
+    for i in t.all {
+        for (name,at) in y.scripts.lookup(c.scene.transforms[i].owner.path) ?? [] {
+            if name != "Craft_Structure" { continue }
+            let u = forest.unity.unfinished(s.crates[k].bytes,s.crates[k].dir.entries[at])?
+            p.room = u.room
+            for n in u.needs {
+                let need = PlanNeed { item:n.item,amount:n.amount,count:n.count,pieces:[] }
+                for b in n.batches {
+                    for r in b.things {
+                        // The script's "renderers" are whole objects.
+                        let .Some(on) = c.owners.lookup(r.path) else { continue }
+                        let model = piece_model(s,mut w,k,c,r.path,if b.skin.path == "0" { [] } else { [b.skin.clone()] })
+                        if model < 0 { continue }
+                        need.pieces.push(p.ghost.len())
+                        p.ghost.push(PlanPiece { model,at:t.back.mul(c.matrices[on]) })
+                    }
+                }
+                p.needs.push(need)
+            }
+            return
+        }
+    }
+}
+
+// The finished thing: what shows, what is solid, and what it is for.
+fn read_built(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,tags:Map<str,str>,mut p:Plan) fails { std.Malformed } {
+    let plain:Vec<u64> = []
+    let dark:Vec<u64> = []
+    let bright:Vec<u64> = []
+    for i in t.all {
+        let owner = c.scene.transforms[i].owner.path
+        for (name,at) in y.scripts.lookup(owner) ?? [] { read_use(s,mut w,k,c,y,t,i,name,at,mut p)? }
+        if shown(c,i) && named_like(c,i,t.root,"ModelLit",tags) { bright.push(i); continue }
+        if !c.live[i] && i != t.root { continue }
+        let firm = y.solids.lookup(owner) ?? []
+        for shape in move firm { if !shape.trigger { p.solids.push(PlanSolid { at:t.back.mul(c.matrices[i]),shape }) } }
+        if !shown(c,i) || y.later.contains(owner) { continue }
+        if named_like(c,i,t.root,"ModelUnlit",tags) { dark.push(i) } else { plain.push(i) }
+    }
+    p.built = place_pieces(s,mut w,k,c,t,plain)
+    p.unlit = place_pieces(s,mut w,k,c,t,dark)
+    p.lit = place_pieces(s,mut w,k,c,t,bright)
+}
+
+fn read_use(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,i:u64,name:str,at:u64,mut p:Plan) fails { std.Malformed } {
+    let shown:Vec<PlanPiece> = []
+    let what:Use = match name {
+        "Fire2" => .Fire,
+        "ShelterTrigger" => .Rest,
+        "WaterSource" => .Water,
+        "DryingRack" => .Rack,
+        "ItemHolder" => {
+            let h = forest.unity.holder(s.crates[k].bytes,s.crates[k].dir.entries[at])?
+            for l in h.shown {
+                let .Some(on) = c.owners.lookup(l.path) else { continue }
+                let model = piece_model(s,mut w,k,c,l.path,[])
+                shown.push(PlanPiece { model,at:t.back.mul(c.matrices[on]) })
+            }
+            .Holder { item:h.item }
+        }
+        _ => { return }
+    }
+    // The player has to touch the trigger on the same object.
+    for shape in y.solids.lookup(c.scene.transforms[i].owner.path) ?? [] {
+        let m = t.back.mul(c.matrices[i])
+        let wide = be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length()))
+        let reach = wide*(match shape.size.len() { 3 => xyz(shape.size).length()*0.5, _ => shape.size[0].to_f32() })
+        p.uses.push(UseSpot { what,middle:m.transform(xyz(shape.center)),reach,shown })
+        return
+    }
+}
+
+fn bounds_of(models:Vec<Model>,corners:Vec<f32>,pieces:Vec<PlanPiece>) -> (be.core.Vec3,be.core.Vec3) {
+    let low = be.core.Vec3.splat(1.0e9)
+    let high = be.core.Vec3.splat(-1.0e9)
+    for p in pieces {
+        let k = p.model.cast_unsigned().to_u64()
+        let until = if k+1 < models.len() { models[k+1].base } else { corners.len()/SHAPE }
+        for i in models[k].base..until {
+            let at = p.at.transform(be.core.Vec3.new(corners[i*SHAPE],corners[i*SHAPE+1],corners[i*SHAPE+2]))
+            low = low.min(at)
+            high = high.max(at)
+        }
+    }
+    if pieces.is_empty() { (be.core.Vec3.ZERO,be.core.Vec3.ZERO) } else { (low,high) }
+}
+
+fn ground_of(b:forest.unity.Blueprint) -> forest.rules.Ground {
+    forest.rules.Ground { hangs:b.has("AirBorne"),level:b.has("AllowFoundation"),floats:b.has("WaterborneExclusive"),dry:b.has("Hydrophobic") }
+}
+
+/// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects;
+/// models asked for here (see `prefab_model`) reach the graphics card with the rest. Fill `w.out.plans`.
+fn read_plans(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+    let .Some(list) = find_list(s,names,index) else { fail std.Malformed { at:0 } }
+    let all = forest.unity.blueprints(s.crates[0].bytes,s.crates[0].dir.entries[list])?
+    let yards:Vec<Option<Yard>> = std.tasks.par_map(Vec.from_fn(s.crates.len(),|i| i),|k| if s.crates[k].name == "level2" { .None } else if casts[k] is .Some(a) { (try open_yard(s,k,names,a)).ok() } else { .None })
+    let tags = Vec.filled<Map<str,str>>(s.crates.len(),Map.new<str,str>())
+    for k in 1..s.crates.len() { if casts[k] is .Some(a) { for e in a.scene.entities { if e.name.contains("Model") { tags[k].insert(e.id.clone(),e.name.clone()) } } } }
+    for b in all {
+        let p = Plan { kind:b.kind,away:b.away,corners:b.corners.to_f32(),group:b.group,ground:ground_of(b),anywhere:b.has("IgnoreLookAtCollision"),
+            ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,built:[],unlit:[],lit:[],solids:[],uses:[],free:false,log:[],deck:[],log_size:be.core.Vec3.ZERO,deck_size:be.core.Vec3.ZERO }
+        if follow(s,0,b.ghost) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.ghost.path) is .Some(t) { read_ghost(s,mut w,k,a,y,t,mut p)? }
+        if follow(s,0,b.built) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.built.path) is .Some(t) { read_built(s,mut w,k,a,y,t,tags[k],mut p)? }
+        let (low,high) = bounds_of(w.out.models,w.out.corners,if p.ghost.is_empty() { p.built.clone() } else { p.ghost.clone() })
+        p.low = low
+        p.high = high
+        p.free = p.ghost.is_empty()
+        read_logs(s,mut w,casts,mut p)
+        w.out.plans.at.insert(p.kind,w.out.plans.all.len())
+        w.out.plans.all.push(p)
+    }
+}
+
+/// The prefabs in the shared archive that the finished pieces of free-form buildings are copies of.
+fn log_prefab(kind:u64) -> str {
+    match kind { 271 => "ExLog_WallBuilt", 280 => "ExLog_WallDefensiveBuilt", 272 => "ExLog_StickFenceBuilt", 274 => "ExLog_BoneFenceBuilt", 85 => "ExLog_FoundationBuilt", _ => "" }
+}
+const DECK_PREFAB:str = "ExLog_FloorBuilt_3"
+
+fn read_logs(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,mut p:Plan) {
+    let name = log_prefab(p.kind)
+    if name == "" { return }
+    p.log = named_pieces(s,mut w,casts,name)
+    let (a,b) = bounds_of(w.out.models,w.out.corners,p.log)
+    p.log_size = b.sub(a)
+    if p.kind != 85 { return }
+    p.deck = named_pieces(s,mut w,casts,DECK_PREFAB)
+    let (c,d) = bounds_of(w.out.models,w.out.corners,p.deck)
+    p.deck_size = d.sub(c)
+}
+
+fn named_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> Vec<PlanPiece> {
+    for k in 1..s.crates.len() {
+        let .Some(c) = casts[k] else { continue }
+        for e in c.scene.entities {
+            if e.name != name { continue }
+            let .Some(t) = tree_of(c,e.id) else { continue }
+            return place_pieces(s,mut w,k,c,t,[i for i in t.all if shown(c,i)])
+        }
+    }
+    []
+}
+
+fn find_list(s:Stock,names:Map<str,str>,index:forest.unity.ComponentIndex) -> Option<u64> {
+    for one in index.components {
+        if follow(s,0,one.script) is .Some(k) && names.lookup("$k/${one.script.path}") is .Some(name) && name == CONSTRUCTIONS { return s.crates[0].at.lookup(one.id) }
+    }
+    .None
+}
+
+fn open_yard(s:Stock,k:u64,names:Map<str,str>,c:Cast) -> Yard fails { std.Malformed } {
+    let b:[u8] = s.crates[k].bytes
+    Yard { scripts:yard_scripts(s,k,names)?,solids:yard_solids(b)?,later:yard_later(s,k,names,c)? }
+}

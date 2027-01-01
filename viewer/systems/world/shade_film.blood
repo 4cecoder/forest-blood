@@ -1,0 +1,65 @@
+namespace viewer
+
+// Shaders of the camera's finish.
+
+// The camera's finish, by the original's "Post_High" settings: the eye's opening, two stops more, its neutral film curve,
+// its table of colours and darker corners. The curve and the table are used as Unity's Post Processing Stack v1 (MIT) does.
+const FILM_PIXEL:str = """
+in vec2 at; out vec4 result;
+uniform sampler2D scene; uniform sampler2D table; uniform vec4 open; // the eye's opening, the table's side or 0, seconds
+vec3 curve(vec3 x) { return (x*(0.2*x+0.0973*0.3867)+0.185*0.02)/(x*(0.2*x+0.3867)+0.185*0.3)-0.02/0.3; }
+vec3 look(vec3 c,float n) {
+    c = clamp(c,0.0,1.0);
+    float b = c.b*(n-1.0); float low = min(floor(b),n-2.0);
+    vec2 p = vec2((c.r*(n-1.0)+0.5)/(n*n),(c.g*(n-1.0)+0.5)/n);
+    return mix(textureLod(table,p+vec2(low/n,0.0),0.0).rgb,textureLod(table,p+vec2((low+1.0)/n,0.0),0.0).rgb,b-low);
+}
+// What is brighter than 1.5 of the finished light, with a soft start, from the picture's smaller sizes.
+vec3 glare(vec2 uv) {
+    vec3 sum = vec3(0.0);
+    for (int i = 2; i < 7; i++) {
+        vec3 c = min(textureLod(scene,uv,float(i)).rgb*open.x*4.0,vec3(64.0));
+        float y = max(c.r,max(c.g,c.b)), soft = clamp(y-0.543,0.0,1.914); soft = soft*soft/3.828;
+        sum += c*max(soft,y-1.5)/max(y,1e-4);
+    }
+    return sum;
+}
+float grain(vec2 p) { return fract(52.9829189*fract(dot(p,vec2(0.06711056,0.00583715)))); }
+void main() {
+    vec2 uv = at*0.5+0.5;
+    // The lens bends blue more than red towards the corners.
+    vec2 off = -at*dot(at,at)*0.03;
+    vec3 c = vec3(textureLod(scene,uv,0.0).r,textureLod(scene,uv+off*0.045,0.0).g,textureLod(scene,uv+off*0.09,0.0).b);
+    vec2 d = (uv-0.5)*0.951;
+    c *= open.x*clamp(1.0-dot(d,d),0.0,1.0)*4.0;
+    c += glare(uv)*0.02;
+    float white = 1.0/curve(vec3(17.55)).x;
+    c = clamp(curve(c*white)*white/0.866,0.0,1.0);
+    c = mix(12.92*c,1.055*pow(c,vec3(1.0/2.4))-0.055,step(0.0031308,c));
+    if (open.y > 1.0) c = look(c,open.y);
+    float y = dot(c,vec3(0.299,0.587,0.114));
+    float n = grain(gl_FragCoord.xy+fract(open.z*7.0)*vec2(113.0,71.0))+grain(gl_FragCoord.yx+fract(open.z*5.0)*vec2(61.0,97.0))-1.0;
+    c += c*n*0.085*(1.0-0.8*sqrt(y));
+    result = vec4(c,y);
+}
+"""
+
+// Smooths stairs along edges, in the way of Timothy Lottes' FXAA: blend along the edge that the neighbours' light shows.
+const SMOOTH_PIXEL:str = """
+in vec2 at; out vec4 result;
+uniform sampler2D scene;
+void main() {
+    vec2 size = vec2(textureSize(scene,0)); vec2 px = 1.0/size; vec2 uv = at*0.5+0.5;
+    vec4 m = textureLod(scene,uv,0.0);
+    float a = textureLod(scene,uv+vec2(-0.5,-0.5)*px,0.0).a, b = textureLod(scene,uv+vec2(0.5,-0.5)*px,0.0).a;
+    float c = textureLod(scene,uv+vec2(-0.5,0.5)*px,0.0).a, d = textureLod(scene,uv+vec2(0.5,0.5)*px,0.0).a;
+    float low = min(m.a,min(min(a,b),min(c,d))), high = max(m.a,max(max(a,b),max(c,d)));
+    if (high-low < max(0.04,high*0.125)) { result = vec4(m.rgb,1.0); return; }
+    vec2 dir = vec2((c+d)-(a+b),(a+c)-(b+d));
+    float least = 1.0/(min(abs(dir.x),abs(dir.y))+max((a+b+c+d)*0.03125,0.0078125));
+    dir = clamp(dir*least,-8.0,8.0)*px;
+    vec4 near = 0.5*(textureLod(scene,uv+dir*(1.0/3.0-0.5),0.0)+textureLod(scene,uv+dir*(2.0/3.0-0.5),0.0));
+    vec4 wide = near*0.5+0.25*(textureLod(scene,uv-dir*0.5,0.0)+textureLod(scene,uv+dir*0.5,0.0));
+    result = vec4((wide.a < low || wide.a > high ? near : wide).rgb,1.0);
+}
+"""

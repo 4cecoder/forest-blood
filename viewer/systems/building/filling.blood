@@ -1,0 +1,52 @@
+namespace viewer
+
+// Bringing a plan what it needs, and breaking it up again.
+
+/// What of an item is with the player. Carried logs join here: they count once the bag has them as item 78.
+fn has_item(g:Game,item:u64) -> bool { forest.rules.held_of(g.bag,item) > 0 }
+
+/// Has the player a log? The one place to join what they carry on the shoulder.
+fn has_log(g:Game) -> bool { has_item(g,forest.rules.LOG) }
+
+fn step_filling(mut ui:Ui,mut g:Game,i:u64,dt:f32) -> bool {
+    if held_long(mut g,ACT_CRAFT,dt) { break_up(mut ui,mut g,i); return true }
+    if !take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE)) { return g.building.key == ACT_CRAFT }
+    let needed = forest.host.raised_counts(g.building.all[i].up)
+    let has:Vec<bool> = [has_item(g,n.item) for n in g.building.all[i].up.needs]
+    if !stands_clear(ui,g,i) { return false }
+    let .Some(k) = forest.rules.next_need(g.building.all[i].lot.given,needed,has) else { return false }
+    if !forest.rules.spend_one(mut g.bag,g.building.all[i].up.needs[k].item) { return false }
+    g.building.all[i].lot.given[k] += 1
+    play_cue(mut ui,.AddPiece)
+    if forest.rules.all_given(g.building.all[i].lot.given,needed) { finish(mut ui,mut g,i) }
+    show_stead(mut ui,mut g,i)
+    show_ghosts(mut ui,g)
+    true
+}
+
+/// Whether the player is out of the way of the last piece, where the plan asks for that.
+fn stands_clear(ui:Ui,g:Game,i:u64) -> bool {
+    let s = g.building.all[i]
+    if !ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)].room { return true }
+    !forest.rules.last_piece(s.lot.given,forest.host.raised_counts(s.up)) || forest.host.away_from(s.up,forest.host.feet(g.session).add(be.core.Vec3.new(0.0,1.5,0.0))) > 0.0
+}
+
+fn finish(mut ui:Ui,mut g:Game,i:u64) {
+    let b = g.building.all[i]
+    b.lot.done = true
+    if forest.rules.hearth_of(b.lot.kind) is .Some(h) { b.lot.flame = forest.rules.new_flame(h) }
+    g.building.all[i].lot = b.lot.clone()
+    forest.host.make_firm(mut g.session,mut g.building.all[i].stand,g.building.all[i].up.blocks)
+    g.building.near = .Nothing
+    play_cue(mut ui,.Built)
+}
+
+fn break_up(mut ui:Ui,mut g:Game,i:u64) {
+    if ui.mat is .Some(mat) {
+        for k in 0..g.building.all[i].up.needs.len() {
+            let _ = forest.rules.gain_item(mat.scene.catalog,mut g.bag,g.building.all[i].up.needs[k].item,forest.rules.given_back(g.building.all[i].lot.given[k]))
+        }
+    }
+    drop_stead(mut ui,mut g,i)
+    play_cue(mut ui,.Drop)
+}

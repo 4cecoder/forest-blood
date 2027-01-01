@@ -1,0 +1,203 @@
+namespace viewer
+
+// The in-game HUD: the original's "HudGui" in level2, drawn by the rules in its PlayerStats.Update. Its camera shows
+// 1008 units of height, y upwards. The vitals hang 173 units in from the right edge and 143 up from the bottom; the
+// breath bar stands on the middle.
+
+const VITALS_IN:f32 = 173.0
+const VITALS_UP:f32 = 143.0
+const RING:f32 = 163.0
+const NIBBLES:u64 = 10
+const FIRST_BREATH:u64 = 13
+const FIRST_NIBBLE:u64 = 15
+
+/// Each armour piece's turn, in radians leftwards from the top, and its share of the circle. They climb the left side.
+const NIBBLE_ARCS:[(f32,f32);10] = [(2.8187,0.046),(2.4784,0.049),(2.1607,0.048),(1.864,0.044),(1.5621,0.0455),(1.2374,0.049),(0.9215,0.049),(0.6004,0.049),(0.3037,0.045),(0.0017,0.046)]
+
+fn ring(pic:u64,flip:bool,fill:Fill) -> Ply { Ply { pic,x:0.0,y:0.0,w:RING,h:RING,spin:0.0,flip,fill } }
+fn drop(pic:u64,w:f32,h:f32,fill:Fill) -> Ply { Ply { pic,x:-33.3,y:10.1,w:w*1.01,h:h*1.062,spin:0.0,flip:false,fill } }
+fn breath(pic:u64,fill:Fill) -> Ply { Ply { pic,x:0.0,y:-241.0,w:250.0,h:50.0,spin:0.0,flip:false,fill } }
+
+/// Every picture of the HUD; `Stroke.ply` counts in this order.
+fn plies() -> Vec<Ply> {
+    let out = Vec.with_capacity<Ply>(FIRST_NIBBLE+NIBBLES)
+    out.push(drop(4,48.0,48.0,.Whole))   // 0 empty water
+    out.push(ring(9,false,.Whole))       // 1 outline of an inner arc; the original doesn't mirror it for health
+    out.push(ring(10,false,.Whole))      // 2 outline of the stomach
+    out.push(ring(0,false,.Whole))       // 3 dial
+    out.push(drop(4,48.0,48.0,.Up))      // 4 water
+    out.push(ring(3,false,.Whole))       // 5 empty stomach, and its warning
+    out.push(drop(4,48.0,49.0,.Whole))   // 6 warning in the water
+    out.push(ring(1,false,.Left360))     // 7 stamina
+    out.push(ring(2,false,.Left360))     // 8 energy
+    out.push(ring(1,true,.Right360))     // 9 health
+    out.push(ring(3,false,.Up))          // 10 stomach
+    out.push(ring(6,false,.Whole))       // 11 outline of energy
+    out.push(drop(5,44.0,46.0,.Whole))   // 12 outline of the water
+    out.push(breath(7,.Whole))           // 13 breath's alarm and bed
+    out.push(breath(8,.Right))           // 14 air left
+    for (spin,_) in NIBBLE_ARCS { out.push(Ply { spin,..ring(2,true,.Left360) }) }
+    out
+}
+
+@derive(Copy)
+struct Stroke { ply:u64, rgb:u32, alpha:f32 = 1.0, fill:f32 = 1.0 }
+
+// The arcs take half of a circle, so their fills run from a half to one.
+fn half_on(v:f32) -> f32 { 0.5+be.core.saturate(v*0.01)*0.5 }
+
+// The stomach's picture covers only the middle of its frame.
+fn stomach_on(v:f32) -> f32 { 0.21+0.6*be.core.saturate(v) }
+
+const LOW_HEALTH:f32 = 20.0
+const LOW_STAMINA:f32 = 30.0
+const LOW_ENERGY:f32 = 40.0
+/// Of the stomach and of the water.
+const LOW_SHARE:f32 = 0.5
+
+/// Whether something is pulsing, so that a still scene wants drawing again.
+fn hud_pulses(s:forest.rules.Vitals) -> bool {
+    s.health < LOW_HEALTH || s.stamina < LOW_STAMINA || tired_out(s) || forest.rules.stomach(s) < LOW_SHARE || s.thirst > LOW_SHARE || s.fit.rush > 0.0 || s.air.under
+}
+
+// The cold has no gauge of its own: it makes the energy's outline pulse.
+fn tired_out(s:forest.rules.Vitals) -> bool { s.energy < LOW_ENERGY || s.chill.cold }
+
+/// What the gauges look like, to about a pixel: while it stays the same there is nothing to draw again.
+fn hud_look(s:forest.rules.Vitals) -> [u64;10] {
+    let armor:u64 = 0
+    for i in 0..NIBBLES { armor = armor*8+suit_number(forest.rules.piece_shown(s,i)) }
+    [(s.health*4.0).to_u64(),(s.goal*4.0).to_u64(),(s.energy*4.0).to_u64(),(s.stamina*4.0).to_u64(),(s.fullness*400.0).to_u64(),(s.thirst*400.0).to_u64(),
+        if s.chill.cold { 1 } else { 0 },armor,if s.air.under { 1 } else { 0 },if s.needs.starving { 1 } else { 0 }]
+}
+
+fn suit_number(s:forest.rules.Suit) -> u64 { match s { .None => 0, .Lizard => 1, .Deer => 2, .Leaves => 3, .Bone => 4, .Warm => 5, .Creepy => 6 } }
+
+/// What to draw, bottom first. `phase` is seconds, from 0 up to 2: warnings fade out each second, the breath's goes to black and back.
+fn strokes(s:forest.rules.Vitals,phase:f32) -> Vec<Stroke> {
+    let beat = if phase >= 1.0 { phase-1.0 } else { phase }
+    let pulse = 1.0-beat
+    let food = forest.rules.stomach(s)
+    let hungry = food < LOW_SHARE
+    let thirsty = s.thirst > LOW_SHARE
+    let out = Vec.with_capacity<Stroke>(40)
+    out.push(Stroke { ply:0,rgb:0x3a3a3a })
+    if s.health < LOW_HEALTH { out.push(Stroke { ply:1,rgb:0xbb2525,alpha:pulse }) }
+    if s.stamina < LOW_STAMINA { out.push(Stroke { ply:1,rgb:0xbb2525,alpha:pulse }) }
+    if hungry { out.push(Stroke { ply:2,rgb:0xbb2525,alpha:pulse }) }
+    out.push(Stroke { ply:3,rgb:0x242424,alpha:0.66 })
+    out.push(Stroke { ply:4,rgb:0x2c98a7,fill:1.0-s.thirst })
+    // Until the next blow of thirst.
+    if forest.rules.parched(s) is .Some(near) { out.push(Stroke { ply:4,rgb:0xff0000,fill:near }) }
+    out.push(Stroke { ply:5,rgb:0x3a3a3a })
+    if thirsty { out.push(Stroke { ply:6,rgb:0xbb2525,alpha:0.78*pulse }) }
+    out.push(Stroke { ply:7,rgb:0x00b6d0,fill:half_on(s.stamina) })
+    // Where the health is climbing to.
+    if s.health < s.goal { out.push(Stroke { ply:9,rgb:0x3a0002,fill:half_on(s.goal) }) }
+    out.push(Stroke { ply:8,rgb:0x2975f2,fill:half_on(s.energy) })
+    if s.fit.rush > 0.0 { out.push(Stroke { ply:8,rgb:0x6298f2,alpha:0.6-0.5*be.core.saturate((1.0-s.fit.rush)/0.75),fill:0.598 }) }
+    if hungry { out.push(Stroke { ply:5,rgb:0xbb2525,alpha:0.78*pulse }) }
+    out.push(Stroke { ply:9,rgb:0xff373f,fill:half_on(s.health) })
+    for i in 0..NIBBLES {
+        let suit = forest.rules.piece_shown(s,i)
+        if suit != .None { out.push(Stroke { ply:FIRST_NIBBLE+i,rgb:forest.rules.cloth(suit).rgb,fill:NIBBLE_ARCS[i].1 }) }
+    }
+    out.push(Stroke { ply:3,rgb:0xffffff,alpha:0.59 })
+    out.push(Stroke { ply:10,rgb:0xa9a9a9,fill:stomach_on(food) })
+    // Until the next blow of hunger.
+    if s.needs.starving { out.push(Stroke { ply:10,rgb:share(1.0-0.31*beat) << 16,fill:stomach_on(s.needs.hunger) }) }
+    if tired_out(s) { out.push(Stroke { ply:11,rgb:0xff0000,alpha:0.1+0.9*pulse }) }
+    if thirsty { out.push(Stroke { ply:12,rgb:0xff0000,alpha:pulse }) }
+    if forest.rules.breath_left(s) is .Some((air,warns)) {
+        let red = if phase < 1.0 { 1.0-phase } else { phase-1.0 }
+        if warns { out.push(Stroke { ply:FIRST_BREATH,rgb:share(red) << 16 }) }
+        out.push(Stroke { ply:FIRST_BREATH,rgb:0x585858,alpha:0.74 })
+        out.push(Stroke { ply:FIRST_BREATH+1,rgb:0x20cccc,fill:air })
+    }
+    out
+}
+
+fn draw_hud(mut t:be.raster.Target,mut hud:Hud,s:forest.rules.Vitals,now:u64) {
+    if hud.cuts.len() < 11 || t.w <= 0 || t.h <= 0 { return }
+    let all = plies()
+    if hud.w != t.w || hud.h != t.h {
+        hud.w = t.w
+        hud.h = t.h
+        hud.masks = []
+        for _ in 0..all.len() { hud.masks.push(Mask {}) }
+    }
+    let k = t.h.to_f32()/HUD_TALL
+    for stroke in strokes(s,(now%(2*SECOND)).to_f32()/SECOND.to_f32()) {
+        let i = stroke.ply
+        if !hud.masks[i].made {
+            let p = all[i]
+            let breathing = i >= FIRST_BREATH && i < FIRST_NIBBLE
+            let x = if breathing { t.w.to_f32()*0.5 } else { t.w.to_f32()-VITALS_IN*k }
+            let y = if breathing { t.h.to_f32()*0.5 } else { t.h.to_f32()-VITALS_UP*k }
+            hud.masks[i] = shape(hud.cuts[p.pic],p,x,y,k)
+        }
+        lay(mut t,hud.line,hud.back,hud.masks[i],stroke.rgb,stroke.alpha,stroke.fill)
+    }
+}
+
+// Every picture a solid square.
+priv fn plain_hud() -> Hud {
+    let hud = Hud {}
+    light_tables(mut hud)
+    for _ in 0..11 { hud.cuts.push(Cut { w:1,h:1,px:[(1.0,1.0)] }) }
+    hud
+}
+
+test "vitals keep to the bottom right corner at any window shape, and a missing install draws nothing" {
+    let sizes:[(i32,i32);3] = [(1280,720),(1920,1080),(1024,768)]
+    for (w,h) in sizes {
+        let hud = plain_hud()
+        let t = be.raster.Target.new(w,h,1)
+        draw_hud(mut t,mut hud,forest.rules.Vitals {},0)
+        let k = h.to_f32()/HUD_TALL
+        let y = h-(VITALS_UP*k).to_i32()
+        let x = w-(VITALS_IN*k).to_i32()
+        let reach = (RING*0.5*k).to_i32()
+        assert t.color[(y*w+x).to_u64()] != 0 && t.color[(y*w+x+reach-2).to_u64()] != 0
+        assert t.color[(y*w+x+reach+2).to_u64()] == 0 && t.color[(y*w+x-reach-2).to_u64()] == 0
+        assert t.color[(h/2*w+w/2).to_u64()] == 0
+        let bare = be.raster.Target.new(w,h,1)
+        let none = Hud {}
+        draw_hud(mut bare,mut none,forest.rules.Vitals {},0)
+        for c in bare.color { assert c == 0 }
+    }
+}
+
+priv fn of_ply(all:Vec<Stroke>,ply:u64) -> Vec<Stroke> { [s for s in all if s.ply == ply] }
+
+test "strokes follow the original's fills and warnings" {
+    let well = strokes(forest.rules.Vitals {},0.0)
+    assert well.len() == 9 && !hud_pulses(forest.rules.Vitals {})
+    assert of_ply(well,9)[0].fill == 1.0 && be.core.abs(of_ply(well,10)[0].fill-0.81) < 0.001
+    let s = forest.rules.Vitals { health:0.0,goal:30.0,fullness:0.19,thirst:1.0,energy:0.0,stamina:0.0,needs:forest.rules.Needs { starving:true,hunger:0.5,parch:15.0 },air:forest.rules.Air { under:true,lungs:10.0 } }
+    for _ in 0..2 { forest.rules.wear(mut s,.Bone) }
+    forest.rules.wear(mut s,.Lizard)
+    assert hud_pulses(s)
+    let ill = strokes(s,0.25)
+    // The goal shows under the health.
+    assert of_ply(ill,9).len() == 2 && of_ply(ill,9)[0].fill == 0.65 && of_ply(ill,9)[1].fill == 0.5
+    assert of_ply(ill,8)[0].fill == 0.5 && of_ply(ill,4)[0].fill == 0.0 && of_ply(ill,4)[1].fill == 0.5
+    assert be.core.abs(of_ply(ill,10)[0].fill-0.21) < 0.001 && be.core.abs(of_ply(ill,10)[1].fill-0.51) < 0.001
+    assert of_ply(ill,1).len() == 2 && of_ply(ill,2)[0].alpha == 0.75 && of_ply(ill,FIRST_NIBBLE)[0].rgb == 0x676969 && of_ply(ill,FIRST_NIBBLE+2)[0].rgb == 0xbdbdb5 && of_ply(ill,FIRST_NIBBLE+3).is_empty()
+    assert of_ply(ill,FIRST_BREATH+1)[0].fill == 0.5 && of_ply(ill,FIRST_BREATH)[0].rgb == 0xbf0000
+    for s in ill { assert s.ply < plies().len() }
+    assert plies().len() == FIRST_NIBBLE+NIBBLES
+}
+
+test "the cold makes a full energy's outline pulse, and the look changes only by what can be seen" {
+    let s = forest.rules.Vitals {}
+    let was = hud_look(s)
+    s.thirst = 0.0001
+    s.rest.days = 0.5
+    assert hud_look(s) == was && of_ply(strokes(s,0.0),11).is_empty()
+    s.chill.cold = true
+    assert hud_look(s) != was && hud_pulses(s) && of_ply(strokes(s,0.0),11).len() == 1
+    s.chill.cold = false
+    s.health = 99.0
+    assert hud_look(s) != was
+}

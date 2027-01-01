@@ -1,0 +1,107 @@
+/// Hashes of numbers and vectors, for random numbers that follow the position: xxHash32 of the value's
+/// bytes (little-endian, seed 0) without its top bit, so `% n` never goes negative. Every input bit
+/// changes every output bit. A NaN is read as one NaN, whatever CPU made it (hash.blood says why).
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the hashes (MIT).
+namespace be.core
+
+priv const XXH_P1: u32 = 0x9e3779b1
+priv const XXH_P2: u32 = 0x85ebca77
+priv const XXH_P3: u32 = 0xc2b2ae3d
+priv const XXH_P4: u32 = 0x27d4eb2f
+priv const XXH_P5: u32 = 0x165667b1
+
+/// A float's bits, with ARM's NaN read as x86's.
+pub fn asint(v: f32) -> i32 {
+    let bits = v.to_bits()
+    (if bits == 0x7fc00000 { bits | 0x80000000 } else { bits }).to_i32()
+}
+
+pub fn asfloat(bits: i32) -> f32 { std.f32.from_bits(bits.to_u32()) }
+
+/// A double's bits, with ARM's NaN read as x86's.
+priv fn double_bits(v: f64) -> u64 {
+    let bits = v.to_bits()
+    if bits == 0x7ff8000000000000 { bits | 0x8000000000000000 } else { bits }
+}
+
+/// An input shorter than 16 bytes goes in a word at a time, from P5 plus its length.
+@overflow(wrap)
+priv fn xxh_word(h: u32, word: i32) -> u32 { (h + word.to_u32() * XXH_P3).rotate_left(17) * XXH_P4 }
+
+/// One of the four lanes of a 16-byte stripe.
+@overflow(wrap)
+priv fn xxh_lane(lane: u32, word: i32) -> u32 { (lane + word.to_u32() * XXH_P2).rotate_left(13) * XXH_P1 }
+
+@overflow(wrap)
+priv fn xxh_end(h: u32) -> i32 {
+    let x = h
+    x ^= x >> 15
+    x = x * XXH_P2
+    x ^= x >> 13
+    x = x * XXH_P3
+    x ^= x >> 16
+    (x & 0x7fffffff).to_i32()
+}
+
+@overflow(wrap)
+priv fn xxh_stripe(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let la = xxh_lane(XXH_P1 + XXH_P2, a)
+    let lb = xxh_lane(XXH_P2, b)
+    let lc = xxh_lane(0, c)
+    let ld = xxh_lane(0 - XXH_P1, d)
+    xxh_end(la.rotate_left(1) + lb.rotate_left(7) + lc.rotate_left(12) + ld.rotate_left(18) + 16)
+}
+
+@overflow(wrap)
+pub fn hash_i(x: i32) -> i32 { xxh_end(xxh_word(XXH_P5 + 4, x)) }
+
+/// A long's 8 bytes, low word first.
+@overflow(wrap)
+pub fn hash_l(x: i64) -> i32 {
+    let u = x.to_u64()
+    xxh_end(xxh_word(xxh_word(XXH_P5 + 8, (u & 0xffffffff).to_u32().to_i32()), (u >> 32).to_u32().to_i32()))
+}
+
+@overflow(wrap)
+pub fn Int2.hash(v: Int2) -> i32 { xxh_end(xxh_word(xxh_word(XXH_P5 + 8, v.x), v.y)) }
+
+@overflow(wrap)
+pub fn Int3.hash(v: Int3) -> i32 { xxh_end(xxh_word(xxh_word(xxh_word(XXH_P5 + 12, v.x), v.y), v.z)) }
+
+pub fn Int4.hash(v: Int4) -> i32 { xxh_stripe(v.x, v.y, v.z, v.w) }
+
+pub fn hash_f(v: f32) -> i32 { hash_i(asint(v)) }
+pub fn Float2.hash(v: Float2) -> i32 { Int2.from_float_bits(v).hash() }
+pub fn Vec3.hash(v: Vec3) -> i32 { Int3.from_float_bits(v).hash() }
+pub fn Float4.hash(v: Float4) -> i32 { Int4.from_float_bits(v).hash() }
+
+/// The 8 bytes of a double, low word first.
+pub fn hash_d(v: f64) -> i32 { hash_l(double_bits(v).to_i64()) }
+
+/// Two to four doubles: two words each, in the lanes of a stripe, then what is left over.
+@overflow(wrap)
+priv fn hash_double_words(values: [u64]) -> i32 {
+    let count = values.len()
+    let l0 = XXH_P1 + XXH_P2
+    let l1 = XXH_P2
+    let l2: u32 = 0
+    let l3 = 0 - XXH_P1
+    let i: u64 = 0
+    while i + 1 < count {
+        l0 = xxh_lane(l0, (values[i] & 0xffffffff).to_u32().to_i32())
+        l1 = xxh_lane(l1, (values[i] >> 32).to_u32().to_i32())
+        l2 = xxh_lane(l2, (values[i + 1] & 0xffffffff).to_u32().to_i32())
+        l3 = xxh_lane(l3, (values[i + 1] >> 32).to_u32().to_i32())
+        i += 2
+    }
+    let h = l0.rotate_left(1) + l1.rotate_left(7) + l2.rotate_left(12) + l3.rotate_left(18) + count.to_u32() * 8
+    if (count & 1) != 0 {
+        h = xxh_word(h, (values[count - 1] & 0xffffffff).to_u32().to_i32())
+        h = xxh_word(h, (values[count - 1] >> 32).to_u32().to_i32())
+    }
+    xxh_end(h)
+}
+
+pub fn Double2.hash(v: Double2) -> i32 { hash_double_words([double_bits(v.x), double_bits(v.y)]) }
+pub fn Double3.hash(v: Double3) -> i32 { hash_double_words([double_bits(v.x), double_bits(v.y), double_bits(v.z)]) }
+pub fn Double4.hash(v: Double4) -> i32 { hash_double_words([double_bits(v.x), double_bits(v.y), double_bits(v.z), double_bits(v.w)]) }

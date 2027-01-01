@@ -1,0 +1,124 @@
+namespace forest.host
+
+// The installation's archives, opened without reading them: each one's list of objects is kept, and an object is
+// fetched when something needs it. The large archives hold hundreds of megabytes that a menu never touches.
+pub struct Shelf { pub data:str, names:Vec<str> = [], ledgers:Vec<forest.unity.Ledger> = [] }
+
+pub fn shelf(data:str) -> Shelf { Shelf { data:data.clone() } }
+
+/// Bytes `at..at+count` of a file, or none when it is shorter.
+fn read_part(path:str,at:u64,count:u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if count > 268435456 { return .None }
+    let .Ok(fd) = (try std.sys.Fs.open(path,.ReadNonBlockNoFollow)) else { return .None }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    (try std.sys.Fs.read_exact_at(fd,at,count)).ok()
+}
+
+/// An archive's place on the shelf, by a name from the installation's own list of outside files.
+pub fn shelf_open(mut s:Shelf,name:str) -> Option<u64> needs { std.sys.Fs } {
+    for i in 0..s.names.len() { if s.names[i] == name { return .Some(i) } }
+    let file = name
+    if name == "library/unity default resources" { file = "Resources/unity default resources" }
+    else if name != "level1" && name != "globalgamemanagers.assets" && !mesh_archive(name) { return .None }
+    let path = "${s.data}/$file"
+    let .Ok(info) = (try std.sys.Fs.lstat(path)) else { return .None }
+    let .Some(head) = read_part(path,0,20) else { return .None }
+    let .Some(size) = forest.unity.ledger_size(head,info.len) else { return .None }
+    let .Some(front) = read_part(path,0,size) else { return .None }
+    let .Ok(l) = (try forest.unity.ledger(front,info.len)) else { return .None }
+    s.names.push(name.clone())
+    s.ledgers.push(l)
+    .Some(s.names.len()-1)
+}
+
+/// Which archive a link points into. Its file number counts within the archive that holds the link.
+pub fn shelf_follow(mut s:Shelf,from:u64,ref:forest.unity.Link) -> Option<u64> needs { std.sys.Fs } {
+    if ref.path == "0" { return .None }
+    if ref.file == 0 { return .Some(from) }
+    let name = ""
+    for e in s.ledgers[from].externals { if e.file == ref.file { name = e.path.clone() } }
+    shelf_open(mut s,name)
+}
+
+fn shelf_file(s:Shelf,at:u64) -> str {
+    if s.names[at] == "library/unity default resources" { return "${s.data}/Resources/unity default resources" }
+    "${s.data}/${s.names[at]}"
+}
+
+/// Fetch one object and say which archive it came from.
+pub fn shelf_piece(mut s:Shelf,from:u64,ref:forest.unity.Link,class:u64) -> Option<(u64,forest.unity.Piece)> needs { std.sys.Fs } {
+    let .Some(at) = shelf_follow(mut s,from,ref) else { return .None }
+    let .Some(row) = forest.unity.row_of(s.ledgers[at],ref.path,class) else { return .None }
+    let .Some(body) = read_part(shelf_file(s,at),row.offset,row.size) else { return .None }
+    .Some((at,forest.unity.piece(s.ledgers[at],row,body)))
+}
+
+/// A texture's description, and its bytes when the object itself holds them.
+pub struct Plate { pub form:forest.unity.Texture, held:Vec<u8> }
+
+pub fn shelf_plate(mut s:Shelf,from:u64,ref:forest.unity.Link) -> Option<Plate> needs { std.sys.Fs } {
+    let .Some((_,p)) = shelf_piece(mut s,from,ref,28) else { return .None }
+    let .Ok(form) = (try forest.unity.piece_texture(p)) else { return .None }
+    .Some(Plate { held:if form.stream.is_empty() { p.b } else { [] },form })
+}
+
+/// What is needed to decode one size of a texture. Reading is apart from decoding, which can then run beside others.
+pub struct Raw { form:forest.unity.Texture, level:u64, bytes:Vec<u8> }
+
+pub fn read_raw(data:str,p:Plate,level:u64) -> Option<Raw> needs { std.sys.Fs } {
+    let whole = p.form.format == 28 || p.form.format == 29
+    let part = if whole { p.form.clone() } else {
+        let .Some(m) = forest.unity.mip(p.form,level) else { return .None }
+        m
+    }
+    if part.stream.is_empty() {
+        let end = part.offset+part.size
+        if end > p.held.len() { return .None }
+        let bytes = p.held[part.offset..end].to_vec()
+        part.offset = 0
+        return .Some(Raw { form:part,level,bytes })
+    }
+    if !part.stream.ends_with(".resS") || part.stream.contains("/") || part.stream.contains("\\") { return .None }
+    let .Some(bytes) = read_part("$data/${part.stream}",part.offset,part.size) else { return .None }
+    part.offset = 0
+    .Some(Raw { form:part,level,bytes })
+}
+
+pub fn decode_raw(r:Raw) -> Vec<u32> fails { std.Malformed } {
+    if r.form.format == 28 || r.form.format == 29 { return forest.unity.crunched(r.form,r.bytes,r.level)? }
+    forest.unity.texels(r.form,r.bytes)?
+}
+
+/// The TrueType files of an archive's fonts, in the order asked for. Short when one is missing.
+pub fn shelf_fonts(mut s:Shelf,archive:str,names:[str]) -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let out:Vec<Vec<u8>> = []
+    let .Some(at) = shelf_open(mut s,archive) else { return out }
+    for name in names {
+        for r in s.ledgers[at].rows {
+            if r.class != 128 { continue }
+            let .Some(body) = read_part(shelf_file(s,at),r.offset,r.size) else { continue }
+            let found:Option<Option<Vec<u8>>> = try forest.unity.piece_font(forest.unity.piece(s.ledgers[at],r,body),name)
+            if found is .Some(hit) { if hit is .Some(f) { out.push(f); break } }
+        }
+    }
+    out
+}
+
+test "a shelf refuses names outside the installation's own archives" {
+    let s = shelf("/nowhere")
+    provide { std.sys.Host } {
+        assert shelf_open(mut s,"../level1").is_none()
+        assert shelf_open(mut s,"level1").is_none() && s.names.is_empty()
+    }
+}
+
+test "a texture held in its object is cut to one size" {
+    let form = forest.unity.Texture { width:2,height:1,format:4,mips:2,offset:1,size:12,stream:"" }
+    let held:Vec<u8> = [9,1,2,3,4,5,6,7,8,10,11,12,13]
+    provide { std.sys.Host } {
+        let .Some(r) = read_raw("/nowhere",Plate { form,held },1) else { fail std.Malformed { at:0 } }
+        assert decode_raw(r)? == [0x0d0c0b0a]
+        let odd = forest.unity.Texture { width:1,height:1,format:4,mips:1,offset:0,size:4,stream:"../x.resS" }
+        assert read_raw("/nowhere",Plate { form:odd,held:[] },0).is_none()
+    }
+}

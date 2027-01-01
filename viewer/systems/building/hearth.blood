@@ -1,0 +1,122 @@
+namespace viewer
+
+// Fires: lighting, feeding, cooking and eating, as the original's Fire2 and Cook do by keys.
+
+// How near a fire its flames move the picture, and how often.
+const FLICKER_NEAR:f32 = 40.0
+const FLICKER_EVERY:f32 = 0.12
+
+/// Every fire burns on, near or far. True when one changed. Flickering alone asks only for the flames again.
+fn burn_fires(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    let moved = false
+    let lit = false
+    let gone:Option<u64> = .None
+    let eye = g.session.eye.pos
+    for i in 0..g.building.all.len() {
+        if !g.building.all[i].lot.done { continue }
+        for k in 0..g.building.all[i].lot.meals.len() { if g.building.all[i].lot.flame.lit || !is_hearth(g,i) { g.building.all[i].lot.meals[k].age += dt } }
+        let .Some(h) = forest.rules.hearth_of(g.building.all[i].lot.kind) else { continue }
+        let was = g.building.all[i].lot.flame.lit
+        match forest.rules.burn_down(mut g.building.all[i].lot.flame,h,g.building.rain,dt) { .Goes => {}, .Out => { moved = true }, .Falls => { gone = .Some(i) } }
+        let to = g.building.all[i].spot.sub(eye)
+        // Behind the player nobody sees it flicker.
+        lit = lit || was && to.length() < FLICKER_NEAR && to.dot(flat_ahead(g)) > -g.building.all[i].reach
+    }
+    if gone is .Some(i) { drop_stead(mut ui,mut g,i); return true }
+    if moved { show_ghosts(mut ui,g) }
+    if !lit { return moved }
+    g.building.flicker += dt
+    if g.building.flicker < FLICKER_EVERY { return moved }
+    g.building.flicker = 0.0
+    show_flames(mut ui,g)
+    ui.cards[0].ghosts.again = true
+    moved
+}
+
+fn is_hearth(g:Game,i:u64) -> bool { forest.rules.hearth_of(g.building.all[i].lot.kind).is_some() }
+
+/// Whether a burning fire warms the player.
+fn near_fire(g:Game) -> bool {
+    let p = forest.host.feet(g.session)
+    for s in g.building.all {
+        let .Some(h) = forest.rules.hearth_of(s.lot.kind) else { continue }
+        if s.lot.done && s.lot.flame.lit && s.up.at.transform(be.core.Vec3.ZERO).sub(p).length() < h.warm { return true }
+    }
+    false
+}
+
+/// Food on a fire or a rack that is ready to be eaten, burnt or not.
+fn ready_meal(l:forest.host.Lot,rack:bool) -> Option<u64> {
+    for k in 0..l.meals.len() { if forest.rules.cooked(l.meals[k].age,rack) is .Raw { continue }; return .Some(k) }
+    .None
+}
+
+/// How much lies on a fire or a rack at once. A guess: the original has no count, only room.
+const MEALS_MOST:u64 = 4
+
+fn use_fire(mut ui:Ui,mut g:Game,i:u64,dt:f32) -> bool {
+    let .Some(h) = forest.rules.hearth_of(g.building.all[i].lot.kind) else { return false }
+    if !g.building.all[i].lot.flame.lit {
+        let meal = ready_meal(g.building.all[i].lot,false)
+        if meal is .Some(k) && held_long(mut g,ACT_TAKE,dt) { return eat_meal(mut ui,mut g,i,k,false) }
+        if (meal.is_none() && held_long(mut g,ACT_TAKE,dt)) || take_press(mut g,bit(ACT_LIGHTER)) {
+            forest.rules.light_fire(mut g.building.all[i].lot.flame)
+            g.building.all[i].lot.charred = true
+            play_cue(mut ui,.LightFire)
+            show_stead(mut ui,mut g,i)
+            show_ghosts(mut ui,g)
+            return true
+        }
+        return g.building.held > 0.0
+    }
+    if ready_meal(g.building.all[i].lot,false) is .Some(k) && held_long(mut g,ACT_TAKE,dt) { return eat_meal(mut ui,mut g,i,k,false) }
+    if h.cooks { choose_food(mut g,true) } else { g.building.food = 0 }
+    if !take_press(mut g,bit(ACT_CRAFT)) { return false }
+    if g.building.food != 0 { return lay_meal(mut ui,mut g,i) }
+    // The next leaf isn't taken from the bag before the fire can have it.
+    if !has_item(g,forest.rules.LEAF) { return false }
+    let luck = g.building.all[i].lot.flame.fed*7+i*5+3
+    if !forest.rules.feed_fire(mut g.building.all[i].lot.flame,luck) { return false }
+    play_cue(mut ui,.AddPiece)
+    forest.rules.spend_one(mut g.bag,forest.rules.LEAF)
+}
+
+/// The rotate key goes through the food the player has; on a fire a leaf comes after the last.
+fn choose_food(mut g:Game,leaf:bool) {
+    let has:[bool;8] = [false;8]
+    for k in 0..8 { has[k] = has_item(g,forest.rules.RAW_FOOD[k]) }
+    let now = g.building.food
+    if now != 0 && !has_item(g,now) { g.building.food = 0 }
+    if leaf {
+        if !take_press(mut g,bit(ACT_ROTATE)) { return }
+        let next = forest.rules.next_food(now,has) ?? 0
+        g.building.food = if now != 0 && at_food(next) <= at_food(now) { 0 } else { next }
+        return
+    }
+    if g.building.food == 0 || take_press(mut g,bit(ACT_ROTATE)) { g.building.food = forest.rules.next_food(now,has) ?? 0 }
+}
+
+fn at_food(item:u64) -> u64 { for k in 0..8 { if forest.rules.RAW_FOOD[k] == item { return k } }; 0 }
+
+fn lay_meal(mut ui:Ui,mut g:Game,i:u64) -> bool {
+    let item = g.building.food
+    if item == 0 || g.building.all[i].lot.meals.len() >= MEALS_MOST || !forest.rules.spend_one(mut g.bag,item) { return false }
+    g.building.all[i].lot.meals.push(forest.host.Meal { item })
+    play_cue(mut ui,.Drop)
+    true
+}
+
+fn eat_meal(mut ui:Ui,mut g:Game,i:u64,k:u64,rack:bool) -> bool {
+    let m = g.building.all[i].lot.meals[k]
+    if !forest.rules.eat_cooked(mut g.vitals,m.item,forest.rules.cooked(m.age,rack),rack) { return false }
+    let left:Vec<forest.host.Meal> = []
+    for j in 0..g.building.all[i].lot.meals.len() { if j != k { left.push(g.building.all[i].lot.meals[j]) } }
+    g.building.all[i].lot.meals = left
+    // An arm or a leg leaves its bone.
+    if (m.item == 90 || m.item == 47) && ui.mat is .Some(mat) { let _ = forest.rules.gain_item(mat.scene.catalog,mut g.bag,178,1) }
+    play_cue(mut ui,.Eat)
+    true
+}
+
+/// The flames want drawing again, and nothing else may.
+fn flames_wait(ui:Ui) -> bool { !ui.cards.is_empty() && ui.cards[0].ghosts.again }

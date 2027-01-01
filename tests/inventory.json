@@ -1,0 +1,17 @@
+{
+  "rules": [
+    {"item":1,"limit":4,"slot":0},
+    {"item":2,"limit":1,"slot":1}
+  ],
+  "events": [
+    {"action":"collect","item":1,"amount":4,"costs":[]},
+    {"action":"craft","item":2,"amount":1,"costs":[{"item":1,"quantity":2}]},
+    {"action":"craft","item":2,"amount":1,"costs":[{"item":1,"quantity":2}]},
+    {"action":"equip","item":2,"amount":1,"costs":[]},
+    {"action":"store","item":2,"amount":1,"costs":[]},
+    {"action":"equip","item":2,"amount":1,"costs":[]},
+    {"action":"retrieve","item":2,"amount":1,"costs":[]},
+    {"action":"equip","item":2,"amount":1,"costs":[]},
+    {"action":"consume","item":1,"amount":1,"costs":[]}
+  ]
+}

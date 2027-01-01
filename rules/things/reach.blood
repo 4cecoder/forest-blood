@@ -1,0 +1,147 @@
+namespace forest.rules
+
+// What the player can take from where they stand: the original's `Grabber`, a box that hangs before the camera.
+
+/// The box's middle and half its sides in the camera's own directions: right, up, ahead. From the player prefab.
+const GRAB_AT:[f32;3] = [0.0263,-0.3196,3.5293]
+const GRAB_HALF:[f32;3] = [0.7074,0.5,3.10915]
+
+/// Something that can be taken: a ball in the world.
+@derive(Copy)
+pub struct Ball { pub at:be.core.Vec3, pub reach:f32 }
+
+/// The camera's place and its directions, each one long.
+@derive(Copy)
+pub struct Gaze { pub at:be.core.Vec3, pub right:be.core.Vec3, pub up:be.core.Vec3, pub ahead:be.core.Vec3 }
+
+/// The ball in reach whose middle is nearest the middle of the box. `gone` are out of the question.
+pub fn in_reach(g:Gaze,balls:Vec<Ball>,gone:Vec<bool>) -> Option<u64> {
+    let best:Option<u64> = .None
+    let least:f32 = 0.0
+    for i in 0..balls.len() {
+        if gone[i] { continue }
+        let d = balls[i].at.sub(g.at)
+        // Far things, which are nearly all, need no more than this.
+        if d.length() > 7.0+balls[i].reach { continue }
+        let p:[f32;3] = [d.dot(g.right)-GRAB_AT[0],d.dot(g.up)-GRAB_AT[1],d.dot(g.ahead)-GRAB_AT[2]]
+        let out:f32 = 0.0
+        let away:f32 = 0.0
+        for k in 0..3 {
+            let over = be.core.max(be.core.abs(p[k])-GRAB_HALF[k],0.0)
+            out += over*over
+            away += p[k]*p[k]
+        }
+        if out > balls[i].reach*balls[i].reach || best.is_some() && away >= least { continue }
+        best = .Some(i)
+        least = away
+    }
+    best
+}
+
+/// Whether food or medicine is used where it lies. The stats are the original's PlayerStatCondition: 0 stamina, 1 health,
+/// 2 energy, 3 armour, 4 fullness (0 to 1), 5 battery, 7 where health is heading; what this game doesn't know never holds.
+pub fn wants(v:Vitals,p:forest.unity.Pickup) -> bool {
+    if p.needs.is_empty() { return true }
+    for n in p.needs {
+        let have:Option<f64> = match n.stat { 0 => .Some(v.stamina.to_f64()), 1 => .Some(v.health.to_f64()), 2 => .Some(v.energy.to_f64()), 3 => .Some(armor_of(v).to_f64()), 4 => .Some(v.fullness.to_f64()), 5 => .Some(v.battery.to_f64()), 7 => .Some(v.goal.to_f64()), _ => .None }
+        let good = if have is .Some(h) { match n.op { 0 => h > n.value, 1 => h >= n.value, 2 => h == n.value, 3 => h <= n.value, 4 => h < n.value, _ => h != n.value } } else { false }
+        if good != p.every { return good }
+    }
+    p.every
+}
+
+/// How many of something lie at a spot: the same each time in one game. The original leaves out the larger number.
+pub fn amount_of(game:u64,spot:u64,least:u64,most:u64) -> u64 {
+    if most <= least { return least }
+    least+be.core.hash_end(be.core.hash_word(be.core.hash_word(be.core.HASH_START,game),spot))%(most-least)
+}
+
+/// Notes on what was just taken, or couldn't be: five of each kind at most, and one for each item.
+@derive(Copy)
+pub struct Note { pub item:u64, pub count:u64, pub full:bool, pub until:f64 }
+
+/// Seconds that a note stays, from HudGui.ToggleGotItemHud and ToggleFullCapacityHud.
+const GOT_FOR:f64 = 2.0
+const FULL_FOR:f64 = 5.0
+const NOTES:u64 = 5
+
+pub fn add_note(mut notes:Vec<Note>,item:u64,count:u64,full:bool,now:f64) {
+    let until = now+(if full { FULL_FOR } else { GOT_FOR })
+    let same:u64 = 0
+    for i in 0..notes.len() {
+        if notes[i].full != full { continue }
+        if notes[i].item == item { notes[i].count += count; notes[i].until = until; return }
+        same += 1
+    }
+    if same < NOTES { notes.push(Note { item,count,full,until }) }
+}
+
+/// Drop the notes whose time is over. True if there were any.
+pub fn end_notes(mut notes:Vec<Note>,now:f64) -> bool {
+    let left:Vec<Note> = []
+    for n in notes { if n.until > now { left.push(n) } }
+    let any = left.len() != notes.len()
+    notes = left
+    any
+}
+
+priv fn ball(x:f32,y:f32,z:f32) -> Ball { Ball { at:be.core.Vec3.new(x,y,z),reach:0.5 } }
+priv fn ahead() -> Gaze { Gaze { at:be.core.Vec3.ZERO,right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:be.core.Vec3.new(0.0,0.0,1.0) } }
+
+test "the reach ends where the original's box does" {
+    let free:Vec<bool> = [false]
+    // 6.638 ahead is the box's far side, and the ball adds its half metre.
+    assert in_reach(ahead(),[ball(0.0,-0.3,7.1)],free) == .Some(0) && in_reach(ahead(),[ball(0.0,-0.3,7.2)],free).is_none()
+    assert in_reach(ahead(),[ball(1.2,-0.3,3.0)],free) == .Some(0) && in_reach(ahead(),[ball(1.3,-0.3,3.0)],free).is_none()
+    assert in_reach(ahead(),[ball(0.0,0.6,3.0)],free) == .Some(0) && in_reach(ahead(),[ball(0.0,0.75,3.0)],free).is_none()
+    assert in_reach(ahead(),[ball(0.0,0.0,-1.0)],free).is_none()
+}
+
+test "a corner is rounded: touching needs the ball, not its box" {
+    assert in_reach(ahead(),[ball(1.2,0.6,3.0)],[false]).is_none()
+}
+
+test "the nearest to the box's middle wins, and what is gone doesn't count" {
+    let balls:Vec<Ball> = [ball(0.0,-0.3,1.0),ball(0.1,-0.3,3.4),ball(0.0,-0.3,5.5)]
+    assert in_reach(ahead(),balls,[false,false,false]) == .Some(1)
+    assert in_reach(ahead(),balls,[false,true,false]) == .Some(2)
+    assert in_reach(ahead(),balls,[true,true,true]).is_none() && in_reach(ahead(),[],[]).is_none()
+}
+
+test "looking away turns the box with the eye" {
+    let g = Gaze { at:be.core.Vec3.new(10.0,0.0,0.0),right:be.core.Vec3.new(0.0,0.0,-1.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:be.core.Vec3.new(1.0,0.0,0.0) }
+    assert in_reach(g,[ball(13.0,0.0,0.0)],[false]) == .Some(0) && in_reach(g,[ball(10.0,0.0,3.0)],[false]).is_none()
+}
+
+test "notes add up, stay as long as the original's and stop at five" {
+    let notes:Vec<Note> = []
+    add_note(mut notes,109,1,false,10.0)
+    add_note(mut notes,109,2,false,11.0)
+    assert notes.len() == 1 && notes[0].count == 3
+    assert !end_notes(mut notes,12.9) && end_notes(mut notes,13.0) && notes.is_empty()
+    for i in 0..7 { add_note(mut notes,i,1,false,0.0) }
+    add_note(mut notes,0,0,true,0.0)
+    assert notes.len() == 6
+    assert end_notes(mut notes,4.0) && notes.len() == 1 && notes[0].full
+}
+
+test "medicine is used at once only when health is low, and plane food always" {
+    let none = forest.unity.Link { file:0,path:"0" }
+    let p = forest.unity.Pickup { owner:none.clone(),enabled:true,item:49,least:1,most:1,extra:[],target:none,presses:0,stays_in_bag:false,gone_if_full:false,gone_if_owned:false,endless:false,edible:true,every:false,needs:[] }
+    assert wants(Vitals {},p)
+    p.needs = [forest.unity.Need { stat:1,op:4,value:20.0 }]
+    assert !wants(Vitals { health:20.0 },p) && wants(Vitals { health:19.0 },p)
+    p.needs.push(forest.unity.Need { stat:2,op:4,value:50.0 })
+    assert wants(Vitals { health:90.0,energy:10.0 },p)
+    p.every = true
+    assert !wants(Vitals { health:90.0,energy:10.0 },p) && wants(Vitals { health:10.0,energy:10.0 },p)
+    p.needs = [forest.unity.Need { stat:6,op:4,value:50.0 }]
+    assert !wants(Vitals {},p)
+}
+
+test "a spot's number stays the same in one game and within its range" {
+    let seen:[u64;8] = [0;8]
+    for i in 0..200 { let n = amount_of(9,i,1,5); assert n == amount_of(9,i,1,5) && n >= 1 && n < 5; seen[n] += 1 }
+    for n in 1..5 { assert seen[n] > 20 }
+    assert amount_of(9,1,5,5) == 5
+}

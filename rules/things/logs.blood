@@ -1,0 +1,55 @@
+namespace forest.rules
+
+// Logs on the shoulder: two at most, with nothing in the hands meanwhile (LogControler).
+
+pub const LOGS_MOST:u64 = 2
+
+pub struct Shoulder {
+    pub logs:u64 = 0,
+    /// What the hands held before the first log, to be taken up again after the last.
+    pub before:Vec<u64> = []
+}
+
+/// Take a log up. False when there's no room, and the log stays where it lies.
+pub fn lift_log(mut h:Shoulder,mut s:Satchel) -> bool {
+    if h.logs >= LOGS_MOST { return false }
+    if h.logs == 0 {
+        h.before = []
+        for slot in [0u64,1u64] { if in_slot(s,slot) is .Some(item) { h.before.push(item); let _ = put_away(mut s,slot) } }
+    }
+    h.logs += 1
+    true
+}
+
+/// Put one down, or use it up in a building. False when there is none.
+pub fn drop_log(mut h:Shoulder,c:Catalog,mut s:Satchel) -> bool {
+    if h.logs == 0 { return false }
+    h.logs -= 1
+    if h.logs == 0 { for item in h.before { let _ = take_up(c,mut s,item) }; h.before = [] }
+    true
+}
+
+test "two logs fill the shoulder, empty the hands, and give them back" {
+    let c = sample_catalog()
+    let s = Satchel {}
+    let _ = gain_item(c,mut s,3,1)
+    let _ = gain_item(c,mut s,5,1)
+    assert take_up(c,mut s,3) && take_up(c,mut s,5)
+    let h = Shoulder {}
+    assert lift_log(mut h,mut s) && in_slot(s,0).is_none() && in_slot(s,1).is_none() && count_of(s.owned,3) == 1
+    assert lift_log(mut h,mut s) && !lift_log(mut h,mut s) && h.logs == 2
+    assert drop_log(mut h,c,mut s) && in_slot(s,0).is_none()
+    assert drop_log(mut h,c,mut s) && in_slot(s,0) == .Some(3) && in_slot(s,1) == .Some(5)
+    assert !drop_log(mut h,c,mut s)
+}
+
+test "a tool that is gone by then isn't taken up again" {
+    let c = sample_catalog()
+    let s = Satchel {}
+    let _ = gain_item(c,mut s,3,1)
+    assert take_up(c,mut s,3)
+    let h = Shoulder {}
+    assert lift_log(mut h,mut s)
+    s.owned = []
+    assert drop_log(mut h,c,mut s) && in_slot(s,0).is_none()
+}

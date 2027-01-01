@@ -1,0 +1,171 @@
+namespace viewer
+
+// The title menu, and the screens that open over a game.
+
+/// What to do once the title menu closes.
+@derive(Copy)
+enum Start { Leave, Swap, Begin { mode:forest.host.Mode, shared:bool }, Resume { shared:bool, slot:u64 } }
+
+@derive(Copy)
+struct TitleState { place:forest.host.MenuPlace = forest.host.MenuPlace {}, tab:u64 = 0, sel:u64 = 0 }
+
+// Run the title screens until something outside them is chosen. None when the backdrop is ready or must be redrawn.
+fn title_round(mut ui:Ui,mut m:TitleState,done:std.sync.Atomic<bool>,waiting:bool) -> Option<Start>
+    needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let was:Vec<Spot> = []
+    loop {
+        let saves = if m.place.screen is .Slots { read_saves(mut ui,m.place.shared) } else { [] }
+        let spots = menu_spots(m.place,m.tab,ui.set,saves,ui_wide(ui))
+        date_cards(mut spots,saves)
+        let logo:f32 = if m.place.screen is .Options { DIMMED } else { 42.0 }
+        let a = ask(mut ui,spots,was,logo,mut m.sel,done,waiting)
+        was = []
+        if a.event != "" { return .None }
+        answer_noise(mut ui,a.act)
+        if settle(mut ui,a) { continue }
+        match a.act {
+            .Quit => { return .Some(.Leave) }
+            .Play { mode } => { return .Some(.Begin { mode,shared:m.place.shared }) }
+            .Load { slot } => { return .Some(.Resume { shared:m.place.shared,slot }) }
+            .Tab { tab } => { m.tab = tab; m.sel = tab }
+            .Back if m.place.screen is .Title => { m.sel = spots.len()-1 }
+            _ => {
+                let next = forest.host.menu_follow(m.place,a.act)
+                if next != m.place {
+                    was = spots
+                    m.place = next
+                    m.sel = 0
+                    m.tab = 0
+                }
+            }
+        }
+    }
+}
+
+fn run_title(mut ui:Ui,data:str) -> Start needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let m = TitleState {}
+    // Coming back from a game finds the cave as it was left, if the window is still the same size.
+    let drawn:(u64,u64) = if !ui.cave.is_empty() && ui.cave_w == ui.w && ui.cave.len() == ui.w*ui.h { (ui.w,ui.h) } else { (0,0) }
+    ui.back = if drawn.0 > 0 { ui.cave.clone() } else { [] }
+    ui.born = std.sys.Clock.now()
+    loop {
+        let w = ui.w
+        let h = ui.h
+        if drawn == (w,h) {
+            let never = std.sync.Atomic.new(false)
+            if title_round(mut ui,mut m,never,false) is .Some(start) { return start }
+            if ui.live.due { return .Swap }
+            continue
+        }
+        // The cave takes a moment to load, so the menu works over black meanwhile.
+        let done = std.sync.Atomic.new(false)
+        let (chosen,picture) = scope {
+            let job = fork {
+                let p = forest.host.title_picture(data,w,h)
+                done.store(true,.Release)
+                p
+            }
+            let c = title_round(mut ui,mut m,done,true)
+            // Resized: go on answering until the old picture is done, or the desktop calls the game stuck.
+            while c.is_none() && !done.load(.Acquire) { c = title_round(mut ui,mut m,done,true) }
+            (c,std.tasks.Task.join_ok(move job))
+        }
+        drawn = (w,h)
+        if picture is .Some(p) {
+            let first = ui.back.is_empty()
+            if p.len() == ui.t.color.len() {
+                ui.cave = p.clone()
+                ui.cave_w = w
+                ui.back = p.clone()
+                if first { ui.born = std.sys.Clock.now() }
+            }
+        }
+        if chosen is .Some(start) { return start }
+        if ui.live.due { return .Swap }
+    }
+}
+
+/// Keep a picture of the game behind a screen: darker towards the left, where the words are.
+fn hold_frame(mut ui:Ui,dim:f32) {
+    ui.back = Vec.with_capacity<u32>(ui.t.color.len())
+    for k in 0..ui.t.color.len() {
+        let x = (k%ui.w).to_f32()/ui.w.to_f32()
+        ui.back.push(mix(ui.t.color[k],0xff000000,share(be.core.max(dim,0.92-x*1.1))))
+    }
+    ui.born = 0
+}
+
+// The same loop for every screen over a game. Resizes only rebuild the spots.
+fn over(mut ui:Ui,spots:Vec<Spot>,logo:f32,mut sel:u64) -> Answer needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let never = std.sync.Atomic.new(false)
+    let a = ask(mut ui,spots,[],logo,mut sel,never,false)
+    if a.event == "" { answer_noise(mut ui,a.act) }
+    a
+}
+
+fn run_options(mut ui:Ui) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let tab:u64 = 0
+    let sel:u64 = 0
+    loop {
+        let a = over(mut ui,option_spots(tab,ui.set,PAUSE_LEFT),DIMMED,mut sel)
+        if a.event != "" || settle(mut ui,a) { continue }
+        match a.act {
+            .Quit => { return false }
+            .Tab { tab:next } => { tab = next; sel = next }
+            .Back => { return true }
+            _ => {}
+        }
+    }
+}
+
+@derive(Copy)
+enum Pause { Resume, Title, Leave }
+
+fn run_pause(mut ui:Ui) -> Pause needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    hold_frame(mut ui,0.35)
+    let sel:u64 = 0
+    loop {
+        let a = over(mut ui,pause_spots(),117.0,mut sel)
+        match a.act {
+            .Resume | .Back => { return .Resume }
+            .Menu => { return .Title }
+            .Quit => { return .Leave }
+            .Go { .. } => { if !run_options(mut ui) { return .Leave } }
+            _ => {}
+        }
+    }
+}
+
+@derive(Copy)
+enum Slot { None, Close, Use { slot:u64 } }
+
+/// Choose a slot to save into or to load from. Saving over another game asks first.
+fn run_slots(mut ui:Ui,shared:bool,saving:bool,own:Option<u64>) -> Slot needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    hold_frame(mut ui,0.8)
+    let sel:u64 = (own ?? 0)+1
+    loop {
+        let saves = read_saves(mut ui,shared)
+        let spots = save_spots(saves,shared,saving,ui_wide(ui))
+        date_cards(mut spots,saves)
+        let a = over(mut ui,spots,BARE,mut sel)
+        match a.act {
+            .Quit => { return .Close }
+            .Back => { return .None }
+            .Load { slot } => { return .Use { slot } }
+            .Save { slot } => {
+                if saves[slot].is_none() || own == .Some(slot) { return .Use { slot } }
+                let pick:u64 = 1
+                loop {
+                    let b = over(mut ui,overwrite_spots(ui_wide(ui)),BARE,mut pick)
+                    match b.act {
+                        .Yes => { return .Use { slot } }
+                        .Quit => { return .Close }
+                        .Back => { break }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,42 @@
+namespace forest.host
+
+// The land: its heights, its grounds and how they lie.
+
+pub struct Land { pub side:u64, pub cell:f32, pub tall:f32, pub origin:be.core.Vec3, pub heights:Vec<u16>, pub layers:[i64;8], pub shares:[i64;2], pub tint:i64, pub tiles:f32 }
+
+fn sample_land(l:Land,i:u64,k:u64) -> f32 { l.heights[i*l.side+k].to_f32() }
+
+/// Height of the ground in metres, or nothing off the map's edge.
+pub fn ground_height(l:Land,x:f32,z:f32) -> Option<f32> {
+    let fx = (x-l.origin.x)/l.cell
+    let fz = (z-l.origin.z)/l.cell
+    let last = (l.side-1).to_f32()
+    if !(fx >= 0.0 && fz >= 0.0 && fx < last && fz < last) { return .None }
+    let i = fx.to_u64()
+    let k = fz.to_u64()
+    let u = fx-i.to_f32()
+    let v = fz-k.to_f32()
+    let low = sample_land(l,i,k)*(1.0-v)+sample_land(l,i,k+1)*v
+    let high = sample_land(l,i+1,k)*(1.0-v)+sample_land(l,i+1,k+1)*v
+    .Some(l.origin.y+(low*(1.0-u)+high*u)*l.tall/32768.0)
+}
+
+fn read_land(s:Stock,mut w:Work,c:Cast) fails { std.Malformed } {
+    let .Some(k) = s.names.lookup("sharedassets2.assets") else { fail std.Malformed { at:2 } }
+    for e in s.crates[k].dir.entries {
+        if e.class_id != 156 { continue }
+        let h = forest.unity.heights(s.crates[k].bytes,e)?
+        w.out.land.side = h.side
+        w.out.land.cell = h.scale[0].to_f32()
+        w.out.land.tall = h.scale[1].to_f32()
+        w.out.land.heights = h.values
+    }
+    if w.out.land.side == 0 { fail std.Malformed { at:3 } }
+    if named(c.scene,"MainTerrain") is .Some(id) { if c.owners.lookup(id) is .Some(i) { w.out.land.origin = c.matrices[i].transform(be.core.Vec3.ZERO) } }
+    // The eight grounds of the original's own land material, and its two maps of where each lies.
+    let grounds:[str;8] = ["1042","613","493","1050","1017","778","709","883"]
+    for i in 0..8 { w.out.land.layers[i] = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:grounds[i].clone() }) }
+    w.out.land.shares[0] = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:"378" })
+    w.out.land.shares[1] = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:"1145" })
+    w.out.land.tint = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:"921" })
+}

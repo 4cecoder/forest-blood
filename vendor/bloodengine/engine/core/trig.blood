@@ -1,0 +1,140 @@
+/// sin, cos and tan with the same bits on every machine: computed in f64 with nothing but
+/// + - * /, in a fixed order. Good to about 1 ulp of f32. Infinities and NaN give NaN.
+/// Ported from PurrNet Cheetah, engine/src/math.c (MIT). Don't reorder the arithmetic.
+namespace be.core
+
+pub const TAU: f32 = 6.2831855
+
+/// The first 33 bits of pi/2, then the rest of it.
+priv const PIO2_1: u64 = 0x3ff921fb54400000
+priv const PIO2_1T: u64 = 0x3dd0b4611a626331
+priv const PIO2: u64 = 0x3ff921fb54442d18
+priv const PI_D: u64 = 0x400921fb54442d18
+priv const TWO_OVER_PI: u64 = 0x3fe45f306dc9c883
+
+/// Bits of 2/pi after the binary point.
+priv const TWO_OVER_PI_BITS: [u32; 10] = [
+    0xa2f9836e, 0x4e441529, 0xfc2757d1, 0xf534ddc0, 0xdb629599,
+    0x3c439041, 0xfe5163ab, 0xdebbc561, 0xb7246e3a, 0x424dd2e0,
+]
+
+/// x = quadrant * pi/2 + r, with r in [-pi/4, pi/4].
+@derive(Copy)
+priv struct Reduced { quadrant: u32, r: f64 }
+
+/// The 32 bits of 2/pi that start `offset` bits after the binary point.
+priv fn two_over_pi_at(offset: u32) -> u64 {
+    let word = (offset / 32).to_u64()
+    let pair = (TWO_OVER_PI_BITS[word].to_u64() << 32) | TWO_OVER_PI_BITS[word + 1].to_u64()
+    (pair >> (32 - offset % 32)) & 0xffffffff
+}
+
+/// Payne-Hanek, for x of 2^19 and up: exact integer arithmetic on the f32's mantissa and a
+/// 96-bit window of 2/pi.
+@overflow(wrap)
+priv fn reduce_large(ax: f32) -> Reduced {
+    let u = ax.to_bits()
+    let e = (u >> 23).to_i32() - 150
+    let m = ((u & 0x7fffff) | 0x800000).to_u64()
+    let first = std.num.max(e - 1, 1)
+    let from = (first - 1).to_u32()
+    let p0 = m * two_over_pi_at(from)
+    let p1 = m * two_over_pi_at(from + 32)
+    let p2 = m * two_over_pi_at(from + 64)
+    let lo = p2 + (p1 << 32)
+    let hi = p0 + (p1 >> 32) + (if lo < p2 { 1 } else { 0 })
+    let f = (first + 95 - e).to_u64()
+    let k = 128 - f
+    let fraction = (hi << k) | (lo >> (64 - k))
+    let r = fraction.to_i64().to_f64() * (1.0 / 18446744073709551616.0) * std.f64.from_bits(PIO2)
+    Reduced { quadrant: ((hi >> (f - 64)) + (fraction >> 63)).to_u32() & 3, r }
+}
+
+priv fn reduce(x: f32) -> Reduced {
+    let ax = x.abs()
+    if ax <= 0.785398 { return Reduced { quadrant: 0, r: x.to_f64() } }
+    let out = if ax < 524288.0 {
+        let magic: f64 = 6755399441055744.0
+        let k = (ax.to_f64() * std.f64.from_bits(TWO_OVER_PI) + magic) - magic
+        Reduced { quadrant: k.to_u32() & 3, r: (ax.to_f64() - k * std.f64.from_bits(PIO2_1)) - k * std.f64.from_bits(PIO2_1T) }
+    } else {
+        reduce_large(ax)
+    }
+    if x < 0.0 { Reduced { quadrant: (4 - out.quadrant) & 3, r: -out.r } } else { out }
+}
+
+priv fn sin_kernel(r: f64) -> f64 {
+    let r2 = r * r
+    let p = 1.0 / 6227020800.0 + r2 * (-1.0 / 1307674368000.0)
+    p = -1.0 / 39916800.0 + r2 * p
+    p = 1.0 / 362880.0 + r2 * p
+    p = -1.0 / 5040.0 + r2 * p
+    p = 1.0 / 120.0 + r2 * p
+    p = -1.0 / 6.0 + r2 * p
+    r + r * r2 * p
+}
+
+priv fn cos_kernel(r: f64) -> f64 {
+    let r2 = r * r
+    let p = -1.0 / 87178291200.0 + r2 * (1.0 / 20922789888000.0)
+    p = 1.0 / 479001600.0 + r2 * p
+    p = -1.0 / 3628800.0 + r2 * p
+    p = 1.0 / 40320.0 + r2 * p
+    p = -1.0 / 720.0 + r2 * p
+    p = 1.0 / 24.0 + r2 * p
+    p = -1.0 / 2.0 + r2 * p
+    1.0 + r2 * p
+}
+
+pub fn sin(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return std.f32.NAN }
+    let a = reduce(x)
+    let v = if (a.quadrant & 1) == 0 { sin_kernel(a.r) } else { cos_kernel(a.r) }
+    (if a.quadrant >= 2 { -v } else { v }).to_f32()
+}
+
+pub fn cos(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return std.f32.NAN }
+    let a = reduce(x)
+    let v = if (a.quadrant & 1) == 0 { cos_kernel(a.r) } else { sin_kernel(a.r) }
+    (if a.quadrant == 1 || a.quadrant == 2 { -v } else { v }).to_f32()
+}
+
+pub fn tan(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return std.f32.NAN }
+    let a = reduce(x)
+    let s = sin_kernel(a.r)
+    let c = cos_kernel(a.r)
+    (if (a.quadrant & 1) != 0 { -c / s } else { s / c }).to_f32()
+}
+
+priv fn atan_d(x: f64) -> f64 {
+    let t = x.abs()
+    let invert = t > 1.0
+    if invert { t = 1.0 / t }
+    // Two halvings bring t below tan(pi/16), where the series converges fast.
+    t = t / (1.0 + std.f64.sqrt(1.0 + t * t))
+    t = t / (1.0 + std.f64.sqrt(1.0 + t * t))
+    let t2 = t * t
+    let p: f64 = 1.0 / 23.0
+    p = 1.0 / 21.0 - t2 * p
+    p = 1.0 / 19.0 - t2 * p
+    p = 1.0 / 17.0 - t2 * p
+    p = 1.0 / 15.0 - t2 * p
+    p = 1.0 / 13.0 - t2 * p
+    p = 1.0 / 11.0 - t2 * p
+    p = 1.0 / 9.0 - t2 * p
+    p = 1.0 / 7.0 - t2 * p
+    p = 1.0 / 5.0 - t2 * p
+    p = 1.0 / 3.0 - t2 * p
+    p = 1.0 - t2 * p
+    let a = 4.0 * (t * p)
+    if invert { a = std.f64.from_bits(PIO2) - a }
+    if is_negative(x) { -a } else { a }
+}
+
+/// Tells -0 from 0.
+priv fn is_negative(x: f64) -> bool { (x.to_bits() >> 63) != 0 }
+
+/// The angle of the point (x, y), from -pi to pi, with C's answers for zeros and infinities.
+pub fn atan2(y: f32, x: f32) -> f32 { atan2_d(y.to_f64(), x.to_f64()).to_f32() }

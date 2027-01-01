@@ -1,0 +1,321 @@
+namespace viewer
+
+// The survival book over a game: turn its pages with the links at their feet, the bookmarks or the arrow keys.
+
+struct Book { scene:forest.host.BookScene, faces:Map<u64,Face>, letters:Map<u64,Letter> = Map.new<u64,Letter>(),
+    /// The plan that was chosen to be built; closes the book.
+    chosen:Option<u64> = .None }
+@derive(Copy)
+struct Letter { picture:u32, step:f32 }
+
+// Letters are kept at one size, with smaller copies, and laid on the page like any picture.
+const LETTER_SIDE:u64 = 128
+const LETTER_EM:f32 = 80.0
+const LETTER_LEFT:i32 = 12
+const LETTER_BASE:i32 = 94
+
+fn open_pages(data:str) -> Option<Book> needs { std.sys.Fs } {
+    let .Some(scene) = forest.host.open_book(data) else { return .None }
+    let faces = Map.new<u64,Face>()
+    for f in scene.fonts { if open_face(f.file.clone()) is .Some(face) { faces.insert(f.id,face) } }
+    .Some(Book { scene,faces })
+}
+
+fn letter(mut b:Book,font:u64,code:u32) -> Option<Letter> {
+    let key = (font << 32) | code.to_u64()
+    if b.letters.lookup(key) is .Some(l) { return .Some(l) }
+    let .Some(f) = b.faces.get_view(font) else { return .None }
+    let g = make_glyph(f,code.to_u64(),LETTER_EM)
+    let out = Letter { picture:NO_VIEW,step:g.step/LETTER_EM }
+    if g.w > 0 {
+        let mask = Vec.filled<u8>(LETTER_SIDE*LETTER_SIDE,0)
+        let side = LETTER_SIDE.to_i32()
+        for y in 0..g.h.to_i32() {
+            for x in 0..g.w.to_i32() {
+                let to = x+g.left+LETTER_LEFT
+                let row = y+g.top+LETTER_BASE
+                if to >= 0 && row >= 0 && to < side && row < side { mask[(row*side+to).to_u64()] = g.mask[y.to_u64()*g.w+x.to_u64()] }
+            }
+        }
+        out.picture = forest.host.ink_picture(mut b.scene,LETTER_SIDE,mask)
+    }
+    b.letters.insert(key,out)
+    .Some(out)
+}
+
+fn shade_of(rgba:u32) -> (be.core.Vec3,f32) {
+    (forest.host.ink_light((rgba & 255).to_f32()/255.0,((rgba >> 8) & 255).to_f32()/255.0,((rgba >> 16) & 255).to_f32()/255.0),(rgba >> 24).to_f32()/255.0)
+}
+
+/// A letter and its colour.
+@derive(Copy)
+struct Inked { code:u32, color:u32 }
+
+// Split a text into lines of coloured letters. Rich text marks colours as "<color=#RRGGBBAA>...</color>".
+fn inked(text:str,rich:bool,color:u32) -> Vec<Vec<Inked>> {
+    let out:Vec<Vec<Inked>> = []
+    let now = color
+    for line in text.split("\n") {
+        let row:Vec<Inked> = []
+        let first = true
+        for part in line.split("<") {
+            let plain:str = part.clone()
+            if !first {
+                let cut = part.split(">")
+                // Words set in capitals have their marks in capitals too.
+                let mark:str = cut[0].lower()
+                let known = rich && cut.len() > 1 && (mark.starts_with("color=") || mark == "/color" || mark == "b" || mark == "/b" || mark == "i" || mark == "/i" || mark.starts_with("size=") || mark == "/size")
+                if known {
+                    plain = "${part[mark.len()+1..part.len()]}"
+                    if mark == "/color" { now = color }
+                    if mark.starts_with("color=#") && mark.len() >= 13 {
+                        if hex_color(mark[7..13]) is .Some(c) { now = (color & 0xff000000) | (c >> 16) | (c & 0xff00) | ((c & 255) << 16) }
+                    }
+                } else { plain = "<$part" }
+            }
+            first = false
+            for c in plain.chars() { row.push(Inked { code:c,color:now }) }
+        }
+        out.push(row)
+    }
+    out
+}
+
+// Lay a text's letters out as the original's text in the world does, in the text's own units.
+fn line_stains(mut b:Book,l:forest.host.BookLine,mut out:Vec<forest.host.Stain>) {
+    let at:Option<u64> = .None
+    for k in 0..b.scene.fonts.len() { if b.scene.fonts[k].id == l.font { at = .Some(k) } }
+    let .Some(f) = at else { return }
+    let em = b.scene.fonts[f].points*l.size*0.1
+    let ratio = em/b.scene.fonts[f].points
+    let tall = b.scene.fonts[f].line*ratio
+    let rows = inked(l.text,l.rich,l.color)
+    let widths:Vec<f32> = []
+    let widest:f32 = 0.0
+    for row in rows {
+        let w:f32 = 0.0
+        for c in row { if letter(mut b,l.font,c.code) is .Some(g) { w += g.step*em } }
+        widths.push(w)
+        widest = be.core.max(widest,w)
+    }
+    let high = tall*(1.0+l.spacing*(rows.len()-1).to_f32())
+    let top = high*0.5*(l.anchor/3).to_f32()
+    let left = widest*-0.5*(l.anchor%3).to_f32()
+    let unit = em/LETTER_EM
+    for k in 0..rows.len() {
+        let pen = left+(widest-widths[k])*0.5*l.align.to_f32()
+        let base = top-b.scene.fonts[f].ascent*ratio-tall*l.spacing*k.to_f32()
+        for c in rows[k] {
+            let .Some(g) = letter(mut b,l.font,c.code) else { continue }
+            let (tint,alpha) = shade_of(c.color)
+            if g.picture != NO_VIEW {
+                // Heavy type is the same letter twice, a hair apart, as Unity makes it.
+                for twice in 0..(if l.bold { 2u64 } else { 1u64 }) {
+                    let x0 = pen-LETTER_LEFT.to_f32()*unit+(if l.bold { twice.to_f32()*0.03-0.015 } else { 0.0f32 })*em
+                    let y0 = base+LETTER_BASE.to_f32()*unit
+                    let side = LETTER_SIDE.to_f32()*unit
+                    let a = l.place.transform(be.core.Vec3.new(x0,y0,0.0))
+                    let r = l.place.transform(be.core.Vec3.new(x0+side,y0,0.0))
+                    let d = l.place.transform(be.core.Vec3.new(x0,y0-side,0.0))
+                    let e = l.place.transform(be.core.Vec3.new(x0+side,y0-side,0.0))
+                    out.push(forest.host.Stain { at:[a,r,d],u:[0.0,1.0,0.0],v:[0.0,0.0,1.0],picture:g.picture,tint,alpha })
+                    out.push(forest.host.Stain { at:[e,d,r],u:[1.0,0.0,1.0],v:[1.0,1.0,0.0],picture:g.picture,tint,alpha })
+                }
+            }
+            pen += g.step*em
+        }
+    }
+}
+
+// Everything that lies flat on a page: its pictures, then its text.
+fn page_stains(mut b:Book,leaf:u32,p:forest.rules.Vitals) -> Vec<forest.host.Stain> needs { std.sys.Fs,std.tasks.Tasks } {
+    let out = forest.host.leaf_stains(mut b.scene,leaf,p)
+    for l in forest.host.leaf_lines(b.scene,leaf,p) { line_stains(mut b,l,mut out) }
+    out
+}
+
+/// Which bookmark's smaller ones are out while the mouse is on `hot`.
+fn fanned(taps:Vec<forest.host.Tap>,hot:u32) -> u32 {
+    if hot == NO_VIEW || !taps[hot.to_u64()].tab { return NO_VIEW }
+    if taps[hot.to_u64()].holder == NO_VIEW { hot } else { taps[hot.to_u64()].holder }
+}
+
+// Move the bookmarks on by `seconds`. True while any is still moving.
+fn slide_tabs(taps:Vec<forest.host.Tap>,mut tabs:Vec<forest.host.TabState>,leaf:u32,hot:u32,seconds:f32) -> bool {
+    let out = fanned(taps,hot)
+    let busy = false
+    for k in 0..taps.len() {
+        if !taps[k].tab { continue }
+        let goal:f32 = if taps[k].holder == NO_VIEW || taps[k].holder == out { 1.0 } else { 0.0 }
+        let gap = goal-tabs[k].out
+        if be.core.abs(gap) < 0.01 { tabs[k].out = goal } else { tabs[k].out += gap*(1.0-be.core.exp2(-seconds*14.0)); busy = true }
+        let mine = if taps[k].touch is .Turn { leaf:to } { to == leaf } else { false }
+        tabs[k].lit = (if mine { 0.6f32 } else { 0.0f32 })+(if hot == k.to_u32() { 0.2f32 } else { 0.0f32 })
+    }
+    busy
+}
+
+/// Show the book until it's closed. False when the window was closed.
+fn run_book(mut ui:Ui,survival:forest.rules.Vitals,data:str) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let book = match std.mem.take(mut ui.book) { .Some(b) => b, .None => {
+        let .Some(b) = open_pages(data) else { std.sys.Stdio.eprintln("The survival book could not be read from $data"); return true }
+        b
+    } }
+    let open = book_loop(mut ui,mut book,survival)
+    ui.book = .Some(book)
+    open
+}
+
+fn book_loop(mut ui:Ui,mut book:Book,survival:forest.rules.Vitals) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let leaf = forest.host.leaf_named(book.scene,"Index")
+    let behind = ui.t.color.clone()
+    let frame = forest.host.BookFrame {}
+    let stains = page_stains(mut book,leaf,survival)
+    let tabs = Vec.filled<forest.host.TabState>(book.scene.taps.len(),forest.host.TabState {})
+    let hot = NO_VIEW
+    let busy = slide_tabs(book.scene.taps,mut tabs,leaf,hot,1.0)
+    let stale = true
+    let dirty = true
+    let say = ""
+    let told = ""
+    let last = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        if busy || stale {
+            let before = tabs.clone()
+            busy = slide_tabs(book.scene.taps,mut tabs,leaf,hot,be.core.min((now-last).to_f32()/1.0e9,0.1))
+            stale = stale || tabs != before
+        }
+        last = now
+        if stale || frame.w != ui.w || frame.h != ui.h {
+            frame = forest.host.draw_book(mut book.scene,leaf,tabs,ui.w,ui.h,behind)
+            forest.host.lay_stains(book.scene,mut frame.px,frame.near,ui.w,ui.h,stains)
+            stale = false
+            dirty = true
+        }
+        if dirty {
+            let _ = std.slice.copy_from(mut ui.t.color,frame.px)
+            if hot != NO_VIEW { let marks = forest.host.mark_stains(mut book.scene,hot); forest.host.lay_stains(book.scene,mut ui.t.color,frame.near,ui.w,ui.h,marks) }
+            if say != "" {
+                let wide = text_width(ui.look.medium,say,20.0)
+                let x = (ui_wide(ui)-wide)*0.5
+                block(mut ui,x-20.0,-392.0,wide+40.0,38.0,0x000000,0.75)
+                words(mut ui,1,say,x,-418.0,20.0,YELLOW,1.0)
+            }
+            show_frame(ui.s,ui.t,"Forest Blood - Survival book")
+            dirty = false
+            if ui.trace && told != book.scene.leaves[leaf.to_u64()].name { told = book.scene.leaves[leaf.to_u64()].name.clone(); trace_book(told.clone()) }
+        }
+        if busy && Display.pending(ui.s.display) == 0 { std.sys.Clock.sleep(std.time.nanos(4000000)); continue }
+        for i in 0..64 {
+            if (i > 0 || busy) && Display.pending(ui.s.display) == 0 { break }
+            let e = next_event(ui.s)
+            let key = press(mut ui.keys,e)
+            let next = hot
+            let to = leaf
+            let act = false
+            if (key != "" || e.key == "") && bound(ui.set,ACT_BOOK,e) { return true }
+            match key {
+                "close" => { return false }
+                "escape" => { return true }
+                "redraw" => { dirty = true }
+                "resize" => {
+                    let w = ui.w
+                    let h = ui.h
+                    if resize(mut ui,e.x,e.y) { behind = refitted(behind,w,h,ui.w,ui.h); stale = true }
+                }
+                "move" => { next = forest.host.tap_at(book.scene,leaf,tabs,ui.w,ui.h,e.x,e.y) }
+                "click" => { next = forest.host.tap_at(book.scene,leaf,tabs,ui.w,ui.h,e.x,e.y); act = true }
+                "enter" => { act = true }
+                "left" => { to = forest.host.next_leaf(book.scene,leaf,-1) }
+                "right" => { to = if book.scene.leaves[leaf.to_u64()].name == "Index" { forest.host.leaf_named(book.scene,"0 0 Basic_Shelter") } else { forest.host.next_leaf(book.scene,leaf,1) } }
+                "up" | "down" => { next = step_view(page_places(book.scene,leaf,ui.w,ui.h),if hot != NO_VIEW && book.scene.taps[hot.to_u64()].tab { NO_VIEW } else { hot },key) }
+                _ => {}
+            }
+            if next != hot { hot = next; dirty = true; busy = true; say = "" }
+            if act && hot != NO_VIEW {
+                match book.scene.taps[hot.to_u64()].touch {
+                    .Turn { leaf:goal } => { let k = forest.host.open_leaf(book.scene.leaves,book.scene.taps,goal,book.scene.taps[hot.to_u64()].way); to = if k == NO_VIEW { forest.host.leaf_named(book.scene,"Index") } else { k } }
+                    .Build { kind } => { if can_plan(ui,kind) { book.chosen = .Some(kind); return true }; say = "${forest.host.blueprint_name(book.scene,hot)} CAN'T BE BUILT YET IN THIS ENGINE"; dirty = true }
+                }
+            }
+            if to != leaf {
+                play_cue(mut ui,.TurnPage)
+                leaf = to
+                say = ""
+                stains = page_stains(mut book,leaf,survival)
+                stale = true
+                // A bookmark stays under the mouse; what lay on the old page doesn't.
+                if hot != NO_VIEW && !book.scene.taps[hot.to_u64()].tab { hot = if key == "click" { forest.host.tap_at(book.scene,leaf,tabs,ui.w,ui.h,e.x,e.y) } else { NO_VIEW } }
+                break
+            }
+        }
+    }
+}
+
+// The game stands still behind the book, so its last picture is stretched to a new window size.
+fn refitted(from:Vec<u32>,w:u64,h:u64,wide:u64,high:u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(wide*high)
+    for y in 0..high { for x in 0..wide { out.push(from[y*h/high*w+x*w/wide]) } }
+    out
+}
+
+fn trace_book(move page:str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("TRACE ${std.json.encode(ScreenTrace { screen:["BOOK",page.clone()],selected:page })}") }
+
+fn page_places(b:forest.host.BookScene,leaf:u32,w:u64,h:u64) -> Vec<Place> {
+    let out:Vec<Place> = []
+    for k in 0..b.taps.len() {
+        if b.taps[k].leaf != leaf || b.taps[k].tab { continue }
+        let (x,y) = forest.host.tap_spot(b,k.to_u32(),w,h)
+        out.push(Place { view:k.to_u32(),x,y,left:0,right:0,top:0 })
+    }
+    out
+}
+
+/// The bag and the book, read while a level loads, so that both open at once.
+struct Warm { mat:Option<Mat> = .None, book:Option<Book> = .None }
+
+/// `bag` and `pages` say which of them is still to be read. Runs beside the loading screen.
+fn warm_screens(data:str,bag:bool,pages:bool,w:u64,h:u64) -> Warm needs { std.sys.Fs,std.tasks.Tasks } {
+    let out = Warm {}
+    if bag && open_inventory(data) is .Some(m) {
+        let mat = m
+        // Drawing it once brings in the pictures of what a new game starts with.
+        let _ = forest.host.draw_mat(mut mat.scene,forest.host.showing(mat.scene.views,mat.scene.order,forest.rules.new_satchel(mat.scene.catalog)),w,h,NO_VIEW,0.0)
+        out.mat = .Some(mat)
+    }
+    if pages && open_pages(data) is .Some(b) {
+        let book = b
+        let leaf = forest.host.leaf_named(book.scene,"Index")
+        let _ = forest.host.draw_book(mut book.scene,leaf,Vec.filled<forest.host.TabState>(book.scene.taps.len(),forest.host.TabState {}),w,h,[])
+        let _ = page_stains(mut book,leaf,forest.rules.Vitals {})
+        out.book = .Some(book)
+    }
+    out
+}
+
+test "rich text changes colour between its marks, and other brackets stay" {
+    let a = inked("A<color=#102030FF>B</color>\n<C",true,0xcc000000)
+    assert a.len() == 2 && a[0].len() == 2 && a[1].len() == 2 && a[1][0].code == 60
+    assert a[0][0].color == 0xcc000000 && a[0][1].color == 0xcc302010 && a[1][1].color == 0xcc000000
+    assert inked("<COLOR=#102030FF>B</COLOR>",true,0xcc000000)[0].len() == 1
+    assert inked("<b>x</b>",true,0)[0].len() == 1 && inked("<b>",false,0)[0].len() == 3
+}
+
+test "the smaller bookmarks slide out only for the one under the mouse" {
+    // A bookmark, one behind it, and another bookmark.
+    let taps:Vec<forest.host.Tap> = [forest.host.plain_tab(5,NO_VIEW),forest.host.plain_tab(6,0),forest.host.plain_tab(7,NO_VIEW)]
+    let tabs = Vec.filled<forest.host.TabState>(3,forest.host.TabState {})
+    while slide_tabs(taps,mut tabs,6,NO_VIEW,0.1) {}
+    assert tabs[0].out == 1.0 && tabs[1].out == 0.0 && tabs[1].lit == 0.6 && tabs[2].lit == 0.0
+    assert slide_tabs(taps,mut tabs,6,0,0.05) && tabs[1].out > 0.1 && tabs[1].out < 1.0 && tabs[0].lit == 0.2
+    while slide_tabs(taps,mut tabs,6,1,0.1) {}
+    assert tabs[1].out == 1.0 && fanned(taps,1) == 0
+    while slide_tabs(taps,mut tabs,6,2,0.1) {}
+    assert tabs[1].out == 0.0
+}
+
+test "a picture is stretched to a new size" {
+    let a = refitted([1,2,3,4],2,2,4,2)
+    assert a.len() == 8 && a[0] == 1 && a[1] == 1 && a[3] == 2 && a[4] == 3 && a[7] == 4
+}

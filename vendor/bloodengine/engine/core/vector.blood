@@ -1,0 +1,226 @@
+/// Float2, Float4 and what Vec3 lacks, for f32: component-wise operations, dot, length, normalize and the
+/// rest, in the operation order of Cheetah's macros. Vec3 is Cheetah's float3. NaN handling is Cheetah's.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the float vectors (MIT).
+namespace be.core
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Float2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@inline
+pub fn Float2.new(x: f32, y: f32) -> Float2 { Float2 { x, y } }
+
+@inline
+pub fn Float2.splat(s: f32) -> Float2 { Float2 { x: s, y: s } }
+
+pub fn Float2.neg(a: Float2) -> Float2 { Float2 { x: -a.x, y: -a.y } }
+pub fn Float2.abs(a: Float2) -> Float2 { Float2 { x: abs(a.x), y: abs(a.y) } }
+pub fn Float2.sign(a: Float2) -> Float2 { Float2 { x: sign(a.x), y: sign(a.y) } }
+pub fn Float2.saturate(a: Float2) -> Float2 { Float2 { x: saturate(a.x), y: saturate(a.y) } }
+pub fn Float2.trunc(a: Float2) -> Float2 { Float2 { x: trunc(a.x), y: trunc(a.y) } }
+pub fn Float2.floor(a: Float2) -> Float2 { Float2 { x: floor(a.x), y: floor(a.y) } }
+pub fn Float2.ceil(a: Float2) -> Float2 { Float2 { x: ceil(a.x), y: ceil(a.y) } }
+pub fn Float2.round(a: Float2) -> Float2 { Float2 { x: round(a.x), y: round(a.y) } }
+pub fn Float2.frac(a: Float2) -> Float2 { Float2 { x: frac(a.x), y: frac(a.y) } }
+pub fn Float2.sqrt(a: Float2) -> Float2 { Float2 { x: std.f32.sqrt(a.x), y: std.f32.sqrt(a.y) } }
+pub fn Float2.rsqrt(a: Float2) -> Float2 { Float2 { x: rsqrt(a.x), y: rsqrt(a.y) } }
+pub fn Float2.radians(a: Float2) -> Float2 { Float2 { x: radians(a.x), y: radians(a.y) } }
+pub fn Float2.degrees(a: Float2) -> Float2 { Float2 { x: degrees(a.x), y: degrees(a.y) } }
+pub fn Float2.sin(a: Float2) -> Float2 { Float2 { x: sin(a.x), y: sin(a.y) } }
+pub fn Float2.cos(a: Float2) -> Float2 { Float2 { x: cos(a.x), y: cos(a.y) } }
+pub fn Float2.tan(a: Float2) -> Float2 { Float2 { x: tan(a.x), y: tan(a.y) } }
+pub fn Float2.asin(a: Float2) -> Float2 { Float2 { x: asin(a.x), y: asin(a.y) } }
+pub fn Float2.acos(a: Float2) -> Float2 { Float2 { x: acos(a.x), y: acos(a.y) } }
+pub fn Float2.atan(a: Float2) -> Float2 { Float2 { x: atan(a.x), y: atan(a.y) } }
+pub fn Float2.exp(a: Float2) -> Float2 { Float2 { x: exp(a.x), y: exp(a.y) } }
+pub fn Float2.exp2(a: Float2) -> Float2 { Float2 { x: exp2(a.x), y: exp2(a.y) } }
+pub fn Float2.log(a: Float2) -> Float2 { Float2 { x: log(a.x), y: log(a.y) } }
+pub fn Float2.log2(a: Float2) -> Float2 { Float2 { x: log2(a.x), y: log2(a.y) } }
+pub fn Float2.log10(a: Float2) -> Float2 { Float2 { x: log10(a.x), y: log10(a.y) } }
+
+pub fn Float2.add(a: Float2, b: Float2) -> Float2 { Float2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Float2.sub(a: Float2, b: Float2) -> Float2 { Float2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Float2.mul(a: Float2, b: Float2) -> Float2 { Float2 { x: a.x * b.x, y: a.y * b.y } }
+pub fn Float2.div(a: Float2, b: Float2) -> Float2 { Float2 { x: a.x / b.x, y: a.y / b.y } }
+pub fn Float2.min(a: Float2, b: Float2) -> Float2 { Float2 { x: min(a.x, b.x), y: min(a.y, b.y) } }
+pub fn Float2.max(a: Float2, b: Float2) -> Float2 { Float2 { x: max(a.x, b.x), y: max(a.y, b.y) } }
+pub fn Float2.step(a: Float2, b: Float2) -> Float2 { Float2 { x: step(a.x, b.x), y: step(a.y, b.y) } }
+pub fn Float2.atan2(a: Float2, b: Float2) -> Float2 { Float2 { x: atan2(a.x, b.x), y: atan2(a.y, b.y) } }
+pub fn Float2.pow(a: Float2, b: Float2) -> Float2 { Float2 { x: pow(a.x, b.x), y: pow(a.y, b.y) } }
+
+pub fn Float2.clamp(a: Float2, b: Float2, c: Float2) -> Float2 { Float2 { x: clamp(a.x, b.x, c.x), y: clamp(a.y, b.y, c.y) } }
+pub fn Float2.lerp(a: Float2, b: Float2, c: Float2) -> Float2 { Float2 { x: lerp(a.x, b.x, c.x), y: lerp(a.y, b.y, c.y) } }
+pub fn Float2.unlerp(a: Float2, b: Float2, c: Float2) -> Float2 { Float2 { x: unlerp(a.x, b.x, c.x), y: unlerp(a.y, b.y, c.y) } }
+pub fn Float2.smoothstep(a: Float2, b: Float2, c: Float2) -> Float2 { Float2 { x: smoothstep(a.x, b.x, c.x), y: smoothstep(a.y, b.y, c.y) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Float2.equal(a: Float2, b: Float2) -> bool { a.x == b.x && a.y == b.y }
+
+pub fn Float2.dot(a: Float2, b: Float2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn Float2.csum(v: Float2) -> f32 { v.x + v.y }
+pub fn Float2.cmin(v: Float2) -> f32 { min(v.x, v.y) }
+pub fn Float2.cmax(v: Float2) -> f32 { max(v.x, v.y) }
+
+pub fn Float2.lengthsq(v: Float2) -> f32 { v.dot(v) }
+pub fn Float2.length(v: Float2) -> f32 { std.f32.sqrt(v.dot(v)) }
+pub fn Float2.distancesq(a: Float2, b: Float2) -> f32 { b.sub(a).lengthsq() }
+pub fn Float2.distance(a: Float2, b: Float2) -> f32 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f32), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Float2.normalize(v: Float2) -> Float2 {
+    let len = v.dot(v)
+    if !(len > FLT_MIN_NORMAL) { return Float2.splat(0.0) }
+    let r = rsqrt(len)
+    Float2 { x: r * v.x, y: r * v.y }
+}
+pub fn Float2.reflect(i: Float2, n: Float2) -> Float2 {
+    let d = i.dot(n)
+    Float2 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d }
+}
+
+@inline
+pub fn Vec3.splat(s: f32) -> Vec3 { Vec3 { x: s, y: s, z: s } }
+
+pub fn Vec3.neg(a: Vec3) -> Vec3 { Vec3 { x: -a.x, y: -a.y, z: -a.z } }
+pub fn Vec3.abs(a: Vec3) -> Vec3 { Vec3 { x: abs(a.x), y: abs(a.y), z: abs(a.z) } }
+pub fn Vec3.sign(a: Vec3) -> Vec3 { Vec3 { x: sign(a.x), y: sign(a.y), z: sign(a.z) } }
+pub fn Vec3.saturate(a: Vec3) -> Vec3 { Vec3 { x: saturate(a.x), y: saturate(a.y), z: saturate(a.z) } }
+pub fn Vec3.trunc(a: Vec3) -> Vec3 { Vec3 { x: trunc(a.x), y: trunc(a.y), z: trunc(a.z) } }
+pub fn Vec3.floor(a: Vec3) -> Vec3 { Vec3 { x: floor(a.x), y: floor(a.y), z: floor(a.z) } }
+pub fn Vec3.ceil(a: Vec3) -> Vec3 { Vec3 { x: ceil(a.x), y: ceil(a.y), z: ceil(a.z) } }
+pub fn Vec3.round(a: Vec3) -> Vec3 { Vec3 { x: round(a.x), y: round(a.y), z: round(a.z) } }
+pub fn Vec3.frac(a: Vec3) -> Vec3 { Vec3 { x: frac(a.x), y: frac(a.y), z: frac(a.z) } }
+pub fn Vec3.sqrt(a: Vec3) -> Vec3 { Vec3 { x: std.f32.sqrt(a.x), y: std.f32.sqrt(a.y), z: std.f32.sqrt(a.z) } }
+pub fn Vec3.rsqrt(a: Vec3) -> Vec3 { Vec3 { x: rsqrt(a.x), y: rsqrt(a.y), z: rsqrt(a.z) } }
+pub fn Vec3.radians(a: Vec3) -> Vec3 { Vec3 { x: radians(a.x), y: radians(a.y), z: radians(a.z) } }
+pub fn Vec3.degrees(a: Vec3) -> Vec3 { Vec3 { x: degrees(a.x), y: degrees(a.y), z: degrees(a.z) } }
+pub fn Vec3.sin(a: Vec3) -> Vec3 { Vec3 { x: sin(a.x), y: sin(a.y), z: sin(a.z) } }
+pub fn Vec3.cos(a: Vec3) -> Vec3 { Vec3 { x: cos(a.x), y: cos(a.y), z: cos(a.z) } }
+pub fn Vec3.tan(a: Vec3) -> Vec3 { Vec3 { x: tan(a.x), y: tan(a.y), z: tan(a.z) } }
+pub fn Vec3.asin(a: Vec3) -> Vec3 { Vec3 { x: asin(a.x), y: asin(a.y), z: asin(a.z) } }
+pub fn Vec3.acos(a: Vec3) -> Vec3 { Vec3 { x: acos(a.x), y: acos(a.y), z: acos(a.z) } }
+pub fn Vec3.atan(a: Vec3) -> Vec3 { Vec3 { x: atan(a.x), y: atan(a.y), z: atan(a.z) } }
+pub fn Vec3.exp(a: Vec3) -> Vec3 { Vec3 { x: exp(a.x), y: exp(a.y), z: exp(a.z) } }
+pub fn Vec3.exp2(a: Vec3) -> Vec3 { Vec3 { x: exp2(a.x), y: exp2(a.y), z: exp2(a.z) } }
+pub fn Vec3.log(a: Vec3) -> Vec3 { Vec3 { x: log(a.x), y: log(a.y), z: log(a.z) } }
+pub fn Vec3.log2(a: Vec3) -> Vec3 { Vec3 { x: log2(a.x), y: log2(a.y), z: log2(a.z) } }
+pub fn Vec3.log10(a: Vec3) -> Vec3 { Vec3 { x: log10(a.x), y: log10(a.y), z: log10(a.z) } }
+
+pub fn Vec3.mul(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+pub fn Vec3.div(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z } }
+pub fn Vec3.min(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: min(a.x, b.x), y: min(a.y, b.y), z: min(a.z, b.z) } }
+pub fn Vec3.max(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: max(a.x, b.x), y: max(a.y, b.y), z: max(a.z, b.z) } }
+pub fn Vec3.step(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: step(a.x, b.x), y: step(a.y, b.y), z: step(a.z, b.z) } }
+pub fn Vec3.atan2(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: atan2(a.x, b.x), y: atan2(a.y, b.y), z: atan2(a.z, b.z) } }
+pub fn Vec3.pow(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: pow(a.x, b.x), y: pow(a.y, b.y), z: pow(a.z, b.z) } }
+
+pub fn Vec3.clamp(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { Vec3 { x: clamp(a.x, b.x, c.x), y: clamp(a.y, b.y, c.y), z: clamp(a.z, b.z, c.z) } }
+pub fn Vec3.lerp(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { Vec3 { x: lerp(a.x, b.x, c.x), y: lerp(a.y, b.y, c.y), z: lerp(a.z, b.z, c.z) } }
+pub fn Vec3.unlerp(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { Vec3 { x: unlerp(a.x, b.x, c.x), y: unlerp(a.y, b.y, c.y), z: unlerp(a.z, b.z, c.z) } }
+pub fn Vec3.smoothstep(a: Vec3, b: Vec3, c: Vec3) -> Vec3 { Vec3 { x: smoothstep(a.x, b.x, c.x), y: smoothstep(a.y, b.y, c.y), z: smoothstep(a.z, b.z, c.z) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Vec3.equal(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+pub fn Vec3.csum(v: Vec3) -> f32 { v.x + v.y + v.z }
+pub fn Vec3.cmin(v: Vec3) -> f32 { min(min(v.x, v.y), v.z) }
+pub fn Vec3.cmax(v: Vec3) -> f32 { max(max(v.x, v.y), v.z) }
+
+pub fn Vec3.lengthsq(v: Vec3) -> f32 { v.dot(v) }
+pub fn Vec3.distancesq(a: Vec3, b: Vec3) -> f32 { b.sub(a).lengthsq() }
+pub fn Vec3.distance(a: Vec3, b: Vec3) -> f32 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f32), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let len = v.dot(v)
+    if !(len > FLT_MIN_NORMAL) { return Vec3.splat(0.0) }
+    let r = rsqrt(len)
+    Vec3 { x: r * v.x, y: r * v.y, z: r * v.z }
+}
+pub fn Vec3.reflect(i: Vec3, n: Vec3) -> Vec3 {
+    let d = i.dot(n)
+    Vec3 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d, z: i.z - (2.0 * n.z) * d }
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Float4 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub w: f32 = 0.0
+}
+
+@inline
+pub fn Float4.new(x: f32, y: f32, z: f32, w: f32) -> Float4 { Float4 { x, y, z, w } }
+
+@inline
+pub fn Float4.splat(s: f32) -> Float4 { Float4 { x: s, y: s, z: s, w: s } }
+
+pub fn Float4.neg(a: Float4) -> Float4 { Float4 { x: -a.x, y: -a.y, z: -a.z, w: -a.w } }
+pub fn Float4.abs(a: Float4) -> Float4 { Float4 { x: abs(a.x), y: abs(a.y), z: abs(a.z), w: abs(a.w) } }
+pub fn Float4.sign(a: Float4) -> Float4 { Float4 { x: sign(a.x), y: sign(a.y), z: sign(a.z), w: sign(a.w) } }
+pub fn Float4.saturate(a: Float4) -> Float4 { Float4 { x: saturate(a.x), y: saturate(a.y), z: saturate(a.z), w: saturate(a.w) } }
+pub fn Float4.trunc(a: Float4) -> Float4 { Float4 { x: trunc(a.x), y: trunc(a.y), z: trunc(a.z), w: trunc(a.w) } }
+pub fn Float4.floor(a: Float4) -> Float4 { Float4 { x: floor(a.x), y: floor(a.y), z: floor(a.z), w: floor(a.w) } }
+pub fn Float4.ceil(a: Float4) -> Float4 { Float4 { x: ceil(a.x), y: ceil(a.y), z: ceil(a.z), w: ceil(a.w) } }
+pub fn Float4.round(a: Float4) -> Float4 { Float4 { x: round(a.x), y: round(a.y), z: round(a.z), w: round(a.w) } }
+pub fn Float4.frac(a: Float4) -> Float4 { Float4 { x: frac(a.x), y: frac(a.y), z: frac(a.z), w: frac(a.w) } }
+pub fn Float4.sqrt(a: Float4) -> Float4 { Float4 { x: std.f32.sqrt(a.x), y: std.f32.sqrt(a.y), z: std.f32.sqrt(a.z), w: std.f32.sqrt(a.w) } }
+pub fn Float4.rsqrt(a: Float4) -> Float4 { Float4 { x: rsqrt(a.x), y: rsqrt(a.y), z: rsqrt(a.z), w: rsqrt(a.w) } }
+pub fn Float4.radians(a: Float4) -> Float4 { Float4 { x: radians(a.x), y: radians(a.y), z: radians(a.z), w: radians(a.w) } }
+pub fn Float4.degrees(a: Float4) -> Float4 { Float4 { x: degrees(a.x), y: degrees(a.y), z: degrees(a.z), w: degrees(a.w) } }
+pub fn Float4.sin(a: Float4) -> Float4 { Float4 { x: sin(a.x), y: sin(a.y), z: sin(a.z), w: sin(a.w) } }
+pub fn Float4.cos(a: Float4) -> Float4 { Float4 { x: cos(a.x), y: cos(a.y), z: cos(a.z), w: cos(a.w) } }
+pub fn Float4.tan(a: Float4) -> Float4 { Float4 { x: tan(a.x), y: tan(a.y), z: tan(a.z), w: tan(a.w) } }
+pub fn Float4.asin(a: Float4) -> Float4 { Float4 { x: asin(a.x), y: asin(a.y), z: asin(a.z), w: asin(a.w) } }
+pub fn Float4.acos(a: Float4) -> Float4 { Float4 { x: acos(a.x), y: acos(a.y), z: acos(a.z), w: acos(a.w) } }
+pub fn Float4.atan(a: Float4) -> Float4 { Float4 { x: atan(a.x), y: atan(a.y), z: atan(a.z), w: atan(a.w) } }
+pub fn Float4.exp(a: Float4) -> Float4 { Float4 { x: exp(a.x), y: exp(a.y), z: exp(a.z), w: exp(a.w) } }
+pub fn Float4.exp2(a: Float4) -> Float4 { Float4 { x: exp2(a.x), y: exp2(a.y), z: exp2(a.z), w: exp2(a.w) } }
+pub fn Float4.log(a: Float4) -> Float4 { Float4 { x: log(a.x), y: log(a.y), z: log(a.z), w: log(a.w) } }
+pub fn Float4.log2(a: Float4) -> Float4 { Float4 { x: log2(a.x), y: log2(a.y), z: log2(a.z), w: log2(a.w) } }
+pub fn Float4.log10(a: Float4) -> Float4 { Float4 { x: log10(a.x), y: log10(a.y), z: log10(a.z), w: log10(a.w) } }
+
+pub fn Float4.add(a: Float4, b: Float4) -> Float4 { Float4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w } }
+pub fn Float4.sub(a: Float4, b: Float4) -> Float4 { Float4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w } }
+pub fn Float4.mul(a: Float4, b: Float4) -> Float4 { Float4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w } }
+pub fn Float4.div(a: Float4, b: Float4) -> Float4 { Float4 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z, w: a.w / b.w } }
+pub fn Float4.min(a: Float4, b: Float4) -> Float4 { Float4 { x: min(a.x, b.x), y: min(a.y, b.y), z: min(a.z, b.z), w: min(a.w, b.w) } }
+pub fn Float4.max(a: Float4, b: Float4) -> Float4 { Float4 { x: max(a.x, b.x), y: max(a.y, b.y), z: max(a.z, b.z), w: max(a.w, b.w) } }
+pub fn Float4.step(a: Float4, b: Float4) -> Float4 { Float4 { x: step(a.x, b.x), y: step(a.y, b.y), z: step(a.z, b.z), w: step(a.w, b.w) } }
+pub fn Float4.atan2(a: Float4, b: Float4) -> Float4 { Float4 { x: atan2(a.x, b.x), y: atan2(a.y, b.y), z: atan2(a.z, b.z), w: atan2(a.w, b.w) } }
+pub fn Float4.pow(a: Float4, b: Float4) -> Float4 { Float4 { x: pow(a.x, b.x), y: pow(a.y, b.y), z: pow(a.z, b.z), w: pow(a.w, b.w) } }
+
+pub fn Float4.clamp(a: Float4, b: Float4, c: Float4) -> Float4 { Float4 { x: clamp(a.x, b.x, c.x), y: clamp(a.y, b.y, c.y), z: clamp(a.z, b.z, c.z), w: clamp(a.w, b.w, c.w) } }
+pub fn Float4.lerp(a: Float4, b: Float4, c: Float4) -> Float4 { Float4 { x: lerp(a.x, b.x, c.x), y: lerp(a.y, b.y, c.y), z: lerp(a.z, b.z, c.z), w: lerp(a.w, b.w, c.w) } }
+pub fn Float4.unlerp(a: Float4, b: Float4, c: Float4) -> Float4 { Float4 { x: unlerp(a.x, b.x, c.x), y: unlerp(a.y, b.y, c.y), z: unlerp(a.z, b.z, c.z), w: unlerp(a.w, b.w, c.w) } }
+pub fn Float4.smoothstep(a: Float4, b: Float4, c: Float4) -> Float4 { Float4 { x: smoothstep(a.x, b.x, c.x), y: smoothstep(a.y, b.y, c.y), z: smoothstep(a.z, b.z, c.z), w: smoothstep(a.w, b.w, c.w) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Float4.equal(a: Float4, b: Float4) -> bool { a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w }
+
+pub fn Float4.dot(a: Float4, b: Float4) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+pub fn Float4.csum(v: Float4) -> f32 { v.x + v.y + v.z + v.w }
+pub fn Float4.cmin(v: Float4) -> f32 { min(min(v.x, v.y), min(v.z, v.w)) }
+pub fn Float4.cmax(v: Float4) -> f32 { max(max(v.x, v.y), max(v.z, v.w)) }
+
+pub fn Float4.lengthsq(v: Float4) -> f32 { v.dot(v) }
+pub fn Float4.length(v: Float4) -> f32 { std.f32.sqrt(v.dot(v)) }
+pub fn Float4.distancesq(a: Float4, b: Float4) -> f32 { b.sub(a).lengthsq() }
+pub fn Float4.distance(a: Float4, b: Float4) -> f32 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f32), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Float4.normalize(v: Float4) -> Float4 {
+    let len = v.dot(v)
+    if !(len > FLT_MIN_NORMAL) { return Float4.splat(0.0) }
+    let r = rsqrt(len)
+    Float4 { x: r * v.x, y: r * v.y, z: r * v.z, w: r * v.w }
+}
+pub fn Float4.reflect(i: Float4, n: Float4) -> Float4 {
+    let d = i.dot(n)
+    Float4 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d, z: i.z - (2.0 * n.z) * d, w: i.w - (2.0 * n.w) * d }
+}

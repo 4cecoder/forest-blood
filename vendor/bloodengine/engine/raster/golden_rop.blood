@@ -1,0 +1,140 @@
+namespace be.raster.golden
+
+priv fn soa(mut g: G) -> Vec<f32> {
+    let s: Vec<f32> = []
+    for _ in 0..256 {
+        let k = g.ri(24)
+        if k == 0 { s.push(0.0) }
+        else if k == 1 { s.push(1.0) }
+        else if k == 2 { s.push(std.f32.NAN) }
+        else if k == 3 { s.push(g.rf(-3.0, 3.0)) }
+        else { s.push(g.rf(0.0, 1.0)) }
+    }
+    s
+}
+
+priv fn blend_of(i: u32) -> be.raster.Blend {
+    match i {
+        0 => be.raster.Blend.Opaque
+        1 => be.raster.Blend.Over
+        2 => be.raster.Blend.Premul
+        _ => be.raster.Blend.Add
+    }
+}
+
+priv fn lane_src(s: Vec<f32>, lane: u64) -> be.raster.Rgba {
+    be.raster.Rgba { r: s[lane], g: s[64 + lane], b: s[128 + lane], a: s[192 + lane] }
+}
+
+priv fn mask64(mut g: G) -> u64 {
+    let hi = g.next().to_u64()
+    let lo = g.next().to_u64()
+    (hi << 32) | lo
+}
+
+pub fn raster_rop() -> u64 {
+    let g = G { rng: 0x20b50007 }
+    let buf: Vec<u32> = []
+    for _ in 0..256 { buf.push(g.next()) }
+    for _ in 0..600 {
+        let srgb = g.ri(2) == 1
+        let mode = blend_of(g.ri(4))
+        let offs: [i32; 4] = [0, 8, 12, -4]
+        let tx = offs[g.ri(4).to_u64()]
+        let ty = offs[g.ri(4).to_u64()]
+        let mask = if g.ri(2) == 0 { 0xffffffffffffffff } else { mask64(mut g) }
+        g.hu(mask.to_u32())
+        let s = soa(mut g)
+        let inside = tx >= 0 && ty >= 0 && tx + 8 <= 16 && ty + 8 <= 16
+        let fused = mask == 0xffffffffffffffff && inside && !srgb && (mode == be.raster.Blend.Opaque || mode == be.raster.Blend.Over)
+        for lane in 0..64 {
+            if ((mask >> lane.to_u32()) & 1) == 0 { continue }
+            let px = tx + be.raster.lane_x(lane)
+            let py = ty + be.raster.lane_y(lane)
+            if px < 0 || py < 0 || px >= 16 || py >= 16 { continue }
+            let i = (py * 16 + px).to_u64()
+            let src = lane_src(s, lane)
+            buf[i] = if fused { be.raster.blend_px_fused(mode, src, buf[i]) } else { be.raster.blend_px(mode, srgb, src, buf[i]) }
+        }
+        for p in buf.clone() { g.hu(p) }
+    }
+    g.h
+}
+
+priv fn tile256(mut g: G) -> Vec<u32> {
+    let t: Vec<u32> = []
+    for _ in 0..256 { t.push(g.next()) }
+    t
+}
+
+/// A resolved 8x8 tile in the original's layout: quad q, sub-pixel k read samples at q*16 + k + 4*s.
+priv fn resolve_tile(srgb: bool, packed: u64, t: Vec<u32>, mut g: G) {
+    for q in 0..16 {
+        let qp = (packed >> (q.to_u32() * 4)) & 0xf
+        for k in 0..4 {
+            let b = q * 16 + k
+            let one = qp == 0xf || ((qp >> k.to_u32()) & 1) != 0
+            g.hu(if one { t[b] } else { be.raster.resolve4(srgb, t[b], t[b + 4], t[b + 8], t[b + 12]) })
+        }
+    }
+}
+
+pub fn raster_msaa_resolve() -> u64 {
+    let g = G { rng: 0x4a5a0008 }
+    for round in 0..300 {
+        let srgb = round % 2 == 1
+        let t = tile256(mut g)
+        let packed = if round % 3 == 0 { 0 } else { mask64(mut g) }
+        resolve_tile(srgb, packed, t, mut g)
+    }
+    g.h
+}
+
+pub fn raster_msaa_write() -> u64 {
+    let g = G { rng: 0x4a5a0009 }
+    for round in 0..300 {
+        let srgb = round % 2 == 1
+        let mode = blend_of(g.ri(4))
+        let t = tile256(mut g)
+        let cov: Vec<u32> = []
+        for _ in 0..64 {
+            let k = g.ri(4)
+            if k == 0 { cov.push(0xf) }
+            else if k == 1 { cov.push(0) }
+            else { cov.push(g.next() & 0xf) }
+        }
+        let mask0 = if g.ri(2) == 0 { 0xffffffffffffffff } else { mask64(mut g) }
+        let full = round % 10 == 0
+        let mask = if full { 0xffffffffffffffff } else { mask0 }
+        if full { for i in 0..64 { cov[i] = 0xf } }
+        let s = soa(mut g)
+        let packed: u64 = 0
+        let fused = full && !srgb && mode == be.raster.Blend.Opaque
+        for lane in 0..64 {
+            if ((mask >> lane.to_u32()) & 1) == 0 { continue }
+            let c = cov[lane]
+            if c == 0 { continue }
+            let src = lane_src(s, lane)
+            let b = (lane / 4) * 16 + (lane % 4)
+            for sm in 0..4 {
+                if ((c >> sm.to_u32()) & 1) != 0 {
+                    let i = b + sm * 4
+                    t[i] = if fused { be.raster.blend_px_fused(mode, src, t[i]) } else { be.raster.blend_px(mode, srgb, src, t[i]) }
+                }
+            }
+        }
+        resolve_tile(srgb, packed, t, mut g)
+    }
+    g.h
+}
+
+pub fn raster_compare() -> u64 {
+    let g = G { rng: 0xc0a40010 }
+    for _ in 0..4000 {
+        let op = g.ri(8)
+        let a: f32 = if g.ri(20) == 0 { std.f32.NAN } else { g.rf(0.0, 1.0) }
+        let b: f32 = if g.ri(4) == 0 { a } else { g.rf(0.0, 1.0) }
+        g.hu(if be.raster.depth_compare(compare_of(op), a, b) { 1 } else { 0 })
+    }
+    g.h
+}

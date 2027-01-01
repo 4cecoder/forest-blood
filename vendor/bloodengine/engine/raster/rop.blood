@@ -1,0 +1,117 @@
+/// Colour write, blend and 4x MSAA resolve for 8-bit RGBA targets, plus the depth compare.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rop/src/rop/{formats.rs, wave.rs, msaa_resolve.rs} and
+/// crates/vrooom-vk/src/color_math.rs. Changed: Rust to Blood; only RGBA8 and RGBA8 sRGB, blend modes opaque, over, premultiplied
+/// over and additive; no write mask, logic ops or other formats. A pixel is one u32, red in the low byte.
+namespace be.raster
+
+@derive(Copy, Eq)
+pub enum Blend {
+    Opaque
+    Over
+    Premul
+    Add
+}
+
+@derive(Copy)
+pub struct Rgba {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+/// NaN and anything not above 0 become 0, anything from 1 up becomes 1.
+pub fn clamp_unit(x: f32) -> f32 {
+    if x > 0.0 { if x < 1.0 { x } else { 1.0 } } else { 0.0 }
+}
+
+pub fn unorm8(v: f32) -> u32 {
+    if !(v > 0.0) { return 0 }
+    if v >= 1.0 { return 255 }
+    (v * 255.0 + 0.5).to_u32()
+}
+
+pub fn srgb_to_linear(v: u32) -> f32 {
+    std.f32.from_bits(SRGB_TO_LINEAR_BITS[v.to_u64()])
+}
+
+pub fn linear_to_srgb(v: f32) -> u32 {
+    let c = if v > 0.0 { if v < 1.0 { v } else { 1.0 } } else { 0.0 }
+    if c <= 0.0031308 { return (c * (12.92 * 255.0) + 0.5).to_u32() }
+    // NaN fails both tests above and lands on entry 0, as in the original
+    let k = (c * 16383.0 + 0.5).to_u64()
+    let i = if c == c { if k > 16383 { 16383 } else { k } } else { 0 }
+    ((LINEAR_TO_SRGB_WORDS[i / 8] >> ((i % 8) * 8).to_u32()) & 0xff).to_u32()
+}
+
+priv fn byte(p: u32, i: u32) -> f32 { ((p >> (i * 8)) & 0xff).to_f32() }
+
+priv fn read_px(p: u32, srgb: bool) -> Rgba {
+    if srgb {
+        Rgba { r: srgb_to_linear(p & 0xff), g: srgb_to_linear((p >> 8) & 0xff), b: srgb_to_linear((p >> 16) & 0xff), a: byte(p, 3) / 255.0 }
+    } else {
+        Rgba { r: byte(p, 0) / 255.0, g: byte(p, 1) / 255.0, b: byte(p, 2) / 255.0, a: byte(p, 3) / 255.0 }
+    }
+}
+
+pub fn encode_px(c: Rgba, srgb: bool) -> u32 {
+    if srgb {
+        linear_to_srgb(c.r) | (linear_to_srgb(c.g) << 8) | (linear_to_srgb(c.b) << 16) | (unorm8(c.a) << 24)
+    } else {
+        unorm8(c.r) | (unorm8(c.g) << 8) | (unorm8(c.b) << 16) | (unorm8(c.a) << 24)
+    }
+}
+
+priv fn unit4(c: Rgba) -> Rgba {
+    Rgba { r: clamp_unit(c.r), g: clamp_unit(c.g), b: clamp_unit(c.b), a: clamp_unit(c.a) }
+}
+
+/// The destination pixel after drawing `src` over `dst`, one value at a time in float (the original's path for edge tiles
+/// and for sRGB).
+pub fn blend_px(mode: Blend, srgb: bool, src: Rgba, dst: u32) -> u32 {
+    if mode == Blend.Opaque { return encode_px(src, srgb) }
+    let s = unit4(src)
+    let d = unit4(read_px(dst, srgb))
+    let inv = 1.0 - s.a
+    let out = match mode {
+        Blend.Over => Rgba { r: s.r * s.a + d.r * inv, g: s.g * s.a + d.g * inv, b: s.b * s.a + d.b * inv, a: s.a + d.a * inv }
+        Blend.Premul => Rgba { r: s.r + d.r * inv, g: s.g + d.g * inv, b: s.b + d.b * inv, a: s.a + d.a * inv }
+        _ => Rgba { r: s.r + d.r, g: s.g + d.g, b: s.b + d.b, a: s.a + d.a }
+    }
+    encode_px(out, srgb)
+}
+
+priv fn over_ch(s: f32, d: f32, sa255: f32, inv: f32) -> u32 {
+    be.core.min(std.f32.fma(clamp_unit(s), sa255, std.f32.fma(d, inv, 0.5)), 255.5).to_u32()
+}
+
+priv fn fx(x: f32) -> u32 { std.f32.fma(clamp_unit(x), 255.0, 0.5).to_u32() }
+
+/// Same for RGBA8 (not sRGB) with the fused arithmetic the original uses on whole 8x8 tiles: opaque and over only.
+pub fn blend_px_fused(mode: Blend, src: Rgba, dst: u32) -> u32 {
+    if mode == Blend.Opaque { return fx(src.r) | (fx(src.g) << 8) | (fx(src.b) << 16) | (fx(src.a) << 24) }
+    let sa = clamp_unit(src.a)
+    let inv = 1.0 - sa
+    let sa255 = sa * 255.0
+    let oa = be.core.min(sa255 + std.f32.fma(byte(dst, 3), inv, 0.5), 255.5).to_u32()
+    over_ch(src.r, byte(dst, 0), sa255, inv) | (over_ch(src.g, byte(dst, 1), sa255, inv) << 8) | (over_ch(src.b, byte(dst, 2), sa255, inv) << 16) | (oa << 24)
+}
+
+/// Average of the four samples of a pixel. RGBA8 averages the bytes; sRGB averages the colour in linear light, alpha as is.
+pub fn resolve4(srgb: bool, p0: u32, p1: u32, p2: u32, p3: u32) -> u32 {
+    let out: u32 = 0
+    for c in 0..4 {
+        let sh = c.to_u32() * 8
+        let a = (p0 >> sh) & 0xff
+        let b = (p1 >> sh) & 0xff
+        let d = (p2 >> sh) & 0xff
+        let e = (p3 >> sh) & 0xff
+        let v = if srgb && c < 3 {
+            linear_to_srgb(0.25 * (srgb_to_linear(a) + srgb_to_linear(b) + srgb_to_linear(d) + srgb_to_linear(e)))
+        } else {
+            (a + b + d + e + 2) >> 2
+        }
+        out = out | (v << sh)
+    }
+    out
+}

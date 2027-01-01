@@ -1,0 +1,106 @@
+namespace forest.host
+
+// What is under and around a building: the ground, floors and rocks it stands on, and what stands in its way.
+
+
+@derive(Copy)
+pub struct Floor { pub y:f32, pub land:bool, pub wet:bool }
+
+// From this much over a place, what is solid under it counts as its floor. Anything higher is a roof. A guess: the original
+// looks down from the ghost itself.
+const LOOK_DOWN:f32 = 3.0
+
+/// What a building at `p` would stand on, looking down from a little over `p` or from the land, if that is higher.
+pub fn floor_under(o:Outdoors,s:Session,p:be.core.Vec3) -> Floor {
+    let land = ground_height(o.land,p.x,p.z) ?? p.y
+    let from = be.core.Vec3.new(p.x,be.core.max(p.y,land)+LOOK_DOWN,p.z)
+    let hit = move_camera(s.solids,from,be.core.Vec3.new(p.x,land-0.5,p.z)).y-CAMERA_RADIUS
+    if hit > land+0.05 && hit < from.y-CAMERA_RADIUS-0.05 { return Floor { y:hit,land:false,wet:false } }
+    if land < SEA_LEVEL { Floor { y:SEA_LEVEL,land:false,wet:true } } else { Floor { y:land,land:true,wet:false } }
+}
+
+/// Where a look from `from` along `ahead` meets the land or something solid, if it does within `far`.
+pub fn look_hit(o:Outdoors,s:Session,from:be.core.Vec3,ahead:be.core.Vec3,far:f32) -> Option<f32> {
+    let end = move_camera(s.solids,from,from.add(ahead.scale(far)))
+    let solid = end.sub(from).length()
+    let step:f32 = 0.5
+    let n = (be.core.min(solid,far)/step).to_u64()
+    for i in 1..n+1 {
+        let p = from.add(ahead.scale(step*i.to_f32()))
+        if p.y < (ground_height(o.land,p.x,p.z) ?? -1.0e9) { return .Some(step*i.to_f32()) }
+    }
+    if solid < far-0.01 { .Some(solid) } else { .None }
+}
+
+/// Whether anything solid reaches into a box. `at` must not stretch.
+pub fn box_blocked(s:Session,at:be.core.Float4x4,low:be.core.Vec3,high:be.core.Vec3) -> bool {
+    let half = high.sub(low).scale(0.5)
+    let middle = at.transform(low.add(high).scale(0.5))
+    let axes = be.core.Mat3 { x:at.rotate(be.core.Vec3.new(1.0,0.0,0.0)),y:at.rotate(be.core.Vec3.new(0.0,1.0,0.0)),z:at.rotate(be.core.Vec3.new(0.0,0.0,1.0)) }
+    let reach = half.length()
+    for b in s.solids.boxes {
+        let d = b.center.sub(middle)
+        let r = reach+b.half.length()
+        if d.lengthsq() < r*r && boxes_meet(d,axes,half,b.planes,b.half.sub(be.core.Vec3.splat(CAMERA_RADIUS))) { return true }
+    }
+    for b in s.solids.spheres { if near_box(b.center.sub(middle),axes,half) < b.radius-CAMERA_RADIUS { return true } }
+    for c in s.solids.capsules {
+        let d = c.center.sub(middle)
+        let r = reach+c.half+c.radius
+        if d.lengthsq() >= r*r { continue }
+        // Balls along its middle, closer together than its radius.
+        let n = be.core.ceil(c.half*2.0/be.core.max(c.radius-CAMERA_RADIUS,0.1)).to_u64()+1
+        for i in 0..n+1 { if near_box(d.add(c.axis.scale(c.half*(2.0*i.to_f32()/n.to_f32()-1.0))),axes,half) < c.radius-CAMERA_RADIUS { return true } }
+    }
+    false
+}
+
+fn near_box(d:be.core.Vec3,axes:be.core.Mat3,half:be.core.Vec3) -> f32 {
+    let q = axes.mul_vec(d)
+    q.sub(q.max(half.scale(-1.0)).min(half)).length()
+}
+
+// Two turned boxes, by separating axes: Ericson, Real-Time Collision Detection, 4.4.1.
+fn boxes_meet(d:be.core.Vec3,a:be.core.Mat3,ha:be.core.Vec3,b:be.core.Mat3,hb:be.core.Vec3) -> bool {
+    let u:[be.core.Vec3;3] = [a.x,a.y,a.z]
+    let v:[be.core.Vec3;3] = [b.x,b.y,b.z]
+    for k in 0..15 {
+        let n = if k < 3 { u[k] } else if k < 6 { v[k-3] } else { u[(k-6)/3].cross(v[(k-6)%3]) }
+        if n.lengthsq() < 0.000001 { continue }
+        let ra = be.core.abs(u[0].dot(n))*ha.x+be.core.abs(u[1].dot(n))*ha.y+be.core.abs(u[2].dot(n))*ha.z
+        let rb = be.core.abs(v[0].dot(n))*hb.x+be.core.abs(v[1].dot(n))*hb.y+be.core.abs(v[2].dot(n))*hb.z
+        if be.core.abs(d.dot(n)) > ra+rb { return false }
+    }
+    true
+}
+
+test "boxes that touch at a slant meet, and ones apart along a slanted axis don't" {
+    let flat = be.core.Mat3 { x:be.core.Vec3.new(1.0,0.0,0.0),y:be.core.Vec3.new(0.0,1.0,0.0),z:be.core.Vec3.new(0.0,0.0,1.0) }
+    let r:f32 = 0.70710678
+    let slant = be.core.Mat3 { x:be.core.Vec3.new(r,0.0,-r),y:flat.y,z:be.core.Vec3.new(r,0.0,r) }
+    let one = be.core.Vec3.splat(1.0)
+    assert boxes_meet(be.core.Vec3.new(2.3,0.0,0.0),flat,one,slant,one) && !boxes_meet(be.core.Vec3.new(2.5,0.0,0.0),flat,one,slant,one)
+    assert !boxes_meet(be.core.Vec3.new(1.8,0.0,1.8),flat,one,slant,one) && boxes_meet(be.core.Vec3.new(1.6,0.0,1.6),flat,one,slant,one)
+    assert be.core.abs(near_box(be.core.Vec3.new(3.0,0.0,0.0),flat,one)-2.0) < 0.001 && near_box(be.core.Vec3.new(0.5,0.5,0.0),slant,one) == 0.0
+}
+
+test "a floor over the land is stood on, a roof high over it isn't, and a box in the way is found" {
+    let s = gallery_fixture()
+    let o = no_outdoors()
+    o.land = Land { side:3,cell:1000.0,tall:0.0,origin:be.core.Vec3.new(-1000.0,100.0,-1000.0),heights:[0,0,0,0,0,0,0,0,0],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let here = be.core.Vec3.new(0.0,100.0,0.0)
+    let bare = floor_under(o,s,here)
+    assert bare.land && be.core.abs(bare.y-100.0) < 0.001
+    o.land.origin.y = 10.0
+    assert floor_under(o,s,here).wet && floor_under(o,s,here).y == SEA_LEVEL
+    o.land.origin.y = 100.0
+    add_solid(mut s.solids,be.core.Float4x4.translate(be.core.Vec3.new(0.0,101.0,0.0)),[4.0,1.0,4.0],be.core.Vec3.ZERO)
+    let on = floor_under(o,s,here)
+    assert !on.land && be.core.abs(on.y-101.5) < 0.05
+    assert floor_under(o,s,be.core.Vec3.new(5.0,100.0,0.0)).land
+    let (low,high) = (be.core.Vec3.splat(-0.5),be.core.Vec3.splat(0.5))
+    assert box_blocked(s,be.core.Float4x4.translate(be.core.Vec3.new(0.0,101.0,0.0)),low,high) && !box_blocked(s,be.core.Float4x4.translate(be.core.Vec3.new(0.0,102.3,0.0)),low,high) && !box_blocked(s,be.core.Float4x4.translate(be.core.Vec3.new(3.0,101.0,0.0)),low,high)
+    let r = gallery_fixture()
+    add_solid(mut r.solids,be.core.Float4x4.translate(be.core.Vec3.new(0.0,110.0,0.0)),[4.0,1.0,4.0],be.core.Vec3.ZERO)
+    assert floor_under(o,r,here).land
+}

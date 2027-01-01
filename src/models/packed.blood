@@ -1,0 +1,171 @@
+namespace forest.unity
+
+// Unity 5.6 CompressedMesh vectors. Scalar headers follow the file byte order,
+// while each value in a payload starts at its least significant bit.
+@derive(Copy)
+struct Packed {
+    count: u64, bits: u64, data: u64, origin: f64, step: f64
+}
+
+fn packed_vector(b: [u8], mut c: Cursor, floating: bool) -> Packed fails { std.Malformed } {
+    let count = number(b, mut c, 4)?
+    let origin: f64 = 0.0
+    let span: f64 = 0.0
+    if floating {
+        span = std.f32.from_bits(number(b, mut c, 4)?.to_u32()).to_f64()
+        origin = std.f32.from_bits(number(b, mut c, 4)?.to_u32()).to_f64()
+    }
+    let size = number(b, mut c, 4)?
+    let data = advance(mut c, size)?
+    advance(mut c, (4 - c.pos % 4) % 4)?
+    let bits = number(b, mut c, 1)?
+    advance(mut c, 3)?
+    if bits > 32 || size < (count * bits + 7) / 8 {
+        fail std.Malformed { at: data }
+    }
+    if count != 0 && (!span.is_finite() || !origin.is_finite()) { fail std.Malformed { at: data } }
+    let mask: u64 = (1 << bits) - 1
+    let step = if bits == 0 { 0.0 } else { span / mask.to_f64() }
+    Packed { count, bits, data, origin, step }
+}
+
+// A 32-bit field may straddle five bytes. Read only the bytes this value spans.
+fn packed_uint(b: [u8], p: Packed, i: u64) -> u64 {
+    // Unity omits the payload when all quantized values are zero.
+    if p.bits == 0 { return 0 }
+    let bit = p.bits * i
+    let first = p.data + bit / 8
+    let shift = bit % 8
+    let n = (shift + p.bits + 7) / 8
+    let word: u64 = 0
+    for j in 0..n { word = word | (b[first+j].to_u64() << (j*8)) }
+    (word >> shift) & ((1 << p.bits) - 1)
+}
+
+fn packed_rows(b: [u8], p: Packed, first: u64, rows: u64, dim: u64) -> Vec<Vec<f64>> fails { std.Malformed } {
+    check_range(first, rows*dim, p.count)?
+    let result = Vec.new<Vec<f64>>()
+    for i in 0..rows {
+        let row = Vec.new<f64>()
+        for j in 0..dim {
+            row.push(p.origin + packed_uint(b, p, first+i*dim+j).to_f64()*p.step)
+        }
+        result.push(row)
+    }
+    result
+}
+
+fn packed_geometry(b: [u8], mut c: Cursor, move sections: Vec<Section>) -> Geometry fails { std.Malformed } {
+    let xyz = packed_vector(b, mut c, true)?
+    if xyz.count == 0 || xyz.count % 3 != 0 || xyz.count > 65536 * 3 { fail std.Malformed { at: xyz.data } }
+    let vertices = xyz.count / 3
+    let uv = packed_vector(b, mut c, true)?
+    let xy = packed_vector(b, mut c, true)?
+    let tangent = packed_vector(b, mut c, true)?
+    packed_vector(b, mut c, false)? // skin weights
+    let signs = packed_vector(b, mut c, false)?
+    let tangent_signs = packed_vector(b, mut c, false)?
+    let color = packed_vector(b, mut c, true)?
+    packed_vector(b, mut c, false)? // bone indices
+    let triangles = packed_vector(b, mut c, false)?
+    let info = number(b, mut c, 4)?
+    if triangles.count > 4194304 { fail std.Malformed { at: triangles.data } }
+    for s in sections { check_range(s.first, s.count, triangles.count)? }
+    let indices = Vec.new<u64>()
+    for i in 0..triangles.count {
+        let index = packed_uint(b, triangles, i)
+        if index >= vertices { fail std.Malformed { at: triangles.data } }
+        indices.push(index)
+    }
+    let positions = packed_rows(b, xyz, 0, vertices, 3)?
+    let colors = Vec.new<Vec<f64>>()
+    if color.count != 0 { colors = packed_rows(b, color, 0, vertices, 4)? }
+    let normals = packed_directions(b, xy, signs, vertices, false)?
+    let tangents = packed_directions(b, tangent, tangent_signs, vertices, true)?
+    let channels = Vec.new<Vec<Vec<f64>>>()
+    let first: u64 = 0
+    for i in 0..4 {
+        let code = (info >> (i*4)) & 15
+        if code & 4 != 0 || (info == 0 && first < uv.count && i < 2) {
+            let dim = if info == 0 { 2 } else { (code & 3) + 1 }
+            channels.push(packed_rows(b, uv, first, vertices, dim)?)
+            first += vertices*dim
+        } else { channels.push([]) }
+    }
+    Geometry { positions, indices, sections, normals, colors, tangents,
+        uv0: std.mem.take(mut channels[0]), uv1: std.mem.take(mut channels[1]),
+        uv2: std.mem.take(mut channels[2]), uv3: std.mem.take(mut channels[3]) }
+}
+
+fn packed_directions(b: [u8], p: Packed, signs: Packed, vertices: u64, tangent: bool) -> Vec<Vec<f64>> fails { std.Malformed } {
+    let rows = Vec.new<Vec<f64>>()
+    if p.count == 0 { return rows }
+    let stride: u64 = if tangent { 2 } else { 1 }
+    if signs.count != vertices*stride || p.count != vertices*2 { fail std.Malformed { at: p.data } }
+    for i in 0..vertices {
+        let x = p.origin + packed_uint(b, p, i*2).to_f64()*p.step
+        let y = p.origin + packed_uint(b, p, i*2+1).to_f64()*p.step
+        let length2 = x*x + y*y
+        let z: f64 = 0.0
+        if length2 > 1.0 {
+            let scale = 1.0/std.f64.sqrt(length2)
+            x *= scale
+            y *= scale
+        } else { z = std.f64.sqrt(1.0-length2) }
+        if packed_uint(b, signs, i*stride) == 0 { z = -z }
+        let row: Vec<f64> = [x, y, z]
+        if tangent { row.push(if packed_uint(b, signs, i*stride+1) == 0 { -1.0 } else { 1.0 }) }
+        rows.push(row)
+    }
+    rows
+}
+
+test "quantized triangle coordinates and indices" {
+    // Three 2-bit xyz triples, then empty attribute vectors and 2-bit indices.
+    let bytes: [u8; 172] = [0; 172]
+    bytes[0] = 9
+    bytes[6] = 64
+    bytes[7] = 64
+    bytes[12] = 3
+    bytes[16] = 192
+    bytes[17] = 192
+    bytes[20] = 2
+    bytes[152] = 3
+    bytes[156] = 1
+    bytes[160] = 36
+    bytes[164] = 2
+    let c = Cursor { pos: 0, end: bytes.len(), be: false }
+    let geometry = packed_geometry(bytes, mut c, [])?
+    assert geometry.positions.len() == 3
+    assert geometry.positions[1][0] == 3.0
+    assert geometry.positions[2][1] == 3.0
+    assert geometry.indices[0] == 0
+    assert geometry.indices[1] == 1
+    assert geometry.indices[2] == 2
+    bytes[160] = 52
+    c.pos = 0
+    let invalid = try packed_geometry(bytes, mut c, [])
+    assert invalid.is_err()
+    bytes[12] = 2
+    c.pos = 0
+    let truncated = try packed_geometry(bytes, mut c, [])
+    assert truncated.is_err()
+}
+
+test "packed 13 bit values cross byte boundaries" {
+    let bytes: [u8; 4] = [0xff, 0x3f, 0x00, 0x02]
+    let p = Packed { count: 2, bits: 13, data: 0, origin: 0.0, step: 1.0 }
+    assert packed_uint(bytes, p, 0) == 8191
+    assert packed_uint(bytes, p, 1) == 4097
+}
+
+test "constant packed field uses its origin without reading payload" {
+    let bytes: [u8; 20] = [0; 20]
+    bytes[0] = 2
+    bytes[10] = 128
+    bytes[11] = 63
+    let c = Cursor { pos: 0, end: bytes.len(), be: false }
+    let field = packed_vector(bytes, mut c, true)?
+    let values = packed_rows(bytes, field, 0, 1, 2)?
+    assert values[0][0] == 1.0 && values[0][1] == 1.0
+}

@@ -1,0 +1,42 @@
+namespace forest.unity
+
+// Compact component index. Preserve PPtr identities even when their target
+// lives in another serialized file. Never open a path embedded in an asset.
+@derive(std.Json)
+pub struct ScriptIdentity { pub id: str, pub assembly: str, pub scope: str, pub class_name: str }
+@derive(std.Json)
+pub struct Component { pub id: str, pub owner: Link, pub enabled: bool, pub script: Link }
+@derive(std.Json)
+pub struct ComponentIndex {
+    pub scripts: Vec<ScriptIdentity>
+    pub components: Vec<Component>
+    pub externals: Vec<External>
+}
+
+pub fn components(b: [u8]) -> ComponentIndex fails { std.Malformed } {
+    let tables = Tables { scripts: [], externals: [] }
+    let dir = parse_file(b, true, mut tables)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at: 8 } }
+    let scripts = Vec.new<ScriptIdentity>()
+    let components = Vec.new<Component>()
+    let remaining = b.len()
+    for i in 0..dir.entries.len() {
+        let entry = dir.entries[i]
+        if entry.class_id != 114 && entry.class_id != 115 { continue }
+        if entry.size > remaining { fail std.Malformed { at: entry.offset } }
+        remaining -= entry.size
+        let id = entry.name.clone()
+        if entry.class_id == 115 {
+            let info = script_info(b,dir,i)?
+            scripts.push(ScriptIdentity { id, assembly: info.assembly, scope: info.scope, class_name: info.class_name })
+        } else {
+            let c = object_reader(b,dir,i,114)?
+            let owner = link(b,mut c)?
+            let enabled = number(b,mut c,1)? != 0
+            advance(mut c,3)?
+            let script = link(b,mut c)?
+            components.push(Component { id, owner, enabled, script })
+        }
+    }
+    ComponentIndex { scripts, components, externals: tables.externals }
+}

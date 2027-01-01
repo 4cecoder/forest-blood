@@ -1,0 +1,117 @@
+namespace forest.host
+
+// What one plan or building consists of where it stands: its ingredients, its ghost's pieces, and when it's finished what
+// shows, what is solid and where it is used. Put-down plans copy their blueprint; free-form ones are worked out.
+
+/// A box, ball or capsule in the way, as `add_solid` and `add_capsule` take them.
+pub struct Block { pub at:be.core.Float4x4, pub size:Vec<f64>, pub center:be.core.Vec3, pub direction:u64 }
+
+/// Everything here is in the world's place, except `low` and `high`, which are a box in `at`'s space.
+pub struct Raised {
+    pub at:be.core.Float4x4, pub low:be.core.Vec3, pub high:be.core.Vec3,
+    pub needs:Vec<PlanNeed>, pub ghost:Vec<PlanPiece>, pub built:Vec<PlanPiece>, pub blocks:Vec<Block>
+}
+
+pub fn raise_lot(p:Plan,l:Lot,o:Outdoors,s:Session) -> Raised {
+    if !p.free { return raise_whole(p,lot_matrix(l)) }
+    if p.kind == 85 { return raise_foundation(p,lot_points(l),o,s) }
+    if forest.rules.fence_of(p.kind) is .Some(f) { return raise_fence(p,f,lot_points(l)) }
+    raise_whole(p,be.core.Float4x4.IDENTITY)
+}
+
+fn moved_by(m:be.core.Float4x4,pieces:Vec<PlanPiece>) -> Vec<PlanPiece> { [PlanPiece { model:q.model,at:m.mul(q.at) } for q in pieces] }
+
+fn raise_whole(p:Plan,at:be.core.Float4x4) -> Raised {
+    let needs:Vec<PlanNeed> = []
+    for n in p.needs { needs.push(PlanNeed { item:n.item,amount:n.amount,count:n.count,pieces:n.pieces.clone() }) }
+    let blocks:Vec<Block> = []
+    for q in p.solids { blocks.push(Block { at:at.mul(q.at),size:q.shape.size.clone(),center:xyz(q.shape.center),direction:q.shape.direction }) }
+    Raised { at,low:p.low,high:p.high,needs,ghost:moved_by(at,p.ghost),built:moved_by(at,p.built),blocks }
+}
+
+fn box_block(at:be.core.Float4x4,size:be.core.Vec3) -> Block { Block { at,size:[size.x.to_f64(),size.y.to_f64(),size.z.to_f64()],center:be.core.Vec3.ZERO,direction:0 } }
+
+// One ingredient whose pieces are all there is.
+fn from_pieces(at:be.core.Float4x4,half:be.core.Vec3,item:u64,amount:u64,pieces:Vec<PlanPiece>,move blocks:Vec<Block>) -> Raised {
+    let need = PlanNeed { item,amount,count:0,pieces:Vec.from_fn(pieces.len(),|i| i) }
+    Raised { at,low:half.scale(-1.0),high:half,needs:[need],ghost:pieces.clone(),built:pieces.clone(),blocks }
+}
+
+fn raise_fence(p:Plan,f:forest.rules.Fence,ends:Vec<be.core.Vec3>) -> Raised {
+    if ends.len() < 2 { return raise_whole(p,be.core.Float4x4.IDENTITY) }
+    let spots = forest.rules.fence_pieces(f,ends[0],ends[1],p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    for m in spots { pieces.append_move(moved_by(m,p.log)) }
+    let (at,size) = forest.rules.fence_solid(f,ends[0],ends[1],p.log_size)
+    from_pieces(at,size.scale(0.5),forest.rules.fence_item(f),spots.len(),pieces,[box_block(at,size)])
+}
+
+// The floor's rows lie on the beams: the logs' middle is at the corners' height. That it is half a beam up is a guess.
+fn raise_foundation(p:Plan,ring:Vec<be.core.Vec3>,o:Outdoors,s:Session) -> Raised {
+    let pieces:Vec<PlanPiece> = []
+    let blocks:Vec<Block> = []
+    let logs:u64 = 0
+    let lo = be.core.Vec3.splat(1.0e9)
+    let hi = be.core.Vec3.splat(-1.0e9)
+    let (size,deck) = (p.log_size,p.deck_size)
+    for k in 0..ring.len() {
+        let (a,b) = (ring[k],ring[(k+1)%ring.len()])
+        lo = lo.min(a)
+        hi = hi.max(a)
+        let cut = forest.rules.edge_points(a,b,forest.rules.post_gap(size))
+        for i in 1..cut.len() {
+            let (c,d) = (cut[i-1],cut[i])
+            let low:[f32;2] = [floor_under(o,s,c).y,floor_under(o,s,d).y]
+            let part = forest.rules.foundation_stretch(c,d,low,k == 0 && i == 1,k+1 == ring.len() && i+1 == cut.len(),size)
+            logs += forest.rules.logs_for(part)
+            for t in part { pieces.append_move(moved_by(t.at,p.log)) }
+            let deep = be.core.max(be.core.max(c.y-low[0],d.y-low[1]),0.5)+size.y*0.5
+            lo.y = be.core.min(lo.y,c.y-deep)
+            let mid = c.add(d).scale(0.5)
+            let thick = be.core.Vec3.new(1.1,deep,d.sub(c).length())
+            blocks.push(box_block(forest.rules.faced(be.core.Vec3.new(mid.x,c.y+size.y*0.5-deep*0.5,mid.z),d.sub(c),be.core.Vec3.splat(1.0)),thick))
+        }
+    }
+    let y = ring[0].y+size.x*0.5
+    let rows = forest.rules.floor_rows(ring,y,deck)
+    logs += forest.rules.logs_for(rows)
+    for t in rows {
+        pieces.append_move(moved_by(t.at,p.deck))
+        let long = t.long*deck.z
+        let middle = t.at.transform(be.core.Vec3.new(0.0,0.0,deck.z*0.5))
+        blocks.push(box_block(forest.rules.faced(middle.add(be.core.Vec3.new(0.0,0.24,0.0)),t.at.rotate(be.core.Vec3.new(0.0,0.0,1.0)),be.core.Vec3.splat(1.0)),be.core.Vec3.new(deck.x*1.03,deck.y,long)))
+    }
+    hi.y = y+1.0
+    let at = be.core.Float4x4.translate(lo.add(hi).scale(0.5))
+    from_pieces(at,hi.sub(lo).scale(0.5),forest.rules.fence_item(.Wall),logs,pieces,blocks)
+}
+
+/// Which pieces of the ghost stand already, by what was brought.
+pub fn pieces_standing(r:Raised,given:Vec<u64>) -> Vec<bool> {
+    let out = Vec.filled<bool>(r.ghost.len(),false)
+    for i in 0..r.needs.len() {
+        let n = r.needs[i]
+        let upright = forest.rules.pieces_up(if i < given.len() { given[i] } else { 0 },n.amount,n.pieces.len())
+        for k in 0..upright { out[n.pieces[k]] = true }
+    }
+    out
+}
+
+pub fn raised_counts(r:Raised) -> Vec<u64> { [n.amount for n in r.needs] }
+
+/// How far `p` is from a building's box, on any side; 0 inside.
+pub fn away_from(r:Raised,p:be.core.Vec3) -> f32 {
+    let q = r.at.inverse().transform(p)
+    q.sub(q.max(r.low).min(r.high)).length()
+}
+
+test "a fence's pieces fill one by one, and the way to it is from its box" {
+    let p = Plan { kind:272,away:0,corners:0.75,group:0,ground:forest.rules.Ground {},anywhere:false,ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,
+        built:[],unlit:[],lit:[],solids:[],uses:[],free:true,log:[PlanPiece { model:3,at:be.core.Float4x4.IDENTITY }],deck:[],log_size:be.core.Vec3.new(0.23,2.82,0.239),deck_size:be.core.Vec3.ZERO }
+    let .Some(f) = forest.rules.fence_of(272) else { assert false; return }
+    let r = raise_fence(p,f,[be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,4.0)])
+    assert r.needs.len() == 1 && r.needs[0].item == 57 && r.needs[0].amount == 5 && r.ghost.len() == 5 && r.blocks.len() == 1
+    let some = pieces_standing(r,[2])
+    assert some[0] && some[1] && !some[2] && !pieces_standing(r,[])[0]
+    assert be.core.abs(away_from(r,be.core.Vec3.new(2.239,1.0,2.0))-2.0) < 0.01 && away_from(r,be.core.Vec3.new(0.0,1.0,2.0)) == 0.0
+}

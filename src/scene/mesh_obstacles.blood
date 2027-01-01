@@ -1,0 +1,58 @@
+namespace forest.unity
+
+// Unity 5.6 player MeshCollider. Convex hull cooking is outside this reader.
+pub struct MeshObstacles {
+    pub surfaces:Vec<MeshFilter>, pub triggers:u64 = 0, pub disabled:u64 = 0,
+    pub convex:u64 = 0, pub unsupported:u64 = 0,
+    /// Those that the original wraps in a convex hull.
+    pub hulls:Vec<MeshFilter> = []
+}
+
+fn read_obstacle(b:[u8],mut c:Cursor,id:str,mut records:MeshObstacles) fails { std.Malformed } {
+    if c.end-c.pos != 48 { records.unsupported += 1; return }
+    let owner = link(b,mut c)?
+    advance(mut c,12)?
+    let trigger = number(b,mut c,1)?
+    let enabled = number(b,mut c,1)?
+    advance(mut c,2)?
+    let convex = number(b,mut c,1)?
+    advance(mut c,7)?
+    let mesh = link(b,mut c)?
+    if trigger > 1 || enabled > 1 || convex > 1 { fail std.Malformed { at:c.pos } }
+    if enabled == 0 { records.disabled += 1 }
+    else if trigger == 1 { records.triggers += 1 }
+    else if convex == 1 { records.convex += 1; if mesh.path != "0" { records.hulls.push(MeshFilter { id:id.clone(),owner,mesh }) } }
+    else if mesh.path == "0" { records.unsupported += 1 }
+    else { records.surfaces.push(MeshFilter { id:id.clone(),owner,mesh }) }
+}
+
+pub fn mesh_obstacles(b:[u8]) -> MeshObstacles fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at:8 } }
+    let records = MeshObstacles { surfaces:[] }
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != 64 { continue }
+        let c = object_reader(b,dir,i,64)?
+        read_obstacle(b,mut c,dir.entries[i].name,mut records)?
+    }
+    records
+}
+
+test "only enabled nonconvex solid mesh references enter the sweep" {
+    let records = MeshObstacles { surfaces:[] }
+    let raw:[u8;48] = [0;48]
+    raw[4] = 5
+    raw[36] = 2
+    raw[40] = 33
+    for k in 0..4 {
+        raw[24] = if k == 1 { 1 } else { 0 }
+        raw[25] = if k == 0 { 0 } else { 1 }
+        raw[28] = if k == 2 { 1 } else { 0 }
+        let c = Cursor { pos:0,end:48,be:false }
+        read_obstacle(raw,mut c,"4",mut records)?
+    }
+    assert records.triggers == 1 && records.disabled == 1 && records.convex == 1
+    assert records.surfaces.len() == 1 && records.surfaces[0].owner.path == "5"
+    assert records.surfaces[0].mesh.file == 2 && records.surfaces[0].mesh.path == "33"
+    assert records.hulls.len() == 1 && records.hulls[0].owner.path == "5"
+}

@@ -1,0 +1,28 @@
+namespace forest.unity
+
+test "LZ4 overlapping matches stay inside one block" {
+    let bytes: [u8; 10] = [17,90,1,0,80,97,98,99,100,101]
+    let out = Vec.new<u8>()
+    expand_block(bytes, 2, 11, mut out)?
+    assert std.text.from_utf8_slice(out)? == "ZZZZZZabcde"
+    bytes[2] = 2
+    let rejected = try expand_block(bytes, 3, 11, mut out)
+    assert rejected.is_err()
+}
+
+test "serialized object metadata cannot consume data padding" {
+    let bytes: [u8; 40] = [0; 40]
+    bytes[3] = 14
+    bytes[7] = 40
+    bytes[11] = 17
+    bytes[15] = 40
+    assert serialized(bytes)?.entries.len() == 0
+    bytes[3] = 13
+    let rejected = try serialized(bytes)
+    assert rejected.is_err()
+}
+
+test "range checks avoid overflow at maximum unsigned offset" {
+    let rejected = try check_range(std.u64.MAX, 1, std.u64.MAX)
+    assert rejected.is_err()
+}

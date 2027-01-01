@@ -1,0 +1,240 @@
+namespace forest.host
+
+pub struct Session {
+    level:u64 = 0,speed:f32 = 1.0,
+    g:Gallery, solids:CollisionWorld, eye:Eye, selected:u64,
+    walker:Walker = Walker {}, falling:bool = false, gravity:be.core.Vec3 = be.core.Vec3.ZERO,
+    step_seconds:f32 = 0.0, events:Events = Events {}, fast:bool = false,
+    collisions:bool = true, hits:u64 = 0,
+    body:Option<Body> = .None,
+    /// Where solid things are, for a level with many.
+    near:Option<Near> = .None,
+    /// The surface of the water the player is in.
+    water:Option<f32> = .None
+}
+
+fn read_session(data:str,b:[u8]) -> Session needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed,NoVisibleGeometry } {
+    let scene = forest.unity.scene(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,_) = bind_scene(scene,forest.unity.activation(b)?,matrices)?
+    let solids = collision_world(b,owners,live,matrices)?
+    let obstacles = forest.unity.mesh_obstacles(b)?
+    let meshes = load_references(data,b,scene,obstacles.surfaces)?
+    let flags = forest.unity.renderer_flags(b)?
+    let palette = load_palette(data,b,scene)?
+    let g = gallery(scene,meshes,owners,live,matrices,obstacles,flags,palette)?
+    let selected = g.focus
+    let eye = focus_on(g.items[selected].bound)
+    let s = Session { g,solids,eye,selected }
+    let raw = managers(data)?
+    let gravity = forest.unity.physics_settings(raw)?
+    let step = forest.unity.fixed_step(raw)?
+    if gravity.len() == 3 && step >= 0.001 && step <= 0.1 {
+        s.gravity = xyz(gravity)
+        s.step_seconds = step.to_f32()
+    }
+    s
+}
+
+pub fn open_session(root:str,level:u64) -> Session needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed,NoVisibleGeometry } {
+    let data = data_path(root)?
+    let s = read_session(data,std.sys.Fs.read("$data/level$level")?)?
+    s.level = level
+    s
+}
+
+pub fn control(mut s:Session,key:str) -> bool {
+    let e = s.eye
+    let dirs = axes(e)
+    let delta = be.core.Vec3.ZERO
+    match key {
+        "w" => { delta = dirs.forward }
+        "s" => { delta = dirs.forward.scale(-1.0) }
+        "a" => { delta = dirs.right.scale(-1.0) }
+        "d" => { delta = dirs.right }
+        "q" => { delta.y = -1.0 }
+        "e" => { delta.y = 1.0 }
+        "j" => { e.yaw -= 0.035 }
+        "l" => { e.yaw += 0.035 }
+        "i" => { e.pitch = be.core.min(1.52,e.pitch+0.035) }
+        "k" => { e.pitch = be.core.max(-1.52,e.pitch-0.035) }
+        "+" | "=" => { e.step = be.core.min(100.0,e.step*2.0) }
+        "-" => { e.step = be.core.max(0.001,e.step*0.5) }
+        "c" => { s.collisions = !s.collisions; s.falling = false; s.walker = Walker {} }
+        "g" => {
+            if s.step_seconds == 0.0 { return false }
+            s.falling = !s.falling
+            s.collisions = true
+            s.walker = Walker {}
+        }
+        "p" => { s.fast = !s.fast }
+        "." => {}
+        "[" | "]" | "r" | "0" => {
+            let n = s.g.items.len()
+            if key == "[" { s.selected = (s.selected+n-1)%n }
+            if key == "]" { s.selected = (s.selected+1)%n }
+            if key == "0" { s.selected = s.g.focus }
+            s.walker = Walker {}
+            e = Eye { zoom:e.zoom,..focus_on(s.g.items[s.selected].bound) }
+        }
+        _ => { return false }
+    }
+    if s.falling && (key == "w" || key == "s") {
+        let sign:f32 = if key == "w" { 1.0 } else { -1.0 }
+        delta = be.core.Vec3.new(be.core.sin(e.yaw)*sign,0.0,be.core.cos(e.yaw)*sign)
+    }
+    if delta != be.core.Vec3.ZERO {
+        let to = e.pos.add(delta.scale(e.step*s.speed))
+        e.pos = if s.collisions { sweep_meshes(s.g,e.pos,move_camera(s.solids,e.pos,to)) } else { to }
+        if e.pos != to { s.hits += 1 }
+    }
+    s.eye = e
+    true
+}
+
+pub fn draw_session(s:Session,mut t:be.raster.Target) -> str {
+    let count = draw_mode(s,mut t)
+    let quality = if s.fast { "preview" } else { "full" }
+    let mode = if s.falling { "gravity" } else if s.collisions { "solid" } else { "fly" }
+    "Forest Blood   ${s.selected+1}/${s.g.items.len()}   $mode $quality ${count.visible} visible   WASD IJKL G C P Esc  ${s.events.message}"
+}
+
+@derive(std.Json)
+struct PhysicsCounts {
+    boxes:u64,spheres:u64,capsules:u64,triggers:u64,inactive:u64,unbound:u64,degenerate:u64
+}
+
+fn counts(w:CollisionWorld) -> PhysicsCounts {
+    PhysicsCounts { boxes:w.boxes.len(),spheres:w.spheres.len(),capsules:w.capsules.len(),triggers:w.triggers,
+        inactive:w.inactive,unbound:w.unbound,degenerate:w.degenerate }
+}
+
+pub fn physics_check(b:[u8]) -> str fails { std.Malformed } {
+    let scene = forest.unity.scene(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,_) = bind_scene(scene,forest.unity.activation(b)?,matrices)?
+    std.json.encode(counts(collision_world(b,owners,live,matrices)?))
+}
+
+@derive(std.Json)
+struct TravelReport {
+    excluded:Exclusions,focus_owner:str,
+    filters:u64,unique_meshes:u64,instances:u64,visible:u64,triangles:u64,submitted:u64,
+    shaded:u64,physics:PhysicsCounts,collision_enabled:bool,hits:u64,focus:u64,
+    position:Vec<f64>,gravity_on:bool,grounded:bool,events_completed:u64,ticks:u64,message:str,
+    colored:u64,skipped:u64,hidden:u64,mesh_colliders:u64,missing_surfaces:u64,actions:u64,frame_hash:u64
+}
+
+pub fn navigate(root:str,level:u64,keys:str,script:str,restore:str,checkpoint:bool) -> str needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed,NoVisibleGeometry } {
+    if keys.len() > 4096 { fail std.Malformed { at:4096 } }
+    let s = open_session(root,level)?
+    if !script.is_empty() { attach_events(mut s,script)? }
+    if !restore.is_empty() { load_checkpoint(mut s,restore)? }
+    for i in 0..keys.len() {
+        let key = std.text.from_utf8_slice(keys[i..i+1])?
+        if !control(mut s,key) { fail std.Malformed { at:i } }
+        let _ = tick(mut s)
+    }
+    if checkpoint { return save_session(s) }
+    let t = be.raster.Target.new(640,360,1)
+    let draw = draw_mode(s,mut t)
+    let hash = be.core.HASH_START
+    for pixel in t.color { hash = be.core.hash_word(hash,pixel.to_u64()) }
+    std.json.encode(TravelReport { excluded:s.g.excluded,focus_owner:s.g.items[s.selected].owner.clone(),filters:s.g.filters,unique_meshes:s.g.shapes.len(),
+        position:[s.eye.pos.x.to_f64(),s.eye.pos.y.to_f64(),s.eye.pos.z.to_f64()],gravity_on:s.falling,grounded:s.walker.grounded,
+        events_completed:s.events.completed,ticks:s.events.tick,message:s.events.message.clone(),
+        instances:s.g.items.len(),visible:draw.visible,triangles:draw.triangles,submitted:draw.submitted,
+        shaded:t.stats.pixels_shaded,physics:counts(s.solids),collision_enabled:s.collisions,
+        colored:s.g.colored,skipped:draw.skipped,hidden:s.g.hidden,mesh_colliders:s.g.surfaces.len(),missing_surfaces:s.g.unresolved,hits:s.hits,focus:s.selected,actions:keys.len(),frame_hash:be.core.hash_end(hash) })
+}
+
+// One deterministic look step per frame, no input queue, display or disk I/O.
+pub fn view_benchmark(root:str,level:u64,frames:u64) -> str needs { std.sys.Clock,std.sys.Fs }
+    fails { std.sys.IoError,std.Malformed,NoVisibleGeometry } {
+    if frames == 0 || frames > 3600 { fail std.Malformed { at:frames } }
+    let s = open_session(root,level)?
+    benchmark_loaded(mut s,level,frames)
+}
+
+fn benchmark_loaded(mut s:Session,level:u64,frames:u64) -> str needs { std.sys.Clock } {
+    let initial = s.eye
+    let t = be.raster.Target.new(640,360,1)
+    let _ = draw_session(s,mut t)
+    let times:Vec<u64> = []
+    let shaded:u64 = 0
+    let skipped:u64 = 0
+    let tris:u64 = 0
+    for i in 0..frames {
+        let start = clock_ns()
+        let _ = control(mut s,if (i+4)%16 < 8 { "j" } else { "l" })
+        let stats = draw_mode(s,mut t)
+        skipped += stats.skipped
+        tris += stats.triangles
+        times.push(clock_ns()-start)
+        shaded += t.stats.pixels_shaded
+    }
+    s.eye = initial
+    let stats = timing(times)
+    "{\"level\":$level,\"preview\":${s.fast},\"skipped_total\":$skipped,\"triangles_total\":$tris,\"instances\":${s.g.items.len()},\"shaded_samples\":$shaded,\"timing\":$stats}"
+}
+
+pub fn attach_events(mut s:Session,path:str) needs { std.sys.Fs } fails { std.Malformed,std.sys.IoError } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,1048576)?
+    apply_mod(mut s,raw.into_vec().to_str()?)?
+}
+
+pub fn ticking(s:Session) -> bool {
+    s.falling || (s.events.completed < s.events.markers.len())
+}
+
+pub fn tick_ns(s:Session) -> u64 {
+    if s.step_seconds == 0.0 { return 16666667 }
+    (s.step_seconds.to_f64()*1000000000.0+0.5).to_u64()
+}
+
+pub fn tick(mut s:Session) -> bool {
+    let old = s.eye.pos
+    let completed = s.events.completed
+    if s.falling {
+        s.eye.pos = gravity_step(mut s.walker,s.g,s.solids,old,s.gravity,s.step_seconds)
+    }
+    event_step(mut s.events,s.eye.pos)
+    s.eye.pos != old || completed != s.events.completed
+}
+
+fn draw_mode(s:Session,mut t:be.raster.Target) -> DrawCount {
+    if !s.fast { return paint(mut t,s.g,s.eye) }
+    let small = be.raster.Target.new(t.w/2,t.h/2,1)
+    let count = paint_detail(mut small,s.g,s.eye,true,s.selected)
+    for i in 0..small.color.len() {
+        let w = small.w.to_u64()
+        let j = 4*(i/w)*w+2*(i%w)
+        let pixel = small.color[i]
+        t.color[j] = pixel
+        t.color[j+1] = pixel
+        t.color[j+w*2] = pixel
+        t.color[j+w*2+1] = pixel
+    }
+    t.stats = small.stats
+    count
+}
+
+pub fn view_suite(p:Preflight,frames:u64) needs { std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
+    if frames == 0 || frames > 3600 || p.status != "data_found" { fail std.Malformed { at:frames } }
+    for level in p.levels {
+        let result:Option<Session> = try open_session(p.data,level)
+        let .Some(s) = result else {
+            std.sys.Stdio.write_out("{\"level\":$level,\"status\":\"unavailable\"}\n")?
+            continue
+        }
+        let full = benchmark_loaded(mut s,level,frames)
+        s.fast = true
+        let quick = benchmark_loaded(mut s,level,frames)
+        std.sys.Stdio.write_out("{\"level\":$level,\"status\":\"measured\",\"full\":$full,\"preview\":$quick}\n")?
+    }
+}
+
+pub fn load_checkpoint(mut s:Session,path:str) needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,65536)?
+    restore_session(mut s,raw.into_vec().to_str()?)?
+}

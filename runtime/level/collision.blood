@@ -1,0 +1,212 @@
+namespace forest.host
+
+// Sweep a 15 cm camera envelope against static world-space primitives.
+// Face pairs are expanded individually, conservative near box corners.
+priv const CAMERA_RADIUS:f32 = 0.15
+
+@derive(Copy)
+struct SolidBox { center:be.core.Vec3, planes:be.core.Mat3, half:be.core.Vec3 }
+@derive(Copy)
+struct SolidSphere { center:be.core.Vec3, radius:f32 }
+@derive(Copy)
+struct SolidCapsule { center:be.core.Vec3, axis:be.core.Vec3, half:f32, radius:f32 }
+struct CollisionWorld {
+    sensors:Vec<Trigger> = [],
+    boxes:Vec<SolidBox>, spheres:Vec<SolidSphere>,
+    capsules:Vec<SolidCapsule> = [],
+    triggers:u64 = 0, inactive:u64 = 0, unbound:u64 = 0, degenerate:u64 = 0
+}
+
+priv fn face_axis(a:be.core.Vec3,b:be.core.Vec3) -> be.core.Vec3 {
+    let n = a.cross(b)
+    n.scale(1.0/be.core.max(n.length(),1.0e-20))
+}
+
+priv fn add_solid(mut world:CollisionWorld, m:be.core.Float4x4, size:Vec<f64>, local:be.core.Vec3) {
+    let center = m.transform(local)
+    if !center.lengthsq().is_finite() { world.degenerate += 1; return }
+    let x = m.rotate(be.core.Vec3.new(1.0,0.0,0.0))
+    let y = m.rotate(be.core.Vec3.new(0.0,1.0,0.0))
+    let z = m.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    if size.len() == 1 {
+        let scale = be.core.max(x.length(),be.core.max(y.length(),z.length()))
+        let r = scale*be.core.abs(size[0].to_f32())
+        if !r.is_finite() || r <= 0.0 { world.degenerate += 1; return }
+        world.spheres.push(SolidSphere { center,radius:r+CAMERA_RADIUS })
+        return
+    }
+    let planes = be.core.Mat3 { x:face_axis(y,z),y:face_axis(z,x),z:face_axis(x,y) }
+    let half = be.core.Vec3.new(be.core.abs(planes.x.dot(x)*size[0].to_f32()),
+        be.core.abs(planes.y.dot(y)*size[1].to_f32()),
+        be.core.abs(planes.z.dot(z)*size[2].to_f32())).scale(0.5)
+    if !half.lengthsq().is_finite() || half.cmin() <= 0.0 { world.degenerate += 1; return }
+    world.boxes.push(SolidBox { center,planes,half:half.add(be.core.Vec3.splat(CAMERA_RADIUS)) })
+}
+
+priv fn add_capsule(mut world:CollisionWorld,m:be.core.Float4x4,size:Vec<f64>,local:be.core.Vec3,direction:u64) {
+    let center = m.transform(local)
+    let x = m.rotate(be.core.Vec3.new(1.0,0.0,0.0))
+    let y = m.rotate(be.core.Vec3.new(0.0,1.0,0.0))
+    let z = m.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    let (along,u,v) = if direction == 0 { (x,y,z) } else if direction == 1 { (y,x,z) } else { (z,x,y) }
+    let scale = along.length()
+    let r = be.core.abs(size[0].to_f32()) * be.core.max(u.length(),v.length())
+    let height = be.core.abs(size[1].to_f32()) * scale
+    if !center.lengthsq().is_finite() || !r.is_finite() || !height.is_finite() || scale < 1.0e-12 || r <= 0.0 {
+        world.degenerate += 1
+        return
+    }
+    // Camera inflation expands both caps without moving their centres.
+    world.capsules.push(SolidCapsule { center,axis:along.scale(1.0/scale),
+        half:be.core.max(0.0,height*0.5-r),radius:r+CAMERA_RADIUS })
+}
+
+fn collision_world(b:[u8],owners:Map<str,u64>,live:Vec<bool>,matrices:Vec<be.core.Float4x4>) -> CollisionWorld fails { std.Malformed } {
+    let world = CollisionWorld { boxes:[],spheres:[] }
+    let primitives = forest.unity.primitive_colliders(b)?
+    for p in primitives {
+        if p.owner.file != 0 { world.unbound += 1; continue }
+        let .Some(i) = owners.lookup(p.owner.path) else { world.unbound += 1; continue }
+        if i >= live.len() || i >= matrices.len() { fail std.Malformed { at:i } }
+        if !p.enabled || !live[i] { world.inactive += 1; continue }
+        if p.trigger {
+            world.triggers += 1
+            let v = CollisionWorld { boxes:[],spheres:[] }
+            if p.size.len() == 2 { add_capsule(mut v,matrices[i],p.size,xyz(p.center),p.direction) }
+            else { add_solid(mut v,matrices[i],p.size,xyz(p.center)) }
+            if v.degenerate == 0 { world.sensors.push(Trigger { owner:p.owner.path.clone(),boxes:v.boxes,spheres:v.spheres,capsules:v.capsules }) }
+            continue
+        }
+        if p.size.len() == 2 { add_capsule(mut world,matrices[i],p.size,xyz(p.center),p.direction) }
+        else { add_solid(mut world,matrices[i],p.size,xyz(p.center)) }
+    }
+    world
+}
+
+priv fn slab(p:f32,d:f32,h:f32,mut enter:f32,mut leave:f32) -> bool {
+    if d == 0.0 { return be.core.abs(p) < h }
+    let a = (-h-p)/d
+    let b = (h-p)/d
+    enter = be.core.max(enter,be.core.min(a,b))
+    leave = be.core.min(leave,be.core.max(a,b))
+    enter < leave
+}
+
+priv fn box_fraction(box:SolidBox,from:be.core.Vec3,delta:be.core.Vec3) -> f32 {
+    let p = box.planes.mul_vec(from.sub(box.center))
+    let h = box.half
+    // Allow the camera to escape an initial overlap.
+    if be.core.abs(p.x) < h.x && be.core.abs(p.y) < h.y && be.core.abs(p.z) < h.z { return 1.0 }
+    let d = box.planes.mul_vec(delta)
+    let enter:f32 = 0.0
+    let leave:f32 = 1.0
+    if !slab(p.x,d.x,h.x,mut enter,mut leave) { return 1.0 }
+    if !slab(p.y,d.y,h.y,mut enter,mut leave) { return 1.0 }
+    if !slab(p.z,d.z,h.z,mut enter,mut leave) { return 1.0 }
+    enter
+}
+
+fn sphere_fraction(p:be.core.Vec3,delta:be.core.Vec3,radius:f32) -> f32 {
+    let c = p.lengthsq()-radius*radius
+    let dot = p.dot(delta)
+    if c < 0.0 || dot >= 0.0 { return 1.0 }
+    let disc = delta.lengthsq()*radius*radius-p.cross(delta).lengthsq()
+    if disc < 0.0 { return 1.0 }
+    be.core.min(1.0,c/(-dot+std.f32.sqrt(disc)))
+}
+
+fn capsule_fraction(cap:SolidCapsule,from:be.core.Vec3,delta:be.core.Vec3) -> f32 {
+    let p = from.sub(cap.center)
+    if cap.half == 0.0 { return sphere_fraction(p,delta,cap.radius) }
+    let axial = p.dot(cap.axis)
+    let nearest = be.core.clamp(axial,-cap.half,cap.half)
+    if p.sub(cap.axis.scale(nearest)).lengthsq() < cap.radius*cap.radius { return 1.0 }
+    // Project onto the plane perpendicular to the axis to intersect the
+    // infinite cylinder. Restrict that hit to the segment between caps.
+    let speed = delta.dot(cap.axis)
+    let side = sphere_fraction(p.sub(cap.axis.scale(axial)),delta.sub(cap.axis.scale(speed)),cap.radius)
+    if side < 1.0 && be.core.abs(axial+speed*side) <= cap.half { return side }
+    let end = cap.axis.scale(cap.half)
+    be.core.min(sphere_fraction(p.add(end),delta,cap.radius),sphere_fraction(p.sub(end),delta,cap.radius))
+}
+
+fn move_camera(world:CollisionWorld,from:be.core.Vec3,to:be.core.Vec3) -> be.core.Vec3 {
+    let delta = to.sub(from)
+    let len2 = delta.lengthsq()
+    if !len2.is_finite() || len2 == 0.0 { return from }
+    let hit:f32 = 1.0
+    for box in world.boxes { hit = be.core.min(hit,box_fraction(box,from,delta)) }
+    for sphere in world.spheres { hit = be.core.min(hit,sphere_fraction(from.sub(sphere.center),delta,sphere.radius)) }
+    for cap in world.capsules { hit = be.core.min(hit,capsule_fraction(cap,from,delta)) }
+    if hit >= 1.0 { return to }
+    from.add(delta.scale(be.core.max(0.0,hit-0.001/std.f32.sqrt(len2))))
+}
+
+test "long sweeps stop before thin rotated boxes and can exit initial overlap" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    let q = be.core.Quat.new(0.0,0.70710678,0.0,0.70710678)
+    let m = be.core.Float4x4.trs_quat(be.core.Vec3.new(0.0,0.0,5.0),q,be.core.Vec3.new(-1.0,2.0,1.0))
+    add_solid(mut w,m,[0.1,2.0,4.0],be.core.Vec3.ZERO)
+    let end = be.core.Vec3.new(0.0,0.0,100.0)
+    let hit = move_camera(w,be.core.Vec3.ZERO,end)
+    assert hit.z > 4.79 && hit.z < 4.8
+    assert move_camera(w,be.core.Vec3.new(0.0,0.0,5.0),end) == end
+    let side = be.core.Vec3.new(4.0,0.0,0.0)
+    assert move_camera(w,side,end.add(side)) == end.add(side)
+}
+
+test "nearest sphere wins with nonuniform scale and zero motion is stable" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    let m = be.core.Float4x4.trs_quat(be.core.Vec3.ZERO,be.core.Quat.new(0.0,0.0,0.0,1.0),be.core.Vec3.new(1.0,2.0,1.0))
+    add_solid(mut w,m,[1.0],be.core.Vec3.new(9.0,0.0,0.0))
+    add_solid(mut w,m,[1.0],be.core.Vec3.new(4.0,0.0,0.0))
+    let hit = move_camera(w,be.core.Vec3.ZERO,be.core.Vec3.new(20.0,0.0,0.0))
+    assert hit.x > 1.84 && hit.x < 1.85
+    assert move_camera(w,hit,hit) == hit
+    assert move_camera(w,hit,be.core.Vec3.ZERO) == be.core.Vec3.ZERO
+}
+
+test "parallel contact, long sphere misses, and collapsed shapes" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    let m = be.core.Float4x4.IDENTITY
+    add_solid(mut w,m,[1.0,0.0,2.0],be.core.Vec3.ZERO)
+    add_solid(mut w,m,[0.0],be.core.Vec3.ZERO)
+    assert w.degenerate == 2 && w.boxes.is_empty() && w.spheres.is_empty()
+    add_solid(mut w,m,[1.0],be.core.Vec3.ZERO)
+    let far = be.core.Vec3.new(10000.0,1.16,0.0)
+    assert move_camera(w,be.core.Vec3.new(-10000.0,1.16,0.0),far) == far
+    add_solid(mut w,m,[2.0,2.0,2.0],be.core.Vec3.ZERO)
+    let edge = be.core.Vec3.new(-1.15,0.0,0.0)
+    assert move_camera(w,edge,be.core.Vec3.ZERO) == edge
+    let along = edge.add(be.core.Vec3.new(0.0,3.0,0.0))
+    assert move_camera(w,edge,along) == along
+}
+
+test "capsule side and cap hits respect local direction, rotation and scale" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    let q = be.core.Quat.new(0.0,0.0,0.70710678,0.70710678)
+    let m = be.core.Float4x4.trs_quat(be.core.Vec3.new(1.0,0.0,0.0),q,be.core.Vec3.new(-2.0,3.0,1.0))
+    add_capsule(mut w,m,[0.5,4.0],be.core.Vec3.new(0.0,-1.0,0.0),1)
+    assert w.capsules.len() == 1
+    let cap = w.capsules[0]
+    assert be.core.abs(cap.center.x-4.0) < 0.00001
+    assert be.core.abs(cap.half-5.0) < 0.00001
+    let a = be.core.Vec3.new(4.0,0.0,100.0)
+    let side = move_camera(w,a,be.core.Vec3.new(4.0,0.0,-100.0))
+    assert side.z > 1.15 && side.z < 1.152
+    let end = move_camera(w,be.core.Vec3.new(20.0,0.0,0.0),be.core.Vec3.ZERO)
+    assert end.x > 10.15 && end.x < 10.152
+    assert move_camera(w,cap.center,a) == a
+}
+
+test "short capsules collapse to spheres and side hits past the ends miss" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    add_capsule(mut w,be.core.Float4x4.IDENTITY,[1.0,0.5],be.core.Vec3.ZERO,0)
+    assert w.capsules[0].half == 0.0
+    let p = be.core.Vec3.new(4.0,0.0,0.0)
+    let d = be.core.Vec3.new(-8.0,0.0,0.0)
+    assert capsule_fraction(w.capsules[0],p,d) == sphere_fraction(p,d,1.15)
+    add_capsule(mut w,be.core.Float4x4.IDENTITY,[1.0,6.0],be.core.Vec3.ZERO,2)
+    assert capsule_fraction(w.capsules[1],be.core.Vec3.new(4.0,0.0,3.16),d) == 1.0
+    assert capsule_fraction(w.capsules[1],be.core.Vec3.new(4.0,0.0,3.0),d) < 0.5
+}

@@ -1,0 +1,106 @@
+namespace forest.host
+
+// A path ID is unique only within its own archive. Keep references keyed by
+// the source scene's file index even when two materials share the same ID.
+priv fn palette_colors(b:[u8],file:u64,wanted:Set<str>,mut cache:Map<str,be.core.Vec3>) {
+    let .Ok(dir) = (try forest.unity.serialized(b)) else { return }
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { return }
+    let remaining = b.len()
+    for entry in dir.entries {
+        if entry.class_id != 21 { continue }
+        let key = "$file/${entry.name}"
+        if !wanted.contains(key) || cache.contains(key) { continue }
+        if entry.size > remaining { return }
+        remaining -= entry.size
+        if (try forest.unity.surface_material(b,entry)) is .Ok(surface) {
+            cache.insert(key,xyz(surface.color).max(be.core.Vec3.ZERO))
+        }
+    }
+}
+
+priv fn palette_archive(path:str,file:u64,wanted:Set<str>,mut cache:Map<str,be.core.Vec3>,mut budget:u64) needs { std.sys.Fs } {
+    let .Ok(fd) = (try std.sys.Fs.open(path,.ReadNonBlockNoFollow)) else { return }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let .Ok(info) = (try std.sys.Fs.stat_fd(fd)) else { return }
+    if info.kind != .File || info.len > 536870912 || info.len > budget || info.len < 20 { return }
+    budget -= info.len
+    let .Ok(bytes) = (try std.sys.Fs.read_exact_at(fd,0,info.len)) else { return }
+    palette_colors(bytes,file,wanted,mut cache)
+}
+
+priv fn slot_colors(slots:Vec<forest.unity.Link>,cache:Map<str,be.core.Vec3>) -> Vec<be.core.Vec3> {
+    let colors:Vec<be.core.Vec3> = []
+    let missing = be.core.Vec3.splat(-1.0)
+    for link in slots {
+        let key = "${link.file}/${link.path}"
+        colors.push(if link.path == "0" { missing } else { cache.lookup(key) ?? missing })
+    }
+    colors
+}
+
+fn load_palette(data:str,b:[u8],scene:forest.unity.Scene) -> Map<str,Vec<be.core.Vec3>> needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let slots = forest.unity.material_slots(b)?
+    let owners = Set.new<str>()
+    let wanted = Set.new<str>()
+    let files = Set.new<u64>()
+    for filter in scene.filters {
+        let owner = filter.owner
+        if owner.file != 0 || owner.path == "0" || !owners.insert(owner.path.clone()) { continue }
+        let .Some(refs) = slots.get_view(owner.path) else { continue }
+        for ref in refs {
+            if ref.path != "0" {
+                let _ = files.insert(ref.file)
+                let _ = wanted.insert("${ref.file}/${ref.path}")
+            }
+        }
+    }
+    let cache = Map.new<str,be.core.Vec3>()
+    if files.contains(0) { palette_colors(b,0,wanted,mut cache) }
+    if !wanted.is_empty() {
+        let table = forest.unity.dependencies(b)?
+        let budget:u64 = 2147483648
+        let opened:u64 = 0
+        for archive in table.externals {
+            if opened >= 64 || budget == 0 { break }
+            if !files.contains(archive.file) || (!mesh_archive(archive.path) && archive.path != "globalgamemanagers.assets") { continue }
+            opened += 1
+            palette_archive("$data/${archive.path}",archive.file,wanted,mut cache,mut budget)
+        }
+    }
+    let out = Map.new<str,Vec<be.core.Vec3>>()
+    for owner in slots.keys_view() {
+        if !owners.contains(owner) { continue }
+        let .Some(refs) = slots.get_view(owner) else { continue }
+        out.insert(owner.clone(),slot_colors(refs,cache))
+    }
+    out
+}
+
+test "palette retains null and unresolved slots and distinguishes local black from external tints" {
+    let cache = Map.new<str,be.core.Vec3>()
+    cache.insert("0/7",be.core.Vec3.ZERO)
+    cache.insert("1/7",be.core.Vec3.new(0.25,0.5,1.0))
+    let slots:Vec<forest.unity.Link> = [forest.unity.Link { file:0,path:"0" },forest.unity.Link { file:0,path:"7" },
+        forest.unity.Link { file:1,path:"7" },forest.unity.Link { file:2,path:"7" }]
+    let result = slot_colors(slots,cache)
+    assert result.len() == 4
+    assert result[0].x == -1.0 && result[1] == be.core.Vec3.ZERO
+    assert result[2].y == 0.5 && result[3].x == -1.0
+}
+
+test "palette color lookup resolves three distinct material slots" {
+    let cache = Map.new<str,be.core.Vec3>()
+    cache.insert("0/11",be.core.Vec3.new(0.5,0.0,0.0))
+    cache.insert("0/12",be.core.Vec3.new(0.0,0.5,0.0))
+    cache.insert("1/13",be.core.Vec3.new(0.0,0.0,0.5))
+    let slots:Vec<forest.unity.Link> = [forest.unity.Link { file:0,path:"11" },
+        forest.unity.Link { file:0,path:"12" },forest.unity.Link { file:1,path:"13" },
+        forest.unity.Link { file:0,path:"0" },forest.unity.Link { file:2,path:"99" }]
+    let result = slot_colors(slots,cache)
+    assert result.len() == 5
+    assert result[0] == be.core.Vec3.new(0.5,0.0,0.0)
+    assert result[1] == be.core.Vec3.new(0.0,0.5,0.0)
+    assert result[2] == be.core.Vec3.new(0.0,0.0,0.5)
+    assert result[3] == be.core.Vec3.splat(-1.0)
+    assert result[4] == be.core.Vec3.splat(-1.0)
+}

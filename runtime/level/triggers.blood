@@ -1,0 +1,59 @@
+namespace forest.host
+
+// Same expanded primitives as the camera sweep. Sensors never block movement.
+struct Trigger {
+    owner:str, boxes:Vec<SolidBox>, spheres:Vec<SolidSphere>, capsules:Vec<SolidCapsule>
+}
+
+fn overlap(v:Trigger,p:be.core.Vec3) -> bool {
+    for box in v.boxes {
+        let d = box.planes.mul_vec(p.sub(box.center))
+        if be.core.abs(d.x) <= box.half.x && be.core.abs(d.y) <= box.half.y && be.core.abs(d.z) <= box.half.z { return true }
+    }
+    for s in v.spheres {
+        if p.sub(s.center).lengthsq() <= s.radius*s.radius { return true }
+    }
+    for cap in v.capsules {
+        let d = p.sub(cap.center)
+        let axial = be.core.clamp(d.dot(cap.axis),-cap.half,cap.half)
+        if d.sub(cap.axis.scale(axial)).lengthsq() <= cap.radius*cap.radius { return true }
+    }
+    false
+}
+
+fn bind_triggers(mut events:Events,world:CollisionWorld) fails { std.Malformed } {
+    for i in 0..events.markers.len() {
+        let owner = events.markers[i].trigger.clone()
+        if owner.is_empty() { continue }
+        for sensor in world.sensors {
+            if sensor.owner == owner { events.markers[i].volumes.push(sensor.clone()) }
+        }
+        if events.markers[i].volumes.is_empty() { fail std.Malformed { at:i } }
+    }
+}
+
+pub fn trigger_owners(b:[u8]) -> str fails { std.Malformed } {
+    let scene = forest.unity.scene(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,_) = bind_scene(scene,forest.unity.activation(b)?,matrices)?
+    let world = collision_world(b,owners,live,matrices)?
+    let ids:Vec<str> = []
+    let seen = Set.new<str>()
+    for zone in world.sensors {
+        if seen.insert(zone.owner.clone()) { ids.push(zone.owner.clone()) }
+    }
+    std.json.encode(ids)
+}
+
+test "named volume uses active geometry without obstructing camera movement" {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    w.sensors.push(Trigger { owner:"52",boxes:[],capsules:[],
+        spheres:[SolidSphere { center:be.core.Vec3.ZERO,radius:1.0 }] })
+    let ev = read_events(r#"{"events":[{"name":"east","trigger":"52","message":"arrival"}]}"#)?
+    bind_triggers(mut ev,w)?
+    let start = be.core.Vec3.new(2.0,0.0,0.0)
+    event_step(mut ev,start)
+    assert ev.completed == 0
+    event_step(mut ev,move_camera(w,start,be.core.Vec3.ZERO))
+    assert ev.completed == 1 && ev.message == "arrival"
+}

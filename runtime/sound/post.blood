@@ -1,0 +1,88 @@
+namespace forest.host
+
+// Between the game's thread and the mixer's: orders one way, news the other. Both sides hold it for a moment only.
+
+/// What the mixer tells about itself. `peak` is the loudest of the last quarter of a second.
+@derive(Copy)
+pub struct SoundNews { pub ready:bool = false, pub voices:u64 = 0, pub playing:u64 = 0, pub peak:f32 = 0.0 }
+
+struct SoundPost { orders:Vec<SoundOrder>, over:bool, done:bool, news:SoundNews, reach:Vec<(str,f32)>, unknown:str }
+
+/// Orders kept for a mixer that isn't ready yet; the rest are forgotten, oldest first.
+const ORDERS_MOST:u64 = 256
+// How often to look again when the other side holds the post.
+const KNOCKS:u64 = 20000
+
+/// A number for both threads to find the post by. 0 when there is no memory for it.
+pub fn open_post() -> u64 {
+    match std.hot.try_box_new_shared(SoundPost { orders:[],over:false,done:false,news:SoundNews {},reach:[],unknown:"" }) { .Ok(at) => at, .Err(_) => 0 }
+}
+
+/// Hand over what waits. What can't be handed over now stays for the next time.
+pub fn send_orders(post:u64,mut waiting:Vec<SoundOrder>) {
+    if post == 0 { waiting.clear() }
+    if waiting.is_empty() { return }
+    while waiting.len() > ORDERS_MOST { let _ = try waiting.remove(0) }
+    for _ in 0..KNOCKS {
+        if std.hot.try_with_box_mut<SoundPost,()>(post,|mut p| {
+            p.orders.append_move(std.mem.take(mut waiting))
+            // A device that takes nothing holds the mixer up: what it can't carry out doesn't pile up.
+            while p.orders.len() > ORDERS_MOST { let _ = try p.orders.remove(0) }
+        }).is_some() { return }
+    }
+}
+
+pub fn read_news(post:u64) -> Option<SoundNews> {
+    if post == 0 { return .None }
+    for _ in 0..KNOCKS { if std.hot.try_with_box_mut<SoundPost,SoundNews>(post,|mut p| p.news) is .Some(n) { return .Some(n) } }
+    .None
+}
+
+/// Every event that lies somewhere in the world, with how far it's heard. Empty until the mixer is ready, and taken once.
+pub fn take_reaches(post:u64) -> Vec<(str,f32)> {
+    if post == 0 { return [] }
+    for _ in 0..KNOCKS { if std.hot.try_with_box_mut<SoundPost,Vec<(str,f32)>>(post,|mut p| std.mem.take(mut p.reach)) is .Some(r) { return r } }
+    []
+}
+
+/// Tell the mixer to fade out and end.
+pub fn end_post(post:u64) {
+    if post == 0 { return }
+    for _ in 0..KNOCKS { if std.hot.try_with_box_mut<SoundPost,()>(post,|mut p| { p.over = true }).is_some() { return } }
+}
+
+/// The mixer's side: it has ended.
+pub fn leave_post(post:u64) {
+    if post == 0 { return }
+    for _ in 0..KNOCKS { if std.hot.try_with_box_mut<SoundPost,()>(post,|mut p| { p.done = true }).is_some() { return } }
+}
+
+/// Whether the mixer has ended. True without a post: there was none.
+pub fn post_left(post:u64) -> bool {
+    if post == 0 { return true }
+    for _ in 0..KNOCKS { if std.hot.try_with_box_mut<SoundPost,bool>(post,|mut p| p.done) is .Some(d) { return d } }
+    false
+}
+
+/// The mixer's side: put the library's reaches up and say that it's ready.
+pub fn greet_post(post:u64,m:SoundMixer) {
+    let all = forest.unity.event_reaches(m.lib.book)
+    for _ in 0..KNOCKS {
+        if std.hot.try_with_box_mut<SoundPost,()>(post,|mut p| {
+            p.reach = all.clone()
+            p.news.ready = true
+        }).is_some() { return }
+    }
+}
+
+/// Carry out what has come in, and leave the news. True when the game wants the mixer to end.
+pub fn serve_post(post:u64,mut m:SoundMixer,peak:f32) -> bool {
+    let news = SoundNews { ready:true,voices:m.desk.voices,playing:m.all.len(),peak }
+    // If the game holds the post just now, its orders are there for the next block.
+    let .Some((orders,over)) = std.hot.try_with_box_mut<SoundPost,(Vec<SoundOrder>,bool)>(post,|mut p| {
+        p.news = news
+        (std.mem.take(mut p.orders),p.over)
+    }) else { return false }
+    for o in orders { obey_sound(mut m,o) }
+    over
+}

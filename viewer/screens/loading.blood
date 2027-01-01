@@ -1,0 +1,168 @@
+namespace viewer
+
+// The screen shown while a level loads, laid out as in level 1's "Loading" object. Its units are 800 to the screen's
+// height, counted from the middle upwards. All its pictures are white shapes, coloured here, so only alpha is kept.
+
+const LOADING_TALL:f32 = 800.0
+const LOGO_W:f32 = 536.0
+const LOGO_H:f32 = 226.0
+const BAR_W:f32 = 570.0
+const BAR_FROM:f32 = -520.0
+const SPLASH_W:f32 = 759.5
+const SPLASH_H:f32 = 162.75
+const HINTS:u64 = 10
+
+/// Fetch one picture of an archive without reading the rest of it.
+fn store_art(mut s:forest.host.Shelf,name:str,path:str) -> Art needs { std.sys.Fs } {
+    let .Some(at) = forest.host.shelf_open(mut s,name) else { return Art {} }
+    let .Some(p) = forest.host.shelf_plate(mut s,at,forest.unity.Link { file:0,path:path.clone() }) else { return Art {} }
+    let .Some(r) = forest.host.read_raw(s.data,p,0) else { return Art {} }
+    let .Ok(up) = (try forest.host.decode_raw(r)) else { return Art {} }
+    let out = Art { w:p.form.width,h:p.form.height,px:Vec.with_capacity<u32>(up.len()) }
+    for y in 0..out.h { for x in 0..out.w { out.px.push(up[(out.h-1-y)*out.w+x]) } }
+    out
+}
+
+/// How solid each pixel of a shape is, 0 to 255.
+struct Shape { w:u64 = 0, h:u64 = 0, a:Vec<u8> = [] }
+
+// Blend between the nearest texels, as the original's filter does when it enlarges.
+fn stretched(a:Art,w:u64,h:u64) -> Shape {
+    if a.px.is_empty() || w == 0 || h == 0 { return Shape {} }
+    let out = Shape { w,h,a:Vec.with_capacity<u8>(w*h) }
+    for y in 0..h {
+        let fy = be.core.clamp((y.to_f32()+0.5)*a.h.to_f32()/h.to_f32()-0.5,0.0,(a.h-1).to_f32())
+        let y0 = fy.to_u64()
+        let y1 = std.num.min(y0+1,a.h-1)
+        let ty = fy-y0.to_f32()
+        for x in 0..w {
+            let fx = be.core.clamp((x.to_f32()+0.5)*a.w.to_f32()/w.to_f32()-0.5,0.0,(a.w-1).to_f32())
+            let x0 = fx.to_u64()
+            let x1 = std.num.min(x0+1,a.w-1)
+            let tx = fx-x0.to_f32()
+            let top = (a.px[y0*a.w+x0] >> 24).to_f32()*(1.0-tx)+(a.px[y0*a.w+x1] >> 24).to_f32()*tx
+            let low = (a.px[y1*a.w+x0] >> 24).to_f32()*(1.0-tx)+(a.px[y1*a.w+x1] >> 24).to_f32()*tx
+            out.a.push((top*(1.0-ty)+low*ty+0.5).to_u64().to_u8())
+        }
+    }
+    out
+}
+
+// Paint a shape with its top left corner at x,y. With a mask, only where that is solid
+// too; the mask starts `skip` pixels to the right of the shape, or to the left when negative.
+fn stamp(mut t:be.raster.Target,s:Shape,x:i32,y:i32,color:u32,alpha:f32,mask:Shape,skip:i32) {
+    let fade = share(alpha)
+    for j in 0..s.h.to_i32() {
+        let ty = y+j
+        if ty < 0 || ty >= t.h { continue }
+        for i in 0..s.w.to_i32() {
+            let tx = x+i
+            if tx < 0 || tx >= t.w { continue }
+            let k = s.a[(j*s.w.to_i32()+i).to_u64()].to_u32()*fade/255
+            if !mask.a.is_empty() {
+                let at = i-skip
+                k = if at < 0 || at >= mask.w.to_i32() || j >= mask.h.to_i32() { 0 } else { k*mask.a[(j*mask.w.to_i32()+at).to_u64()].to_u32()/255 }
+            }
+            if k == 0 { continue }
+            let at = (ty*t.w+tx).to_u64()
+            t.color[at] = mix(t.color[at],color,k)
+        }
+    }
+}
+
+// The text of one entry in the game's language file: a flat list of quoted names and texts.
+fn named_text(file:str,name:str) -> str {
+    for line in file.split("\n") {
+        let parts = line.split("\"")
+        // Blank, name, colon, text, comma. A text with quotes in it has more parts and is joined again.
+        if parts.len() < 5 || parts[1] != name || parts[2].trim() != ":" { continue }
+        let text = parts[3].clone()
+        for i in 4..parts.len()-1 { text = "$text\"${parts[i]}" }
+        return text.replace("\\\"","\"").replace("\\n"," ")
+    }
+    ""
+}
+
+fn hint_text(data:str,pick:u64) -> str needs { std.sys.Fs } {
+    let .Ok(file) = (try std.sys.Fs.read_regular_bounded_nofollow("$data/../lang/English.json",16777216)) else { return "" }
+    let text = std.text.from_utf8_slice(file.view_of()) ?? ""
+    named_text(text,"HINT_${pick%HINTS}")
+}
+
+/// LOADING fades out over each second and then starts again at full strength.
+fn blink(t:f32) -> f32 { 1.0-(t-be.core.floor(t))*0.922 }
+
+struct Curtain { logo:Shape, bar:Shape, still:Vec<u32> }
+
+// Everything that doesn't move, painted once for this window size.
+fn curtain(mut ui:Ui,logo:Art,bar:Art,splash:Art,hint:str) -> Curtain {
+    let k = ui.h.to_f32()/LOADING_TALL
+    let f = TALL/LOADING_TALL
+    fill_rect(mut ui.t,0,0,ui.t.w,ui.t.h,0xff000000)
+    let under = stretched(splash,(SPLASH_W*k).to_u64(),(SPLASH_H*k).to_u64())
+    stamp(mut ui.t,under,(ui.t.w-under.w.to_i32())/2,(ui.h.to_f32()*0.5+(276.0-SPLASH_H*0.5)*k).to_i32(),ink(0x353535),0.28,Shape {},0)
+    centred(mut ui,hint,(-270.0-9.5)*f,19.0*f,1.0)
+    let out = Curtain { logo:stretched(logo,(LOGO_W*k).to_u64(),(LOGO_H*k).to_u64()),bar:stretched(bar,(BAR_W*k).to_u64(),(LOGO_H*k).to_u64()),still:[] }
+    stamp(mut ui.t,out.logo,(ui.t.w-out.logo.w.to_i32())/2,(ui.t.h-out.logo.h.to_i32())/2,ink(0x222222),1.0,Shape {},0)
+    out.still = ui.t.color.clone()
+    out
+}
+
+fn centred(mut ui:Ui,text:str,y:f32,size:f32,alpha:f32) {
+    let wide = text_width(ui.look.medium,text,size)
+    words(mut ui,1,text,(ui_wide(ui)-wide)*0.5,y,size,WHITE,alpha)
+}
+
+fn show_loading(mut ui:Ui,data:str,done:std.sync.Atomic<bool>) needs { Display,std.sys.Clock,std.sys.Fs } {
+    let began = std.sys.Clock.now()
+    point(ui.s,false)
+    let shelf = forest.host.shelf(data)
+    let logo = store_art(mut shelf,"sharedassets1.assets","91")
+    let bar = store_art(mut shelf,"sharedassets1.assets","51")
+    let splash = store_art(mut shelf,"sharedassets1.assets","101")
+    let hint = hint_text(data,began/1000)
+    let c = curtain(mut ui,logo,bar,splash,hint)
+    while !done.load(.Acquire) {
+        let t = (std.sys.Clock.now()-began).to_f32()/SECOND.to_f32()
+        let _ = std.slice.copy_from(mut ui.t.color,c.still)
+        let k = ui.h.to_f32()/LOADING_TALL
+        // Loading doesn't report how far it is, so the bar slows down as it nears the end.
+        let along = (BAR_FROM*(1.0-t/(t+0.6))*k).to_i32()
+        let x = (ui.t.w-c.bar.w.to_i32())/2+along
+        let y = (ui.t.h-c.logo.h.to_i32())/2
+        stamp(mut ui.t,c.bar,x,y,ink(0xe5c501),1.0,c.logo,(ui.t.w-c.logo.w.to_i32())/2-x)
+        centred(mut ui,"LOADING",(-103.0-8.5)*TALL/LOADING_TALL,17.0*TALL/LOADING_TALL,blink(t))
+        show_frame(ui.s,ui.t,"Forest Blood - Loading")
+        while Display.pending(ui.s.display) > 0 {
+            let e = next_event(ui.s)
+            if press(mut ui.keys,e) == "resize" { if resize(mut ui,e.x,e.y) { c = curtain(mut ui,logo,bar,splash,hint) } }
+        }
+        std.sys.Clock.sleep(std.time.nanos(FRAME))
+    }
+    point(ui.s,true)
+}
+
+test "a hint is found by its whole name" {
+    let file = "{\n  \"HINT_10\"  : \"TEN\",\n  \"HINT_1\" : \"SAY \\\"HI\\\" NOW\",\n  \"HINT_2\" : \"TWO\"\n}"
+    assert named_text(file,"HINT_1") == "SAY \"HI\" NOW"
+    assert named_text(file,"HINT_10") == "TEN" && named_text(file,"HINT_3") == ""
+}
+
+test "LOADING starts bright, fades for a second and starts again" {
+    assert blink(0.0) == 1.0 && blink(0.5) < 0.6 && blink(0.999) < 0.08 && blink(1.0) == 1.0
+}
+
+test "a stamp keeps to its mask and to the picture" {
+    let t = be.raster.Target.new(4,1,1)
+    let bar = Shape { w:6,h:1,a:Vec.filled<u8>(6,255) }
+    let logo = Shape { w:2,h:1,a:[255,0] }
+    stamp(mut t,bar,-1,0,0x00ffffff,1.0,logo,2)
+    // The mask's first pixel lies under the bar's third, at x 1.
+    assert (t.color[1] & 0xffffff) == 0xffffff && (t.color[0] & 0xffffff) == 0 && (t.color[2] & 0xffffff) == 0
+}
+
+test "stretching blends and never leaves the picture" {
+    let s = stretched(Art { w:2,h:1,px:[0xff000000,0x00000000] },4,2)
+    assert s.a.len() == 8 && s.a[0] == 255 && s.a[3] == 0 && s.a[1] > s.a[2]
+    assert stretched(Art {},4,4).a.is_empty()
+}

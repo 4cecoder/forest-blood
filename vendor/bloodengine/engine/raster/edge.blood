@@ -1,0 +1,181 @@
+/// Half-space edge equations, the top-left fill rule and 8x8 tile coverage in 2x2 quads (Z-order lanes).
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rast/src/edges.rs. Changed: Rust to Blood; only the exact 64-bit
+/// scalar evaluation, which the original's SIMD kernels are built to match; no SIMD, no early-out tables.
+namespace be.raster
+
+/// `E(x, y) = a * x + b * y + c + bias` in 24.8 subpixel space; positive inside a counter-clockwise (Y down) triangle.
+@derive(Copy, Eq)
+pub struct Edge {
+    pub a: i64
+    pub b: i64
+    pub c: i64
+    pub bias: i64
+}
+
+/// The three edges of a triangle.
+@derive(Copy, Eq)
+pub struct Edges {
+    pub e0: Edge
+    pub e1: Edge
+    pub e2: Edge
+}
+
+@overflow(wrap)
+pub fn Edge.from_points(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
+    let a = y1.to_i64() - y0.to_i64()
+    let b = x0.to_i64() - x1.to_i64()
+    let c = x1.to_i64() * y0.to_i64() - x0.to_i64() * y1.to_i64()
+    // Top-left rule, Y down: a left edge goes down (a > 0), a top edge is horizontal and goes left (a == 0, b > 0).
+    let top_left = a > 0 || (a == 0 && b > 0)
+    Edge { a, b, c, bias: if top_left { 0 } else { -1 } }
+}
+
+/// The edge value at the subpixel position `(px, py) * 256 + (off_x, off_y)`.
+@overflow(wrap)
+pub fn Edge.eval(e: Edge, px: i32, py: i32, off_x: i32, off_y: i32) -> i64 {
+    let sx = (px.to_i64() << 8) + off_x.to_i64()
+    let sy = (py.to_i64() << 8) + off_y.to_i64()
+    e.a * sx + e.b * sy + e.c + e.bias
+}
+
+pub fn Edges.from_points(x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> Edges {
+    Edges { e0: Edge.from_points(x0, y0, x1, y1), e1: Edge.from_points(x1, y1, x2, y2), e2: Edge.from_points(x2, y2, x0, y0) }
+}
+
+/// True when the sample is inside all three edges.
+pub fn Edges.inside(t: Edges, px: i32, py: i32, off_x: i32, off_y: i32) -> bool {
+    t.e0.eval(px, py, off_x, off_y) >= 0 && t.e1.eval(px, py, off_x, off_y) >= 0 && t.e2.eval(px, py, off_x, off_y) >= 0
+}
+
+/// Top-left pixel of 2x2 quad `q` (0..16) in an 8x8 tile, in Z-order.
+pub fn quad_x(q: u64) -> i32 { (((q & 1) << 1) | (((q >> 2) & 1) << 2)).to_i32() }
+pub fn quad_y(q: u64) -> i32 { ((q & 2) | (((q >> 3) & 1) << 2)).to_i32() }
+
+/// Pixel of Z-order lane `lane` (0..64) in an 8x8 tile: x, y.
+pub fn lane_x(lane: u64) -> i32 { quad_x(lane >> 2) + (lane & 1).to_i32() }
+pub fn lane_y(lane: u64) -> i32 { quad_y(lane >> 2) + ((lane >> 1) & 1).to_i32() }
+
+/// True when none of the four pixels of quad `q` of the tile at `(tile_x, tile_y)` is inside `clip`: lets a loop skip it.
+priv fn quad_outside(clip: Rect, tile_x: i32, tile_y: i32, q: u64) -> bool {
+    let x = tile_x + quad_x(q)
+    let y = tile_y + quad_y(q)
+    x + 2 <= clip.min_x || x >= clip.max_x || y + 2 <= clip.min_y || y >= clip.max_y
+}
+
+/// Which pixels of the 8x8 tile at `(tile_x, tile_y)` a triangle covers at the subpixel `(off_x, off_y)`, and are inside `clip`.
+/// Bit `lane` of `live` is a covered pixel; `exec` has all four lanes of every quad that has one.
+@derive(Copy, Eq)
+pub struct TileCover {
+    pub exec: u64
+    pub live: u64
+}
+
+pub fn tile_coverage(t: Edges, clip: Rect, tile_x: i32, tile_y: i32, off_x: i32, off_y: i32) -> TileCover {
+    let live: u64 = 0
+    let exec: u64 = 0
+    for q in 0..16 {
+        if quad_outside(clip, tile_x, tile_y, q) { continue }
+        let qm: u64 = 0
+        for s in 0..4 {
+            let lane = q * 4 + s
+            let px = tile_x + lane_x(lane)
+            let py = tile_y + lane_y(lane)
+            if clip.contains(px, py) && t.inside(px, py, off_x, off_y) { qm |= 1 << s }
+        }
+        if qm != 0 {
+            live |= qm << (q * 4)
+            exec |= 15 << (q * 4)
+        }
+    }
+    TileCover { exec, live }
+}
+
+/// 4x multisample coverage of an 8x8 tile: `cov[lane]` has bit `s` when sample `s` is inside. Returns the pixels with any sample
+/// covered (`live`), `exec`, and the quads whose four pixels are fully covered (`interior`).
+@derive(Copy, Eq)
+pub struct TileCover4 {
+    pub exec: u64
+    pub live: u64
+    pub interior: u64
+}
+
+pub fn tile_coverage4(t: Edges, clip: Rect, tile_x: i32, tile_y: i32, mut cov: [u8]) -> TileCover4 {
+    let live: u64 = 0
+    let exec: u64 = 0
+    let interior: u64 = 0
+    for lane in 0..64 { cov[lane] = 0 }
+    for q in 0..16 {
+        if quad_outside(clip, tile_x, tile_y, q) { continue }
+        let qm: u64 = 0
+        let full = true
+        for s in 0..4 {
+            let lane = q * 4 + s
+            let px = tile_x + lane_x(lane)
+            let py = tile_y + lane_y(lane)
+            let cm: u8 = 0
+            if clip.contains(px, py) {
+                for k in 0..4 {
+                    if t.inside(px, py, SAMPLES_X[k], SAMPLES_Y[k]) { cm |= 1 << k.to_u8() }
+                }
+            }
+            cov[lane] = cm
+            if cm != 0 { qm |= 1 << s }
+            if cm != 15 { full = false }
+        }
+        if qm != 0 {
+            live |= qm << (q * 4)
+            exec |= 15 << (q * 4)
+            if full { interior |= 1 << q }
+        }
+    }
+    TileCover4 { exec, live, interior }
+}
+
+/// How a triangle meets a square block of pixels.
+@derive(Copy, Eq)
+pub enum Cover {
+    Reject
+    Partial
+    Full
+}
+
+/// Bit-exact classification of the `size` x `size` block at `(x, y)`: `Reject` when it is outside an edge for every sample position,
+/// `Full` when every sample of every pixel is inside all edges and `clip`. `samples` is 1 for the pixel centre, 4 for the standard
+/// four, and anything else for every position inside the pixel (what a binner needs).
+@overflow(wrap)
+pub fn block_cover(t: Edges, clip: Rect, x: i32, y: i32, size: i32, samples: u32) -> Cover {
+    let span = (size - 1).to_i64()
+    let all_in = true
+    for k in 0..3 {
+        let e = if k == 0 { t.e0 } else { if k == 1 { t.e1 } else { t.e2 } }
+        let eo = e.eval(x, y, 0, 0)
+        let dx = e.a << 8
+        let dy = e.b << 8
+        let lo: i64 = 0
+        let hi: i64 = 0
+        if samples == 1 {
+            lo = e.a * 128 + e.b * 128
+            hi = lo
+        } else {
+            if samples == 4 {
+                lo = std.i64.MAX
+                hi = std.i64.MIN
+                for s in 0..4 {
+                    let off = e.a * SAMPLES_X[s].to_i64() + e.b * SAMPLES_Y[s].to_i64()
+                    lo = min_l(lo, off)
+                    hi = max_l(hi, off)
+                }
+            } else {
+                lo = min_l(e.a * 255, 0) + min_l(e.b * 255, 0)
+                hi = max_l(e.a * 255, 0) + max_l(e.b * 255, 0)
+            }
+        }
+        if eo + max_l(dx * span, 0) + max_l(dy * span, 0) + hi < 0 { return Cover.Reject }
+        if eo + min_l(dx * span, 0) + min_l(dy * span, 0) + lo < 0 { all_in = false }
+    }
+    let in_clip = x >= clip.min_x && x + size <= clip.max_x && y >= clip.min_y && y + size <= clip.max_y
+    if in_clip && all_in { Cover.Full } else { Cover.Partial }
+}
+
+pub fn min_l(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+pub fn max_l(a: i64, b: i64) -> i64 { if a > b { a } else { b } }

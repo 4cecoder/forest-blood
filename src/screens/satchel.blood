@@ -1,0 +1,510 @@
+namespace forest.unity
+
+// What the inventory screen needs from Unity 5.6 player files: one object at a time, by path ID, so that a 190 MB
+// archive costs only the bytes that are used. Script fields follow the order of the game's own type trees.
+
+@derive(Copy)
+pub struct Spot { pub class_id:u64, pub offset:u64, pub size:u64 }
+pub struct Contents { pub spots:Map<u64,Spot>, pub start:u64 }
+
+/// How many leading bytes hold an archive's table of contents. Zero when it isn't a version 17 archive.
+pub fn contents_size(head:[u8]) -> u64 {
+    if head.len() < 20 { return 0 }
+    let length = std.bytes.load_u32_be(head,4).to_u64()
+    let .Some(h) = read_header(head[0..20],length) else { return 0 }
+    if h.version == 17 && !h.big_endian { h.header_size+h.metadata_size } else { 0 }
+}
+
+/// Read the table of contents. Path IDs stay numbers here.
+pub fn contents(b:[u8]) -> Contents fails { std.Malformed } {
+    if contents_size(b) != b.len() || b.is_empty() { fail std.Malformed { at:0 } }
+    let length = std.bytes.load_u32_be(b,4).to_u64()
+    let start = std.bytes.load_u32_be(b,12).to_u64()
+    let c = Cursor { pos:20,end:b.len(),be:false }
+    if !terminated(b,mut c)?.starts_with("5.6.") { fail std.Malformed { at:20 } }
+    advance(mut c,4)?
+    if number(b,mut c,1)? != 0 { fail std.Malformed { at:c.pos } }
+    let types = number(b,mut c,4)?
+    if types > 250000 { fail std.Malformed { at:c.pos } }
+    let classes:Vec<u64> = []
+    for i in 0..types { classes.push(read_class(b,mut c,17,false)?) }
+    let count = number(b,mut c,4)?
+    if count > 250000 { fail std.Malformed { at:c.pos } }
+    let out = Contents { spots:Map.new<u64,Spot>(),start }
+    for i in 0..count {
+        advance(mut c,(4-c.pos%4)%4)?
+        let id = number(b,mut c,8)?
+        let offset = number(b,mut c,4)?
+        let size = number(b,mut c,4)?
+        let kind = number(b,mut c,4)?
+        if kind >= types { fail std.Malformed { at:c.pos } }
+        check_range(offset,size,length-start)?
+        out.spots.insert(id,Spot { class_id:classes[kind],offset:start+offset,size })
+    }
+    out
+}
+
+/// The decoders here take one object's bytes behind this many zeros, which stand in for a little-endian header.
+pub const LEAD:u64 = 20
+
+fn whole(b:[u8]) -> Cursor { Cursor { pos:LEAD,end:b.len(),be:false } }
+fn entry_for(b:[u8],class:u64) -> Entry fails { std.Malformed } {
+    if b.len() < LEAD || b[16] != 0 { fail std.Malformed { at:0 } }
+    Entry { name:"",offset:LEAD,size:b.len()-LEAD,flags:0,class_id:class }
+}
+
+@derive(Copy, Eq)
+pub struct Ref { pub file:u64, pub id:u64 }
+fn refer(b:[u8],mut c:Cursor) -> Ref fails { std.Malformed } { let file = number(b,mut c,4)?; let id = number(b,mut c,8)?; Ref { file,id } }
+
+fn long_list(b:[u8],mut c:Cursor,stride:u64) -> u64 fails { std.Malformed } {
+    let n = number(b,mut c,4)?
+    if n > (c.end-c.pos)/stride { fail std.Malformed { at:c.pos-4 } }
+    n
+}
+fn refs(b:[u8],mut c:Cursor) -> Vec<Ref> fails { std.Malformed } {
+    let out:Vec<Ref> = []
+    for i in 0..long_list(b,mut c,12)? { out.push(refer(b,mut c)?) }
+    out
+}
+fn whole_number(b:[u8],mut c:Cursor) -> i64 fails { std.Malformed } {
+    let v = number(b,mut c,4)?.to_i64()
+    if v >= 2147483648 { v-4294967296 } else { v }
+}
+fn skip_list(b:[u8],mut c:Cursor,stride:u64) fails { std.Malformed } { let n = long_list(b,mut c,stride)?; let _ = advance(mut c,n*stride)? }
+
+// Owner, enabled, script and the empty name before a script's own fields. Gives the owner.
+fn script_head(b:[u8],mut c:Cursor) -> Ref fails { std.Malformed } {
+    let owner = refer(b,mut c)?
+    advance(mut c,16)?
+    aligned_text(b,mut c)?
+    owner
+}
+
+/// An object's owner, for any component.
+pub fn owner_of(b:[u8]) -> u64 fails { std.Malformed } { let c = whole(b); refer(b,mut c)?.id }
+/// The script a behaviour runs.
+pub fn script_of(b:[u8]) -> Ref fails { std.Malformed } { let c = whole(b); advance(mut c,16)?; refer(b,mut c)? }
+pub fn script_name(b:[u8]) -> str fails { std.Malformed } { let c = whole(b); aligned_text(b,mut c)?; advance(mut c,20)?; aligned_text(b,mut c)? }
+
+pub struct Thing { pub name:str, pub layer:u64, pub active:bool, pub parts:Vec<Ref> }
+pub fn thing(b:[u8]) -> Thing fails { std.Malformed } {
+    let c = whole(b)
+    let parts = refs(b,mut c)?
+    let layer = number(b,mut c,4)?
+    let name = aligned_text(b,mut c)?
+    advance(mut c,2)?
+    Thing { name,layer,active:number(b,mut c,1)? != 0,parts }
+}
+
+pub struct Limb { pub owner:u64, pub parent:u64, pub children:Vec<Ref>, pub place:Transform }
+pub fn limb(b:[u8]) -> Limb fails { std.Malformed } {
+    let c = whole(b)
+    let owner = refer(b,mut c)?
+    let none = Link { file:0,path:"0" }
+    let rotation = vector(b,mut c,4)?
+    let position = vector(b,mut c,3)?
+    let scale = vector(b,mut c,3)?
+    let children = refs(b,mut c)?
+    let parent = refer(b,mut c)?
+    Limb { owner:owner.id,parent:parent.id,children,place:Transform { id:"",owner:none.clone(),parent:none,rotation,position,scale } }
+}
+
+pub struct Shown { pub on:bool, pub materials:Vec<Ref>, pub mesh:Ref, pub bones:Vec<Ref> }
+/// A MeshRenderer, or a SkinnedMeshRenderer with its mesh and bones.
+pub fn shown(b:[u8],skinned:bool) -> Shown fails { std.Malformed } {
+    let c = whole(b)
+    advance(mut c,12)?
+    let on = number(b,mut c,1)? != 0
+    advance(mut c,43)?
+    let out = Shown { on,materials:refs(b,mut c)?,mesh:Ref { file:0,id:0 },bones:[] }
+    if !skinned { return out }
+    // Static batch, its root, probe anchor and override, sorting layer and order, then quality and two flags.
+    advance(mut c,4+36+4+4)?
+    advance(mut c,4)?
+    advance(mut c,4)?
+    out.mesh = refer(b,mut c)?
+    out.bones = refs(b,mut c)?
+    out
+}
+pub fn mesh_of(b:[u8]) -> Ref fails { std.Malformed } { let c = whole(b); advance(mut c,12)?; refer(b,mut c)? }
+
+pub fn one_mesh(b:[u8]) -> Geometry fails { std.Malformed } { decode_mesh(b,entry_for(b,43)?)? }
+
+/// Bind poses, row by row, and four bones and weights for each vertex.
+pub struct Bones { pub poses:Vec<Vec<f64>>, pub weights:Vec<Vec<f64>>, pub joints:Vec<Vec<u64>> }
+pub fn mesh_skin(b:[u8]) -> Bones fails { std.Malformed } {
+    let c = whole(b)
+    let out = Bones { poses:[],weights:[],joints:[] }
+    aligned_text(b,mut c)?
+    skip_list(b,mut c,44)?
+    skip_list(b,mut c,40)?
+    skip_list(b,mut c,12)?
+    for i in 0..long_list(b,mut c,16)? { aligned_text(b,mut c)?; advance(mut c,12)? }
+    skip_list(b,mut c,4)?
+    for i in 0..long_list(b,mut c,64)? { out.poses.push(vector(b,mut c,16)?) }
+    skip_list(b,mut c,4)?
+    advance(mut c,8)?
+    let bytes = number(b,mut c,4)?
+    advance(mut c,bytes)?
+    advance(mut c,(4-c.pos%4)%4)?
+    for i in 0..long_list(b,mut c,32)? {
+        out.weights.push(vector(b,mut c,4)?)
+        let j:Vec<u64> = []
+        for k in 0..4 { j.push(number(b,mut c,4)?) }
+        out.joints.push(j)
+    }
+    out
+}
+
+pub fn one_texture(b:[u8]) -> Texture fails { std.Malformed } { texture_of(b,entry_for(b,28)?)? }
+
+pub struct Coat { pub name:str, pub keywords:str, pub textures:Map<str,Ref>, pub tiling:Vec<f64>, pub scalars:Map<str,f64>, pub colors:Map<str,Vec<f64>> }
+/// Every saved property of a material. Tiling is the main texture's scale, then its offset.
+pub fn coat(b:[u8]) -> Coat fails { std.Malformed } {
+    let c = whole(b)
+    let name = aligned_text(b,mut c)?
+    advance(mut c,12)?
+    let out = Coat { name,keywords:aligned_text(b,mut c)?,textures:Map.new<str,Ref>(),tiling:[1.0,1.0,0.0,0.0],scalars:Map.new<str,f64>(),colors:Map.new<str,Vec<f64>>() }
+    advance(mut c,12)?
+    for i in 0..long_list(b,mut c,8)? { aligned_text(b,mut c)?; aligned_text(b,mut c)? }
+    for i in 0..long_list(b,mut c,4)? { aligned_text(b,mut c)? }
+    for i in 0..long_list(b,mut c,32)? {
+        let key = aligned_text(b,mut c)?
+        let to = refer(b,mut c)?
+        let tiling = vector(b,mut c,4)?
+        if key == "_MainTex" { out.tiling = tiling }
+        if to.id != 0 { out.textures.insert(key,to) }
+    }
+    for i in 0..long_list(b,mut c,8)? { let key = aligned_text(b,mut c)?; out.scalars.insert(key,vector(b,mut c,1)?[0]) }
+    for i in 0..long_list(b,mut c,20)? { let key = aligned_text(b,mut c)?; out.colors.insert(key,vector(b,mut c,4)?) }
+    out
+}
+
+pub fn one_lamp(b:[u8]) -> Lamp fails { std.Malformed } {
+    let c = whole(b)
+    let owner = refer(b,mut c)?
+    let on = number(b,mut c,1)? != 0
+    advance(mut c,3)?
+    let code = number(b,mut c,4)?
+    let color = vector(b,mut c,4)?
+    let v = vector(b,mut c,3)?
+    advance(mut c,4)?
+    let shadow = number(b,mut c,4)? != 0
+    let kind = match code { 0 => LightKind.Spot, 1 => LightKind.Directional, 2 => LightKind.Point, 3 => LightKind.Area, _ => { fail std.Malformed { at:c.pos } } }
+    Lamp { owner:"${owner.id}",kind,color,intensity:if on { v[0] } else { 0.0 },range:v[1],angle:v[2],shadow }
+}
+
+/// A camera's vertical field of view in degrees.
+pub fn camera_angle(b:[u8]) -> f64 fails { std.Malformed } { let c = whole(b); advance(mut c,60)?; vector(b,mut c,1)?[0] }
+
+// ---- The game's own scripts ----
+
+/// One copy of an item, on the mat (`craft`) or beside it. `many`: copies of it pile up on the mat.
+pub struct ItemView { pub owner:u64, pub item:u64, pub craft:bool, pub equips:bool, pub many:bool, pub most:u64, pub weapon:Ref, pub coats:Vec<(u64,u64)> }
+pub fn item_view(b:[u8]) -> ItemView fails { std.Malformed } {
+    let c = whole(b)
+    let owner = script_head(b,mut c)?
+    let item = number(b,mut c,4)?
+    let craft = number(b,mut c,4)? & 1
+    let equips = number(b,mut c,4)? & 1
+    advance(mut c,8)?
+    let many = number(b,mut c,4)? & 1
+    let most = number(b,mut c,4)?
+    let out = ItemView { owner:owner.id,item,craft:craft == 1,equips:equips == 1,many:many == 1,most,weapon:Ref { file:0,id:0 },coats:[] }
+    for i in 0..long_list(b,mut c,48)? {
+        let renderer = refer(b,mut c)?
+        advance(mut c,12)?
+        let lit = refer(b,mut c)?
+        advance(mut c,12)?
+        out.coats.push((renderer.id,if lit.file == 0 { lit.id } else { 0 }))
+    }
+    advance(mut c,12)?
+    out.weapon = refer(b,mut c)?
+    out
+}
+
+/// What a held weapon does: how fast it swings fresh and tired, how hard it hits, the stamina a swing costs, metres it
+/// reaches, what it takes off a tree, and the share of a blow that gets through its block.
+@derive(Copy)
+pub struct Weapon { pub damage:f32, pub smash:f32, pub speed:f32, pub tired:f32, pub drain:f32, pub reach:f32, pub bite:f32, pub through:f32 }
+
+pub fn weapon(b:[u8]) -> Weapon fails { std.Malformed } {
+    // The names of its events vary in length, and only fixed fields follow the numbers, so count from the end.
+    if b.len() < LEAD+200 { fail std.Malformed { at:0 } }
+    let out:[f32;8] = [0.0;8]
+    let back:[u64;8] = [60,56,52,48,44,36,32,24]
+    for k in 0..8 {
+        let c = Cursor { pos:b.len()-back[k],end:b.len(),be:false }
+        out[k] = vector(b,mut c,1)?[0].to_f32()
+    }
+    Weapon { damage:out[0],smash:out[1],speed:out[2],tired:out[3],drain:out[4],reach:out[5],bite:out[6],through:out[7] }
+}
+
+/// How a group of copies fans out under the mouse: the copies, what moves for each, and where to.
+pub struct Fan { pub sources:Vec<Ref>, pub movers:Vec<Ref>, pub places:Vec<Vec<f64>>, pub turns:Vec<Vec<f64>> }
+pub fn fan(b:[u8]) -> Fan fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let out = Fan { sources:refs(b,mut c)?,movers:refs(b,mut c)?,places:[],turns:[] }
+    for i in 0..long_list(b,mut c,12)? { out.places.push(vector(b,mut c,3)?) }
+    for i in 0..long_list(b,mut c,16)? { out.turns.push(vector(b,mut c,4)?) }
+    out
+}
+
+pub struct Starting { pub items:Vec<Stock>, pub database:Ref, pub cog:Ref, pub views:Vec<Ref> }
+/// The player's inventory: what a new game starts with, and every copy in the order it's shown.
+pub fn starting(b:[u8]) -> Starting fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let out = Starting { database:refer(b,mut c)?,items:[],cog:Ref { file:0,id:0 },views:[] }
+    for i in 0..long_list(b,mut c,16)? {
+        let item = number(b,mut c,4)?
+        out.items.push(Stock { item,quantity:number(b,mut c,4)? })
+        advance(mut c,8)?
+    }
+    advance(mut c,4)?
+    out.cog = refer(b,mut c)?
+    skip_list(b,mut c,12)?
+    out.views = refs(b,mut c)?
+    out
+}
+/// The crafting cog's copies on the mat, in order.
+pub fn cog_views(b:[u8]) -> Vec<Ref> fails { std.Malformed } { let c = whole(b); script_head(b,mut c)?; advance(mut c,8+120)?; refs(b,mut c)? }
+
+// Kinds of item, as bits.
+pub const KIND_EQUIPMENT:u64 = 1
+pub const KIND_MATERIAL:u64 = 4
+pub const KIND_EDIBLE:u64 = 8
+pub const KIND_SPECIAL:u64 = 128
+
+@derive(std.Json)
+pub struct ItemFact { pub id:u64, pub name:str, pub kinds:u64, pub most:u64, pub slot:u64, pub stays:bool, pub used:Vec<Effect> }
+/// What using an item does: the original's number for the kind of effect, and how much.
+@derive(std.Json)
+pub struct Effect { pub kind:u64, pub amount:f64 }
+
+pub fn item_facts(b:[u8]) -> Vec<ItemFact> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,4)?
+    let n = long_list(b,mut c,200)?
+    let out:Vec<ItemFact> = []
+    for i in 0..n {
+        let id = number(b,mut c,4)?
+        let kinds = number(b,mut c,4)?
+        let name = aligned_text(b,mut c)?
+        advance(mut c,8)?
+        let most = number(b,mut c,4)?
+        advance(mut c,4)?
+        let stays = number(b,mut c,4)? != 0
+        skip_list(b,mut c,4)?
+        skip_list(b,mut c,12)?
+        advance(mut c,4)?
+        let slot = number(b,mut c,4)?
+        skip_list(b,mut c,4)?
+        skip_list(b,mut c,12)?
+        // Putting away and recharging, then four conditions for eating it. The first is -1 when it's eaten as it is.
+        advance(mut c,16)?
+        let plain = whole_number(b,mut c)? == -1
+        advance(mut c,12)?
+        let used:Vec<Effect> = []
+        for k in 0..long_list(b,mut c,12)? {
+            let kind = number(b,mut c,4)?
+            used.push(Effect { kind,amount:vector(b,mut c,1)?[0] })
+            advance(mut c,4)?
+        }
+        if !plain || (kinds & KIND_EDIBLE) == 0 { used = [] }
+        advance(mut c,24)?
+        aligned_text(b,mut c)?
+        // Attack events, range and reloading, then what it throws.
+        advance(mut c,40+20+16+4+48)?
+        advance(mut c,12)?
+        skip_list(b,mut c,16)?
+        // Materials, upside-down placement and rumble.
+        advance(mut c,24+16+8)?
+        skip_list(b,mut c,40)?
+        out.push(ItemFact { id,name,kinds,most,slot,stays,used })
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+
+/// 0 makes a new item, 1 improves one and 2 adds a part to one.
+@derive(std.Json)
+pub struct Recipe { pub kind:u64, pub product:u64, pub amount:u64, pub costs:Vec<Stock>, pub hidden:bool }
+
+pub fn recipes(b:[u8]) -> Vec<Recipe> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,4)?
+    let out:Vec<Recipe> = []
+    for i in 0..long_list(b,mut c,40)? {
+        advance(mut c,4)?
+        let kind = number(b,mut c,4)?
+        aligned_text(b,mut c)?
+        advance(mut c,8)?
+        let product = number(b,mut c,4)?
+        let amount = number(b,mut c,4)?
+        advance(mut c,4)?
+        let costs:Vec<Stock> = []
+        for k in 0..long_list(b,mut c,8)? { let item = number(b,mut c,4)?; costs.push(Stock { item,quantity:number(b,mut c,4)? }) }
+        skip_list(b,mut c,12)?
+        let hidden = number(b,mut c,4)? != 0
+        advance(mut c,4)?
+        out.push(Recipe { kind,product,amount,costs,hidden })
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+
+/// What the screen says about an item. `left` and `right` are the actions of the mouse buttons.
+pub struct Tip { pub item:u64, pub icon:Ref, pub title:str, pub effect:str, pub text:str, pub left:u64, pub right:u64, pub counted:u64, pub size:u64 }
+
+fn tip(b:[u8],mut c:Cursor) -> Tip fails { std.Malformed } {
+    let item = number(b,mut c,4)?
+    let icon = refer(b,mut c)?
+    if item > 100000 || icon.file > 64 { fail std.Malformed { at:c.pos } }
+    let title = aligned_text(b,mut c)?
+    aligned_text(b,mut c)?
+    let effect = aligned_text(b,mut c)?
+    advance(mut c,4)?
+    let text = aligned_text(b,mut c)?
+    advance(mut c,4)?
+    for i in 0..4 { aligned_text(b,mut c)? }
+    let size = number(b,mut c,4)?
+    let left = number(b,mut c,4)?
+    let right = number(b,mut c,4)?
+    let counted = number(b,mut c,4)?
+    advance(mut c,16)?
+    if size > 8 || left > 64 || right > 64 || counted > 64 { fail std.Malformed { at:c.pos } }
+    Tip { item,icon,title,effect,text,left,right,counted,size }
+}
+
+// The list sits behind some 170 fields of the game's interface object, so look for the place where a long list of
+// well-formed tips starts.
+pub fn tips(b:[u8]) -> Vec<Tip> {
+    let p = LEAD+28
+    while p+4 < b.len() {
+        let c = Cursor { pos:p,end:b.len(),be:false }
+        p += 4
+        let n = number(b,mut c,4) ?? 0
+        if n < 50 || n > 1000 { continue }
+        let out:Vec<Tip> = []
+        for i in 0..n {
+            let .Ok(t) = (try tip(b,mut c)) else { break }
+            out.push(t)
+        }
+        if out.len() == n { return out }
+    }
+    []
+}
+
+/// Where a picture lies in its atlas: left, top, width, height.
+pub struct Atlas { pub material:Ref, pub sprites:Map<str,[u64;4]> }
+pub fn atlas(b:[u8]) -> Atlas fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let out = Atlas { material:refer(b,mut c)?,sprites:Map.new<str,[u64;4]>() }
+    for i in 0..long_list(b,mut c,52)? {
+        let name = aligned_text(b,mut c)?
+        let r:[u64;4] = [0;4]
+        for k in 0..4 { r[k] = number(b,mut c,4)? }
+        advance(mut c,32)?
+        out.sprites.insert(name,r)
+    }
+    out
+}
+
+priv fn word(mut b:Vec<u8>,v:u64) { for k in 0..4u32 { b.push(((v >> (k*8)) & 255).to_u8()) } }
+priv fn link_to(mut b:Vec<u8>,file:u64,id:u64) { word(mut b,file); word(mut b,id); word(mut b,0) }
+priv fn say(mut b:Vec<u8>,text:str) { word(mut b,text.len()); b.append_copy(std.bytes.of_str(text)); while b.len()%4 != 0 { b.push(0) } }
+priv fn script_start() -> Vec<u8> { let b = Vec.filled<u8>(LEAD,0); link_to(mut b,0,5); word(mut b,1); link_to(mut b,0,6); say(mut b,""); b }
+
+test "an item's view keeps its item, pile and highlight, and links outside the archive give none" {
+    let b = script_start()
+    for v in [57u64,1,0,0,0,1,4,2] { word(mut b,v) }
+    for r in [(0u64,11u64,0u64,12u64),(0u64,21u64,3u64,22u64)] { link_to(mut b,r.0,r.1); link_to(mut b,0,1); link_to(mut b,r.2,r.3); link_to(mut b,0,1) }
+    link_to(mut b,0,1)
+    link_to(mut b,0,77)
+    let v = item_view(b)?
+    assert v.owner == 5 && v.item == 57 && v.craft && !v.equips && v.many && v.most == 4 && v.weapon.id == 77
+    assert v.coats.len() == 2 && v.coats[0] == (11,12) && v.coats[1] == (21,0)
+    assert script_of(b)?.id == 6 && owner_of(b)? == 5
+    for n in 0..b.len() { if (try item_view(b[0..n])) is .Ok(_) { assert false } }
+}
+
+test "a weapon's numbers are found from the end" {
+    let b = Vec.filled<u8>(LEAD+300,0)
+    for v in [0x40000000u64,0x40400000,0x41000000,0x40800000,0x41100000,0,0x3f000000,0x3f800000,0,0x3e800000,0,0,0,0,0] { word(mut b,v) }
+    let w = weapon(b)?
+    assert w.damage == 2.0 && w.smash == 3.0 && w.speed == 8.0 && w.tired == 4.0 && w.drain == 9.0
+    assert w.reach == 0.5 && w.bite == 1.0 && w.through == 0.25
+    if (try weapon(b[0..40])) is .Ok(_) { assert false }
+}
+
+test "recipes read whole, and a wrong length is refused" {
+    let b = script_start()
+    word(mut b,9)
+    word(mut b,1)
+    word(mut b,3)
+    word(mut b,0)
+    say(mut b,"Axe")
+    for v in [0u64,0,87,1,1,2,57,1,53,2,0,1,0] { word(mut b,v) }
+    let r = recipes(b)?
+    assert r.len() == 1 && r[0].product == 87 && r[0].amount == 1 && r[0].hidden && r[0].costs.len() == 2 && r[0].costs[1].quantity == 2
+    word(mut b,0)
+    if (try recipes(b)) is .Ok(_) { assert false }
+}
+
+priv fn put_tip(mut b:Vec<u8>,item:u64) {
+    word(mut b,item)
+    link_to(mut b,1,9)
+    say(mut b,"Stick")
+    say(mut b,"Sticks")
+    say(mut b,"")
+    word(mut b,0)
+    say(mut b,"Wood")
+    word(mut b,0)
+    for k in 0..4 { say(mut b,"KEY") }
+    for v in [2u64,1,1,7,1,1,1,0] { word(mut b,v) }
+}
+
+test "tips are found behind fields of unknown length, and only a whole list counts" {
+    let b = script_start()
+    for v in [60u64,7,400,3] { word(mut b,v) }
+    word(mut b,50)
+    for i in 0..50 { put_tip(mut b,i) }
+    let t = tips(b)
+    assert t.len() == 50 && t[49].item == 49 && t[0].title == "Stick" && t[0].text == "Wood" && t[0].size == 2 && t[0].right == 1 && t[0].counted == 7
+    assert tips(b[0..b.len()-8]).is_empty() && tips([]).is_empty()
+}
+
+test "a material keeps its tiling, numbers and colours" {
+    let b = Vec.filled<u8>(LEAD,0)
+    let one:u64 = 0x3f800000
+    say(mut b,"Tarp")
+    link_to(mut b,0,3)
+    say(mut b,"_NORMALMAP")
+    for v in [0u64,0,0,0,0,2] { word(mut b,v) }
+    say(mut b,"_BumpMap")
+    link_to(mut b,0,0)
+    for k in 0..4 { word(mut b,one) }
+    say(mut b,"_MainTex")
+    link_to(mut b,0,8)
+    for v in [0x40000000u64,one,0,one] { word(mut b,v) }
+    word(mut b,1)
+    say(mut b,"_Mode")
+    word(mut b,one)
+    word(mut b,1)
+    say(mut b,"_Color")
+    for k in 0..4 { word(mut b,one) }
+    let c = coat(b)?
+    assert c.name == "Tarp" && c.keywords == "_NORMALMAP" && c.tiling[0] == 2.0 && c.tiling[3] == 1.0
+    assert !c.textures.contains("_BumpMap") && c.scalars.lookup("_Mode") == .Some(1.0) && c.colors.contains("_Color")
+}
+
+test "an archive's contents are refused when short or of another version" {
+    assert contents_size([]) == 0 && contents_size(Vec.filled<u8>(64,0)) == 0
+    if (try contents(Vec.filled<u8>(64,0))) is .Ok(_) { assert false }
+}

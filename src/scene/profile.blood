@@ -1,0 +1,108 @@
+namespace forest.unity
+
+// The settings of Unity's Post Processing Stack v1, as its PostProcessingProfile keeps them: one group after another,
+// each starting with whether it is on. Colour curves of any length lie in the middle, so later groups are found from the end.
+pub struct Look56 {
+    pub occlusion:bool = false, pub occlusion_strength:f32 = 0.0, pub occlusion_radius:f32 = 0.0, pub occlusion_samples:u64 = 0,
+    pub adapts:bool = false, pub dark_share:f32 = 0.0, pub bright_share:f32 = 0.0, pub least:f32 = 0.0, pub most:f32 = 0.0,
+    pub key:f32 = 0.0, pub own_key:bool = false, pub bins_from:f32 = 0.0, pub bins_to:f32 = 0.0,
+    pub blooms:bool = false, pub bloom:f32 = 0.0, pub threshold:f32 = 0.0, pub knee:f32 = 0.0, pub spread:f32 = 0.0,
+    pub graded:bool = false, pub tonemapper:u64 = 0, pub stops:f32 = 0.0,
+    pub table:Option<Link> = .None, pub table_share:f32 = 0.0, pub fringe:f32 = 0.0,
+    pub grain:f32 = 0.0, pub grain_size:f32 = 1.0, pub grain_light:f32 = 0.0, pub grain_colored:bool = false,
+    pub vignette:f32 = 0.0, pub vignette_smooth:f32 = 0.0, pub vignette_round:f32 = 1.0, pub smooth_edges:bool = false
+}
+
+// Words from the end of the last group back to the colour table's switch.
+const PROFILE_TAIL:u64 = 128
+
+pub fn piece_profile(p:Piece) -> Look56 fails { std.Malformed } {
+    let b:[u8] = p.b
+    let end = p.entry.offset+p.entry.size
+    if p.entry.class_id != 114 || p.entry.size < 400 { fail std.Malformed { at:0 } }
+    let c = Cursor { pos:p.entry.offset,end,be:b[16] == 1 }
+    advance(mut c,28)? // owner, switch, script
+    aligned_text(b,mut c)?
+    let out = Look56 {}
+    advance(mut c,36+8)? // debug views, fog
+    out.smooth_edges = number(b,mut c,4)? != 0 && number(b,mut c,4)? == 0
+    advance(mut c,20)?
+    out.occlusion = number(b,mut c,4)? != 0
+    let ao = vector(b,mut c,2)?
+    out.occlusion_strength = ao[0].to_f32()
+    out.occlusion_radius = ao[1].to_f32()
+    out.occlusion_samples = number(b,mut c,4)?
+    advance(mut c,16+56+24+16)? // the rest of it, reflections, depth of field, motion blur
+    out.adapts = number(b,mut c,4)? != 0
+    let eye = vector(b,mut c,5)?
+    out.dark_share = eye[0].to_f32()
+    out.bright_share = eye[1].to_f32()
+    out.least = eye[2].to_f32()
+    out.most = eye[3].to_f32()
+    out.key = eye[4].to_f32()
+    out.own_key = number(b,mut c,4)? != 0
+    advance(mut c,12)? // kind and speeds
+    out.bins_from = signed_word(b,mut c)?
+    out.bins_to = signed_word(b,mut c)?
+    out.blooms = number(b,mut c,4)? != 0
+    let glow = vector(b,mut c,4)?
+    out.bloom = glow[0].to_f32()
+    out.threshold = glow[1].to_f32()
+    out.knee = glow[2].to_f32()
+    out.spread = glow[3].to_f32()
+    advance(mut c,20)?
+    out.graded = number(b,mut c,4)? != 0
+    out.tonemapper = number(b,mut c,4)?
+    advance(mut c,24)?
+    out.stops = vector(b,mut c,1)?[0].to_f32()
+
+    if c.pos > end-PROFILE_TAIL { fail std.Malformed { at:c.pos } }
+    c.pos = end-PROFILE_TAIL
+    let on = number(b,mut c,4)? != 0
+    let table = link(b,mut c)?
+    out.table_share = vector(b,mut c,1)?[0].to_f32()
+    if on && table.path != "0" { out.table = .Some(table) }
+    let fringed = number(b,mut c,4)? != 0
+    advance(mut c,12)?
+    let fringe = vector(b,mut c,1)?[0].to_f32()
+    if fringed { out.fringe = fringe }
+    let grained = number(b,mut c,4)? != 0
+    out.grain_colored = number(b,mut c,4)? != 0
+    let grain = vector(b,mut c,3)?
+    if grained { out.grain = grain[0].to_f32() }
+    out.grain_size = grain[1].to_f32()
+    out.grain_light = grain[2].to_f32()
+    let dimmed = number(b,mut c,4)? != 0
+    advance(mut c,28)? // mode, colour, middle
+    let edge = vector(b,mut c,3)?
+    if dimmed { out.vignette = edge[0].to_f32() }
+    out.vignette_smooth = edge[1].to_f32()
+    out.vignette_round = edge[2].to_f32()
+    if out.occlusion_samples > 64 || out.bins_to <= out.bins_from { fail std.Malformed { at:c.pos } }
+    out
+}
+
+fn signed_word(b:[u8],mut c:Cursor) -> f32 fails { std.Malformed } { number(b,mut c,4)?.to_u32().cast_signed().to_f32() }
+
+test "a profile is read from both ends, whatever lies between" {
+    let body = Vec.filled<u8>(500,0)
+    let put = [(28u64,1u64),(28+4+4+44,1),(28+4+4+44+28,1)]
+    for p in put { body[p.0] = p.1.to_u8() }
+    // Name "1", then the occlusion's four samples, bins from -2 to 3 and a table with an index of 104.
+    let at:u64 = 36
+    body[at+44+28+12] = 4
+    let bins = at+44+28+32+96+40
+    body[bins] = 254; body[bins+1] = 255; body[bins+2] = 255; body[bins+3] = 255
+    body[bins+4] = 3
+    body[500-128] = 1
+    body[500-120] = 104
+    let l = Ledger { rows:[],externals:[],big:false }
+    let p = piece(l,Row { id:1,offset:0,size:500,class:114 },body)
+    let look = piece_profile(p)?
+    assert look.smooth_edges && look.occlusion && look.occlusion_samples == 4
+    assert look.bins_from == -2.0 && look.bins_to == 3.0
+    let .Some(t) = look.table else { fail std.Malformed { at:0 } }
+    assert t.path == "104" && look.grain == 0.0
+    p.entry.class_id = 21
+    assert (try piece_profile(p)).is_err()
+}

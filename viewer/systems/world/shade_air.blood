@@ -1,0 +1,50 @@
+namespace viewer
+
+// Shaders of the air between the eye and things: the original's "Sunshine", with its fog between two heights, its glow about
+// the sun, and the sun's beams where trees cast shadows through it.
+
+/// How much of each look the sun reaches, and how far that look goes. At half the picture's size.
+const BEAM_PIXEL:str = """
+in vec2 at; out vec4 result;
+uniform sampler2D deep; uniform sampler2DShadow far_sun;
+void main() {
+    vec3 ray = f[1].xyz/dot(f[1].xyz,f[1].xyz)*at.x-f[2].xyz/dot(f[2].xyz,f[2].xyz)*at.y+f[3].xyz;
+    float z = f[3].w/max(textureLod(deep,at*0.5+0.5,0.0).r,1e-6);
+    vec3 end = ray*min(z,180.0/length(ray));
+    // Sixteen starts over four by four places, which the blur after this evens out again.
+    ivec2 p = ivec2(gl_FragCoord.xy) & 3; int k = ((p.x ^ p.y) & 1)*8+(p.y & 1)*4+(((p.x ^ p.y) >> 1) & 1)*2+((p.y >> 1) & 1);
+    float sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec3 d = f[0].xyz+end*((float(i)+(float(k)+0.5)/16.0)/8.0)-f[18].xyz;
+        vec2 xy = vec2(dot(d,f[14].xyz),-dot(d,f[15].xyz))*f[18].w;
+        sum += max(abs(xy.x),abs(xy.y)) > 0.98 ? 1.0 : texture(far_sun,vec3(xy*0.5+0.5,0.5-dot(d,f[16].xyz)*f[11].z));
+    }
+    result = vec4(sum/8.0,min(z,60000.0),0.0,1.0);
+}
+"""
+
+const AIR_PIXEL:str = """
+in vec2 at; out vec4 result;
+uniform sampler2D seen; uniform sampler2D deep; uniform sampler2D beams;
+const float LOW = 41.2, HIGH = 500.0, CLEAR = 15.0, FAR = 6000.0, LEAN = 0.744, GLOW = 1.3;
+void main() {
+    vec2 uv = at*0.5+0.5;
+    vec3 c = textureLod(seen,uv,0.0).rgb;
+    vec3 ray = f[1].xyz/dot(f[1].xyz,f[1].xyz)*at.x-f[2].xyz/dot(f[2].xyz,f[2].xyz)*at.y+f[3].xyz;
+    float z = min(f[3].w/max(textureLod(deep,uv,0.0).r,1e-6),FAR);
+    ivec2 from = ivec2(gl_FragCoord.xy*0.5)-2, last = textureSize(beams,0)-1;
+    float lit = 0.0, sum = 1e-5;
+    for (int i = 0; i < 16; i++) {
+        vec2 b = texelFetch(beams,clamp(from+ivec2(i & 3,i >> 2),ivec2(0),last),0).xy;
+        float w = 1.0/(0.02+abs(min(b.y,FAR)-z)/z); lit += w*b.x; sum += w;
+    }
+    float beam = 1.0+f[7].w*(lit/sum-1.0);
+    vec3 way = ray*z; float l = length(way); vec3 d = way/l;
+    float up = abs(way.y) < 1e-4 ? 1e-4 : way.y;
+    float part = abs(clamp((HIGH-f[0].y)/up,0.0,1.0)-clamp((LOW-f[0].y)/up,0.0,1.0));
+    float fog = 1.0-exp2(-part*max(l-CLEAR,0.0)*f[8].w);
+    float phase = max((1.0-LEAN*LEAN)/pow(1.0+LEAN*LEAN-2.0*LEAN*clamp(dot(d,f[4].xyz),0.0,1.0),1.5)*0.0795773,0.0)*GLOW;
+    c = mix(c,f[8].xyz,fog)+fog*beam*(f[8].xyz+f[5].xyz*phase);
+    result = vec4(c,1.0);
+}
+"""

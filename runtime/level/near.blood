@@ -1,0 +1,126 @@
+namespace forest.host
+
+// Which solid things are near a place. A level has tens of thousands, so they are kept by squares of the map.
+
+/// Squares of `NEAR_SIDE` from `x0`, `z0`, `wide` by `deep` of them. `starts` says where each square's things begin in
+/// `codes`; a thing stands in every square it reaches into, and very large ones in `large` instead. Things added to the
+/// session after this was made are looked at one by one.
+struct Near { x0:f32, z0:f32, wide:u64, deep:u64, starts:Vec<u32>, codes:Vec<u32>, large:Vec<u32>, counts:[u64;4] }
+
+const NEAR_SIDE:f32 = 16.0
+/// Squares along one side of the map at most.
+const NEAR_MOST:f32 = 512.0
+/// A code is a thing's kind in its two highest bits and its number in the rest.
+const NEAR_KIND:u32 = 0x40000000
+
+// The middle and the reach of a solid thing by its code.
+fn near_ball(s:Session,code:u32) -> (be.core.Vec3,f32) {
+    let i = (code & 0x3fffffff).to_u64()
+    match code >> 30 {
+        0 => (s.g.surfaces[i].bound.center,s.g.surfaces[i].bound.radius),
+        1 => (s.solids.boxes[i].center,s.solids.boxes[i].half.length()),
+        2 => (s.solids.spheres[i].center,be.core.max(s.solids.spheres[i].radius,0.0)),
+        _ => (s.solids.capsules[i].center,be.core.max(s.solids.capsules[i].half+s.solids.capsules[i].radius,0.0))
+    }
+}
+
+fn near_counts(s:Session) -> [u64;4] { [s.g.surfaces.len(),s.solids.boxes.len(),s.solids.spheres.len(),s.solids.capsules.len()] }
+
+// The squares from and to which a ball reaches, kept on the map.
+fn near_squares(n:Near,p:be.core.Vec3,reach:f32) -> (u64,u64,u64,u64) {
+    (near_cut(p.x-reach-n.x0,n.wide),near_cut(p.x+reach-n.x0,n.wide),near_cut(p.z-reach-n.z0,n.deep),near_cut(p.z+reach-n.z0,n.deep))
+}
+
+fn near_cut(v:f32,most:u64) -> u64 { be.core.clamp(be.core.floor(v/NEAR_SIDE),0.0,(most-1).to_f32()).to_u64() }
+fn near_wide(v:f32) -> u64 { be.core.clamp(be.core.ceil(v/NEAR_SIDE)+1.0,1.0,NEAR_MOST).to_u64() }
+
+fn index_solids(s:Session) -> Near {
+    let counts = near_counts(s)
+    let (x0,z0,x1,z1) = (1.0e9f32,1.0e9f32,-1.0e9f32,-1.0e9f32)
+    let all:Vec<u32> = []
+    for kind in 0..4 { for i in 0..counts[kind] {
+        let code = kind.to_u32()*NEAR_KIND+i.to_u32()
+        let (p,r) = near_ball(s,code)
+        all.push(code)
+        if r > 1000.0 { continue }
+        x0 = be.core.min(x0,p.x); x1 = be.core.max(x1,p.x); z0 = be.core.min(z0,p.z); z1 = be.core.max(z1,p.z)
+    } }
+    let n = Near { x0,z0,wide:near_wide(x1-x0),deep:near_wide(z1-z0),starts:[],codes:[],large:[],counts }
+    let sizes = Vec.filled<u32>(n.wide*n.deep+1,0)
+    for turn in 0..2 {
+        for code in all {
+            let (p,r) = near_ball(s,code)
+            let (a,b,c,d) = near_squares(n,p,r)
+            if (b-a+1)*(d-c+1) > 256 { if turn == 0 { n.large.push(code) }; continue }
+            for z in c..d+1 { for x in a..b+1 {
+                let at = z*n.wide+x
+                if turn == 1 { n.codes[sizes[at].to_u64()] = code }
+                sizes[at] += 1
+            } }
+        }
+        if turn == 1 { break }
+        // Sizes become beginnings.
+        let sum:u32 = 0
+        for k in 0..sizes.len() { let v = sizes[k]; sizes[k] = sum; sum += v }
+        n.starts = sizes.clone()
+        n.codes = Vec.filled<u32>(sum.to_u64(),0)
+    }
+    n
+}
+
+/// Codes of the solid things whose balls touch a ball, each once.
+fn near_codes(s:Session,mid:be.core.Vec3,reach:f32) -> Vec<u32> {
+    let out:Vec<u32> = []
+    let counts = near_counts(s)
+    let from:[u64;4] = [0;4]
+    if s.near is .Some(n) && n.counts[0] <= counts[0] && n.counts[1] <= counts[1] && n.counts[2] <= counts[2] && n.counts[3] <= counts[3] {
+        from = n.counts
+        let (a,b,c,d) = near_squares(n,mid,reach)
+        for z in c..d+1 { for x in a..b+1 {
+            let at = z*n.wide+x
+            for k in n.starts[at].to_u64()..n.starts[at+1].to_u64() {
+                let code = n.codes[k]
+                let (p,r) = near_ball(s,code)
+                let (e,_,f,_) = near_squares(n,p,r)
+                // In several squares: only the first of those looked at counts.
+                if x == std.num.max(a,e) && z == std.num.max(c,f) { near_one(mid,reach,p,r,code,mut out) }
+            }
+        } }
+        for code in n.large { let (p,r) = near_ball(s,code); near_one(mid,reach,p,r,code,mut out) }
+    }
+    for kind in 0..4 { for i in from[kind]..counts[kind] {
+        let code = kind.to_u32()*NEAR_KIND+i.to_u32()
+        let (p,r) = near_ball(s,code)
+        near_one(mid,reach,p,r,code,mut out)
+    } }
+    out
+}
+
+fn near_one(mid:be.core.Vec3,reach:f32,p:be.core.Vec3,r:f32,code:u32,mut out:Vec<u32>) {
+    let all = r+reach
+    if p.sub(mid).lengthsq() < all*all { out.push(code) }
+}
+
+fn near_sorted(s:Session,p:be.core.Vec3,r:f32) -> Vec<u32> { let all = near_codes(s,p,r); all.sort(); all }
+
+test "the index finds what looking at everything finds, also things added later and very large ones" {
+    let s = gallery_fixture()
+    for i in 0..400 {
+        let k = i.to_f32()
+        let at = be.core.Vec3.new((k*37.0)%900.0-300.0,(k*11.0)%40.0,(k*53.0)%700.0)
+        if i%3 == 0 { s.solids.spheres.push(SolidSphere { center:at,radius:1.0+k%30.0 }) }
+        else { s.solids.capsules.push(SolidCapsule { center:at,axis:be.core.Vec3.new(0.0,1.0,0.0),half:k%9.0,radius:0.5 }) }
+    }
+    s.solids.spheres.push(SolidSphere { center:be.core.Vec3.ZERO,radius:600.0 })
+    let places = [be.core.Vec3.new(0.0,5.0,0.0),be.core.Vec3.new(500.0,5.0,650.0),be.core.Vec3.new(-900.0,0.0,-900.0),be.core.Vec3.new(16.0,0.0,16.0)]
+    let whole:Vec<Vec<u32>> = []
+    for p in places { whole.push(near_sorted(s,p,25.0)) }
+    s.near = .Some(index_solids(s))
+    for i in 0..4 { assert near_sorted(s,places[i],25.0) == whole[i] }
+    assert whole[0].len() > 2
+    s.solids.spheres.push(SolidSphere { center:places[2],radius:1.0 })
+    assert near_sorted(s,places[2],25.0).len() == whole[2].len()+1
+    // Things taken out again make the index useless, so everything is looked at.
+    s.solids.capsules = []
+    assert near_sorted(s,places[0],25.0).len() < whole[0].len()
+}

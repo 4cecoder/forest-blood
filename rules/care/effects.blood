@@ -1,0 +1,71 @@
+namespace forest.rules
+
+// What using an item does, by the original's StatEffect.Types: `PlayerInventory.ApplyEffectsToStats`.
+
+// The armour that an effect puts on.
+fn suit_of(kind:u64) -> Suit { match kind { 13 => .Lizard, 17 => .Deer, 19 => .Leaves, 31 => .Bone, 35 => .Warm, 37 => .Creepy, _ => .None } }
+
+// One effect of using an item. False when it would change nothing, as a full tank; the item is then kept.
+fn take_effect(mut v:Vitals,e:forest.unity.Effect) -> bool {
+    let by = e.amount.to_f32()
+    let t = toll(v.mode)
+    match e.kind {
+        0 => { v.stamina = be.core.clamp(v.stamina+by,0.0,100.0) }
+        1 => { mend(mut v,by*food_ratio(v)) }
+        2 => { v.energy = be.core.clamp(v.energy+by*food_ratio(v),ENERGY_LEAST,100.0) }
+        3 => { v.worn.armor = be.core.clamp(v.worn.armor+by,0.0,2000.0) }
+        9 => { v.fullness = be.core.saturate(v.fullness+by*food_ratio(v)); tell(mut v,NEWS_ATE) }
+        12 => { v.battery = be.core.clamp(v.battery+by,0.0,100.0) }
+        13 | 17 | 19 | 31 | 35 | 37 => { wear(mut v,suit_of(e.kind)) }
+        15 => { hurt_later(mut v,be.core.ceil(2.0*t.poison),.Poison,by) }
+        16 => { hurt_later(mut v,2.0*t.bad_food,.Food,by) }
+        18 => { v.worn.cold = be.core.clamp(v.worn.cold+by,0.0,2.0) }
+        20 => { v.worn.stealth += by }
+        // Below nothing it quenches.
+        21 => { v.thirst = be.core.saturate(v.thirst+by*food_ratio(v)*(if by <= 0.0 { t.quench } else { t.dry })); if by < 0.0 { tell(mut v,NEWS_DRANK) } }
+        22 => { if v.air.tank >= TANK_MOST { return false }; v.air.tank = TANK_MOST }
+        23 => { v.air.masked = by > 0.0 }
+        24 => { v.worn.burns += by }
+        25 => { cure_food(mut v) }
+        26 => { cure_blood(mut v) }
+        29 => { v.worn.snow += by }
+        30 => { v.worn.hush = std.num.max(v.worn.hush+by,0.7) }
+        32 => { v.chill.frost = 0.0; v.chill.numb = 0.0 }
+        33 => { if v.fuel >= FUEL_MOST { return false }; v.fuel = FUEL_MOST }
+        34 => { v.fit.eaten += by }
+        36 => { if v.spray >= SPRAY_MOST { return false }; v.spray = SPRAY_MOST }
+        // The original's others set fields that none of its rules read for a player, or belong to carrying.
+        _ => { return false }
+    }
+    true
+}
+
+priv fn use_on(mut v:Vitals,kind:u64,amount:f64) -> bool { take_effect(mut v,forest.unity.Effect { kind,amount }) }
+
+test "every effect of an item changes its own gauge" {
+    let v = Vitals { fullness:0.4,thirst:0.7,health:40.0,goal:40.0,energy:10.0,stamina:10.0,battery:30.0,fuel:3.0,spray:2.0 }
+    assert use_on(mut v,0,50.0) && v.stamina == 60.0 && use_on(mut v,1,60.0) && v.goal == 100.0 && v.health == 40.0
+    assert use_on(mut v,2,80.0) && v.energy == 90.0 && use_on(mut v,9,0.05) && about_same(v.fullness,0.45,0.0001)
+    assert use_on(mut v,12,100.0) && v.battery == 100.0 && use_on(mut v,21,-0.5) && about_same(v.thirst,0.2,0.0001)
+    assert use_on(mut v,33,1.0) && v.fuel == 120.0 && !use_on(mut v,33,1.0) && use_on(mut v,36,1.0) && !use_on(mut v,36,1.0)
+    assert !use_on(mut v,22,1.0) && use_on(mut v,23,1.0) && v.air.masked
+    v.air.tank = 5.0
+    assert use_on(mut v,22,1.0) && v.air.tank == 300.0
+    assert use_on(mut v,34,400.0) && v.fit.eaten == 400.0 && use_on(mut v,13,1.0) && armor_of(v) == 20.0
+    assert !use_on(mut v,27,1.0) && !use_on(mut v,999,1.0)
+}
+
+test "a bad berry hurts now or later, fifteen times as much in Hard Survival, and cures end sickness" {
+    let v = Vitals {}
+    assert use_on(mut v,15,0.0) && v.health == 98.0
+    assert use_on(mut v,15,3.0) && v.health == 98.0
+    time_passes(mut v,Around {},4)
+    assert v.goal == 96.0
+    let h = Vitals { mode:.HardSurvival }
+    assert use_on(mut h,15,0.0) && h.health == 70.0
+    // There, what makes thirsty does half as much, and what quenches does as much as ever.
+    h.thirst = 0.5
+    assert use_on(mut h,21,0.2) && about_same(h.thirst,0.6,0.0001) && use_on(mut h,21,-0.2) && about_same(h.thirst,0.4,0.0001)
+    h.harm = Harm { queasy:true,infected:true,poison:20.0 }
+    assert use_on(mut h,25,1.0) && !h.harm.queasy && h.harm.poison == 0.0 && h.harm.infected && use_on(mut h,26,1.0) && !h.harm.infected
+}

@@ -1,0 +1,178 @@
+/// atan, atan2, asin and acos for f64: Sun's fdlibm, as musl 1.1.18 has them, with + - * / and
+/// sqrt only. Not correctly rounded. The raised-inexact additions of the C code (a 2^-120 added to
+/// a result it cannot change) are left out.
+/// Ported from PurrNet Cheetah, engine/src/math64/{atan,atan2,asin,acos}.c (musl, MIT).
+/// Don't reorder the arithmetic.
+namespace be.core
+
+priv const ATAN_HI: [f64; 4] = [
+    4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00,
+]
+priv const ATAN_LO: [f64; 4] = [
+    2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17,
+]
+priv const ATAN_T: [f64; 11] = [
+    3.33333333333329318027e-01, -1.99999999998764832476e-01, 1.42857142725034663711e-01,
+    -1.11111104054623557880e-01, 9.09088713343650656196e-02, -7.69187620504482999495e-02,
+    6.66107313738753120669e-02, -5.83357013379057348645e-02, 4.97687799461593236017e-02,
+    -3.65315727442169155270e-02, 1.62858201153657823623e-02,
+]
+
+priv const ATAN2_PI: f64 = 3.1415926535897931160e+00
+priv const ATAN2_PI_LO: f64 = 1.2246467991473531772e-16
+
+priv const ASIN_PIO2_HI: f64 = 1.57079632679489655800e+00
+priv const ASIN_PIO2_LO: f64 = 6.12323399573676603587e-17
+priv const ASIN_PS: [f64; 6] = [
+    1.66666666666666657415e-01, -3.25565818622400915405e-01, 2.01212532134862925881e-01,
+    -4.00555345006794114027e-02, 7.91534994289814532176e-04, 3.47933107596021167570e-05,
+]
+priv const ASIN_QS: [f64; 5] = [
+    1.0, -2.40339491173441421878e+00, 2.02094576023350569471e+00, -6.88283971605453293030e-01, 7.70381505559019352791e-02,
+]
+
+pub fn atan_f64(x_in: f64) -> f64 {
+    let x = x_in
+    let hx = high_word(x)
+    let negative = (hx >> 31) != 0
+    let ix = hx & 0x7fffffff
+    let id: i32 = -1
+    if ix >= 0x44100000 {
+        // |x| of 2^66 or more, or NaN
+        if x != x { return std.f64.NAN }
+        return if negative { -ATAN_HI[3] } else { ATAN_HI[3] }
+    }
+    if ix < 0x3fdc0000 {
+        // |x| under 0.4375
+        if ix < 0x3e400000 { return x }
+    } else {
+        x = std.f64.abs(x)
+        if ix < 0x3ff30000 {
+            if ix < 0x3fe60000 {
+                id = 0
+                x = (2.0 * x - 1.0) / (2.0 + x)
+            } else {
+                id = 1
+                x = (x - 1.0) / (x + 1.0)
+            }
+        } else if ix < 0x40038000 {
+            id = 2
+            x = (x - 1.5) / (1.0 + 1.5 * x)
+        } else {
+            id = 3
+            x = -1.0 / x
+        }
+    }
+    let z = x * x
+    let w = z * z
+    // The sum of aT[i] z^(i+1), split into odd and even terms.
+    let s1 = z * (ATAN_T[0] + w * (ATAN_T[2] + w * (ATAN_T[4] + w * (ATAN_T[6] + w * (ATAN_T[8] + w * ATAN_T[10])))))
+    let s2 = w * (ATAN_T[1] + w * (ATAN_T[3] + w * (ATAN_T[5] + w * (ATAN_T[7] + w * ATAN_T[9]))))
+    if id < 0 { return x - x * (s1 + s2) }
+    let k = id.to_u64()
+    let r = ATAN_HI[k] - (x * (s1 + s2) - ATAN_LO[k] - x)
+    if negative { -r } else { r }
+}
+
+@overflow(wrap)
+pub fn atan2_f64(y: f64, x: f64) -> f64 {
+    if x != x || y != y { return std.f64.NAN }
+    let ix = high_word(x)
+    let lx = low_word(x)
+    let iy = high_word(y)
+    let ly = low_word(y)
+    if ((ix - 0x3ff00000) | lx) == 0 { return atan_f64(y) }
+    let m = ((iy >> 31) & 1) | ((ix >> 30) & 2)
+    ix = ix & 0x7fffffff
+    iy = iy & 0x7fffffff
+    let pi = ATAN2_PI
+    if (iy | ly) == 0 {
+        // y is zero
+        if m == 0 || m == 1 { return y }
+        return if m == 2 { pi } else { -pi }
+    }
+    if (ix | lx) == 0 { return if (m & 1) != 0 { -pi / 2.0 } else { pi / 2.0 } }
+    if ix == 0x7ff00000 {
+        if iy == 0x7ff00000 {
+            if m == 0 { return pi / 4.0 }
+            if m == 1 { return -pi / 4.0 }
+            if m == 2 { return 3.0 * pi / 4.0 }
+            return -3.0 * pi / 4.0
+        }
+        if m == 0 { return 0.0 }
+        if m == 1 { return -0.0 }
+        return if m == 2 { pi } else { -pi }
+    }
+    // |y/x| over 2^64
+    if ix + (64 << 20) < iy || iy == 0x7ff00000 { return if (m & 1) != 0 { -pi / 2.0 } else { pi / 2.0 } }
+    // atan(|y/x|), without a needless underflow
+    let z = if (m & 2) != 0 && iy + (64 << 20) < ix { 0.0 } else { atan_f64(std.f64.abs(y / x)) }
+    if m == 0 { return z }
+    if m == 1 { return -z }
+    if m == 2 { return pi - (z - ATAN2_PI_LO) }
+    (z - ATAN2_PI_LO) - pi
+}
+
+priv fn asin_r(z: f64) -> f64 {
+    let p = z * (ASIN_PS[0] + z * (ASIN_PS[1] + z * (ASIN_PS[2] + z * (ASIN_PS[3] + z * (ASIN_PS[4] + z * ASIN_PS[5])))))
+    let q = 1.0 + z * (ASIN_QS[1] + z * (ASIN_QS[2] + z * (ASIN_QS[3] + z * ASIN_QS[4])))
+    p / q
+}
+
+pub fn asin_f64(x_in: f64) -> f64 {
+    let x = x_in
+    let hx = high_word(x)
+    let ix = hx & 0x7fffffff
+    if ix >= 0x3ff00000 {
+        // |x| of 1 or more, or NaN
+        if ix == 0x3ff00000 && low_word(x) == 0 { return x * ASIN_PIO2_HI }
+        return std.f64.NAN
+    }
+    if ix < 0x3fe00000 {
+        // |x| under 0.5
+        if ix < 0x3e500000 && ix >= 0x00100000 { return x }
+        return x + x * asin_r(x * x)
+    }
+    let z = (1.0 - std.f64.abs(x)) * 0.5
+    let s = std.f64.sqrt(z)
+    let r = asin_r(z)
+    if ix >= 0x3fef3333 {
+        // |x| over 0.975
+        x = ASIN_PIO2_HI - (2.0 * (s + s * r) - ASIN_PIO2_LO)
+    } else {
+        // f + c = sqrt(z)
+        let f = with_low_word(s, 0)
+        let c = (z - f * f) / (s + f)
+        x = 0.5 * ASIN_PIO2_HI - (2.0 * s * r - (ASIN_PIO2_LO - 2.0 * c) - (0.5 * ASIN_PIO2_HI - 2.0 * f))
+    }
+    if (hx >> 31) != 0 { -x } else { x }
+}
+
+pub fn acos_f64(x: f64) -> f64 {
+    let hx = high_word(x)
+    let ix = hx & 0x7fffffff
+    if ix >= 0x3ff00000 {
+        if ix == 0x3ff00000 && low_word(x) == 0 {
+            // acos(1) is 0, acos(-1) is pi
+            return if (hx >> 31) != 0 { 2.0 * ASIN_PIO2_HI } else { 0.0 }
+        }
+        return std.f64.NAN
+    }
+    if ix < 0x3fe00000 {
+        if ix <= 0x3c600000 { return ASIN_PIO2_HI }
+        return ASIN_PIO2_HI - (x - (ASIN_PIO2_LO - x * asin_r(x * x)))
+    }
+    if (hx >> 31) != 0 {
+        // x under -0.5
+        let z = (1.0 + x) * 0.5
+        let s = std.f64.sqrt(z)
+        let w = asin_r(z) * s - ASIN_PIO2_LO
+        return 2.0 * (ASIN_PIO2_HI - (s + w))
+    }
+    let z = (1.0 - x) * 0.5
+    let s = std.f64.sqrt(z)
+    let df = with_low_word(s, 0)
+    let c = (z - df * df) / (s + df)
+    let w = asin_r(z) * s + c
+    2.0 * (df + w)
+}

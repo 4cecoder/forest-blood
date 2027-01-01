@@ -1,0 +1,51 @@
+namespace viewer
+
+// Single sounds that the rest of the game asks for, and the original's event for each (its `PlayerSfx` and menus).
+
+@derive(Copy, Eq, Show)
+enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, Craft, Eat, Drink, Swing, HitWood, HitStone, HitFlesh, TreeFalls,
+    PlacePlan, AddPiece, Built, LightFire, Hurt, Die, Crash }
+
+/// A cue's name as the trace gives it.
+fn cue_name(c:Cue) -> str { bare_name("$c") }
+
+// `Show` puts the type before a name.
+fn bare_name(shown:str) -> str {
+    let parts = shown.split(".")
+    parts[parts.len()-1].clone()
+}
+
+/// `over` is for what belongs to a screen, and so goes on while the game is hushed.
+struct CueSound { path:str, over:bool = false }
+
+fn cue_sound(c:Cue) -> CueSound {
+    match c {
+        .Hover => CueSound { path:"event:/ui/menu/mouseover",over:true }
+        .Choose => CueSound { path:"event:/ui/menu/select",over:true }
+        .Back => CueSound { path:"event:/ui/menu/back",over:true }
+        .OpenBag => CueSound { path:"event:/player/actions/open_bag",over:true }
+        .CloseBag => CueSound { path:"event:/player/actions/close_bag",over:true }
+        .OpenBook => CueSound { path:"event:/ui/ingame/notebook/notebook_open",over:true }
+        .TurnPage => CueSound { path:"event:/ui/ingame/notebook/notebook_pageturn",over:true }
+        .CloseBook => CueSound { path:"event:/ui/ingame/notebook/notebook_close",over:true }
+        .Take => CueSound { path:"event:/player/actions/pick_up" }
+        .Drop => CueSound { path:"event:/player/foley/putdown" }
+        .Equip => CueSound { path:"event:/player/foley/whoosh/pickup_whoosh" }
+        // Which of the original's three crafting sounds belongs here is a guess.
+        .Craft => CueSound { path:"event:/ui/ingame/ui_crafting_complete2",over:true }
+        .Eat => CueSound { path:"event:/player/actions/eat_soft",over:true }
+        .Drink => CueSound { path:"event:/player/actions/drink",over:true }
+        .Swing => CueSound { path:"event:/player/foley/whoosh/axe_whoosh" }
+        .HitWood => CueSound { path:"event:/combat/weapons/axe/axe_plane_hits_tree" }
+        .HitStone => CueSound { path:"event:/player/actions/impacts/axe_rock" }
+        .HitFlesh => CueSound { path:"event:/combat/weapons/axe/axe_plane_hits_flesh" }
+        .TreeFalls => CueSound { path:"event:/player/build/tree_fall_heavy" }
+        .PlacePlan => CueSound { path:"event:/player/foley/place_ghost" }
+        .AddPiece => CueSound { path:"event:/player/build/hammer" }
+        .Built => CueSound { path:"event:/ui/ingame/ui_complete" }
+        .LightFire => CueSound { path:"event:/fire/fire_built_start" }
+        .Hurt => CueSound { path:"event:/player/foley/breathing/vox_damage" }
+        .Die => CueSound { path:"event:/music/death",over:true }
+        .Crash => CueSound { path:"event:/ambient/plane_start/hit_ground" }
+    }
+}

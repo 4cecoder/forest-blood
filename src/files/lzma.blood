@@ -1,0 +1,163 @@
+namespace forest.unity
+
+// Raw LZMA1. Each UnityFS block starts with five property bytes. Its size
+// is already in the enclosing table and the coder's history is block-local.
+struct LzReader { pos: u64, code: u64, span: u64, probs: Vec<u64> }
+
+fn normalize_lz(b: [u8], mut r: LzReader) fails { std.Malformed } {
+    if r.span < 16777216 {
+        if r.pos >= b.len() { fail std.Malformed { at: r.pos } }
+        r.span *= 256
+        r.code = r.code*256 + b[r.pos].to_u64()
+        r.pos += 1
+    }
+    if r.code >= r.span { fail std.Malformed { at: r.pos } }
+}
+
+fn lz_bit(b: [u8], mut r: LzReader, slot: u64) -> u64 fails { std.Malformed } {
+    let p = r.probs[slot]
+    let left = (r.span/2048)*p
+    let digit: u64 = 0
+    if r.code < left {
+        r.span = left
+        r.probs[slot] = p + (2048-p)/32
+    } else {
+        digit = 1
+        r.code -= left
+        r.span -= left
+        r.probs[slot] = p - p/32
+    }
+    normalize_lz(b, mut r)?
+    digit
+}
+
+fn lz_tree(b: [u8], mut r: LzReader, start: u64, depth: u64, reverse: bool) -> u64 fails { std.Malformed } {
+    let path: u64 = 1
+    let weight: u64 = 1
+    let low: u64 = 0
+    for i in 0..depth {
+        let bit = lz_bit(b, mut r, start+path)?
+        path = path*2 + bit
+        low += bit*weight
+        weight *= 2
+    }
+    if reverse { low } else { path-weight }
+}
+
+// Each length model has two selection bits, 16 low and middle trees,
+// and a single shared 8-bit high tree.
+fn lz_length(b: [u8], mut r: LzReader, base: u64, ps: u64) -> u64 fails { std.Malformed } {
+    if lz_bit(b, mut r, base)? == 0 { return 2 + lz_tree(b, mut r, base+2+ps*8, 3, false)? }
+    if lz_bit(b, mut r, base+1)? == 0 { return 10 + lz_tree(b, mut r, base+130+ps*8, 3, false)? }
+    18 + lz_tree(b, mut r, base+258, 8, false)?
+}
+
+fn lz_distance(b: [u8], mut r: LzReader, len: u64) -> u64 fails { std.Malformed } {
+    let group: u64 = if len > 5 { 3 } else { len-2 }
+    let slot = lz_tree(b, mut r, 1460+group*64, 6, false)?
+    if slot < 4 { return slot+1 }
+    let bits = slot/2-1
+    let base: u64 = 2+slot%2
+    for i in 0..bits { base *= 2 }
+    if slot < 14 {
+        return 1 + base + lz_tree(b, mut r, 1716+base-slot-1, bits, true)?
+    }
+    let middle: u64 = 0
+    for i in 0..(bits-4) {
+        r.span /= 2
+        middle *= 2
+        if r.code >= r.span {
+            r.code -= r.span
+            middle += 1
+        }
+        normalize_lz(b, mut r)?
+    }
+    1 + base + middle*16 + lz_tree(b, mut r, 1830, 4, true)?
+}
+
+fn lz_literal(b: [u8], mut r: LzReader, context: u64, matched: bool, previous: u64) -> u8 fails { std.Malformed } {
+    let path: u64 = 1
+    let hint = previous
+    let same = matched
+    for i in 0..8 {
+        let prediction = hint/128
+        hint = (hint%128)*2
+        let bias: u64 = if same { (1+prediction)*256 } else { 0 }
+        let bit = lz_bit(b, mut r, 1846+context*768+bias+path)?
+        if bit != prediction { same = false }
+        path = 2*path+bit
+    }
+    (path-256).to_u8()
+}
+
+fn expand_lzma(b: [u8], size: u64, mut dst: Vec<u8>) fails { std.Malformed } {
+    if b.len() < 10 || b[5] != 0 { fail std.Malformed { at: 0 } }
+    let props = b[0].to_u64()
+    let lc = props%9
+    let lp = (props/9)%5
+    let pb = props/45
+    if lc+lp > 4 || pb > 4 { fail std.Malformed { at: 0 } }
+    let powers: [u64;5] = [1,2,4,8,16]
+    let dict = std.bytes.load_u32_le(b,1).to_u64()
+    let window: u64 = if dict < 4096 { 4096 } else { dict }
+    let start = dst.len()
+    let r = LzReader { pos: 10, code: std.bytes.load_u32_be(b,6).to_u64(), span: 4294967295,
+                       probs: Vec.filled<u64>(1846+768*powers[lc+lp],1024) }
+    let reps: [u64;4] = [1,1,1,1]
+    let state: u64 = 0
+    let prev: u64 = 0
+    loop {
+        let n = dst.len()-start
+        // Unity writers can omit the end marker when supplying the exact size.
+        if n == size && r.code == 0 && r.pos == b.len() { return }
+        let ps = n%powers[pb]
+        let selector = state*16+ps
+        if lz_bit(b, mut r, selector)? == 0 {
+            if n == size { fail std.Malformed { at: r.pos } }
+            let ctx = (n%powers[lp])*powers[lc]+prev/(256/powers[lc])
+            let matched = state >= 7
+            let hint: u64 = if matched { dst[dst.len()-reps[0]].to_u64() } else { 0 }
+            let byte = lz_literal(b, mut r, ctx, matched, hint)?
+            dst.push(byte)
+            prev = byte.to_u64()
+            state = if state < 4 { 0 } else if state < 10 { state-3 } else { state-6 }
+            continue
+        }
+        let length: u64 = 1
+        if lz_bit(b, mut r, 192+state)? == 0 {
+            length = lz_length(b, mut r, 432, ps)?
+            let distance = lz_distance(b, mut r, length)?
+            if distance == 4294967296 && n == size && r.code == 0 && r.pos == b.len() { return }
+            reps[3] = reps[2]
+            reps[2] = reps[1]
+            reps[1] = reps[0]
+            reps[0] = distance
+            state = if state < 7 { 7 } else { 10 }
+        } else {
+            let short = false
+            if lz_bit(b, mut r, 204+state)? == 0 {
+                short = lz_bit(b, mut r, 240+selector)? == 0
+            } else {
+                let k: u64 = 1
+                if lz_bit(b, mut r, 216+state)? != 0 { k = 2+lz_bit(b, mut r, 228+state)? }
+                let chosen = reps[k]
+                while k > 0 {
+                    reps[k] = reps[k-1]
+                    k -= 1
+                }
+                reps[0] = chosen
+            }
+            if short { state = if state < 7 { 9 } else { 11 } }
+            else {
+                length = lz_length(b, mut r, 946, ps)?
+                state = if state < 7 { 8 } else { 11 }
+            }
+        }
+        if reps[0] > n || reps[0] > window || length > size-n { fail std.Malformed { at: r.pos } }
+        for i in 0..length {
+            let x = dst[dst.len()-reps[0]]
+            dst.push(x)
+        }
+        prev = dst[dst.len()-1].to_u64()
+    }
+}

@@ -1,0 +1,141 @@
+/// The random numbers, the hash and the test triangles that tools/golden/raster/src/gen.rs makes, so that a test can run what
+/// VROOOM ran and compare. Change one, change both.
+namespace be.raster.golden
+
+pub struct G {
+    pub rng: u32 = 2463534242
+    pub h: u64 = 0xcbf29ce484222325
+}
+
+@overflow(wrap)
+pub fn G.next(mut g: G) -> u32 {
+    let r = g.rng
+    r = r ^ (r << 13)
+    r = r ^ (r >> 17)
+    r = r ^ (r << 5)
+    g.rng = r
+    r
+}
+
+pub fn G.rf(mut g: G, lo: f32, hi: f32) -> f32 {
+    let w = g.next()
+    lo + (hi - lo) * ((w >> 8).to_f32() * 5.9604645e-8)
+}
+
+/// 0 to n - 1.
+pub fn G.ri(mut g: G, n: u32) -> u32 { g.next() % n }
+
+@overflow(wrap)
+pub fn G.hu(mut g: G, w: u32) { g.h = (g.h ^ w.to_u64()) * 0x100000001b3 }
+pub fn G.hf(mut g: G, f: f32) { g.hu(f.to_bits()) }
+pub fn G.hi(mut g: G, i: i32) { g.hu(i.to_u32()) }
+pub fn G.hl(mut g: G, v: i64) {
+    g.hu(v.to_u32())
+    g.hu((v.to_u64() >> 32).to_u32())
+}
+pub fn G.hq(mut g: G, v: u64) {
+    g.hu(v.to_u32())
+    g.hu((v >> 32).to_u32())
+}
+
+pub fn G.seed(mut g: G, s: u32) {
+    g.rng = s
+    g.h = 0xcbf29ce484222325
+}
+
+/// A clip-space position: x, y, z, w.
+@derive(Copy)
+pub struct P4 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+pub fn p_ordinary(mut g: G) -> P4 {
+    let w = g.rf(0.5, 5.0)
+    let x = g.rf(-1.3, 1.3) * w
+    let y = g.rf(-1.3, 1.3) * w
+    let z = g.rf(-0.1, 1.1) * w
+    P4 { x, y, z, w }
+}
+
+/// Three positions of the given kind: 0 ordinary, 1 thin, 2 tiny, 3 huge, 4 off screen, 5 crossing the near plane.
+pub fn tri(mut g: G, kind: u32) -> Vec<P4> {
+    let v: Vec<P4> = []
+    if kind == 0 {
+        for _ in 0..3 { v.push(p_ordinary(mut g)) }
+    } else {
+        if kind == 1 {
+            let w = g.rf(0.8, 3.0)
+            let ax = g.rf(-1.0, 1.0)
+            let ay = g.rf(-1.0, 1.0)
+            let bx = g.rf(-1.0, 1.0)
+            let by = g.rf(-1.0, 1.0)
+            let t = g.rf(0.2, 0.8)
+            let off = g.rf(-0.004, 0.004)
+            let cx = ax + (bx - ax) * t + off
+            let cy = ay + (by - ay) * t - off
+            let z = g.rf(0.1, 0.9)
+            v.push(P4 { x: ax * w, y: ay * w, z: z * w, w })
+            v.push(P4 { x: bx * w, y: by * w, z: z * w, w })
+            v.push(P4 { x: cx * w, y: cy * w, z: z * w, w })
+        } else {
+            if kind == 2 {
+                let w = g.rf(0.8, 3.0)
+                let cx = g.rf(-1.0, 1.0)
+                let cy = g.rf(-1.0, 1.0)
+                let z = g.rf(0.1, 0.9)
+                for _ in 0..3 {
+                    let x = (cx + g.rf(-0.012, 0.012)) * w
+                    let y = (cy + g.rf(-0.012, 0.012)) * w
+                    v.push(P4 { x, y, z: z * w, w })
+                }
+            } else {
+                for _ in 0..3 {
+                    if kind == 3 {
+                        let w = g.rf(0.5, 3.0)
+                        let x = g.rf(-60.0, 60.0) * w
+                        let y = g.rf(-60.0, 60.0) * w
+                        let z = g.rf(0.0, 1.0) * w
+                        v.push(P4 { x, y, z, w })
+                    } else {
+                        if kind == 4 {
+                            let w = g.rf(0.5, 3.0)
+                            let x = g.rf(1.5, 6.0) * w
+                            let y = g.rf(-3.0, 3.0) * w
+                            let z = g.rf(0.0, 1.0) * w
+                            v.push(P4 { x, y, z, w })
+                        } else {
+                            let w = g.rf(-1.0, 3.0)
+                            let x = g.rf(-1.5, 1.5) * w
+                            let y = g.rf(-1.5, 1.5) * w
+                            let z = g.rf(-1.0, 1.5)
+                            v.push(P4 { x, y, z, w })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+/// A test triangle with four random varyings per vertex.
+pub fn rtri(mut g: G, kind: u32) -> Vec<be.raster.ClipVertex> {
+    let p = tri(mut g, kind)
+    let out: Vec<be.raster.ClipVertex> = []
+    for k in 0..3 {
+        let var: Vec<f32> = []
+        for _ in 0..4 { var.push(g.rf(-2.0, 2.0)) }
+        out.push(be.raster.ClipVertex { x: p[k].x, y: p[k].y, z: p[k].z, w: p[k].w, var })
+    }
+    out
+}
+
+pub const VW: u32 = 61
+pub const VH: u32 = 43
+
+pub fn viewport() -> be.raster.Viewport { be.raster.Viewport.new(VW, VH) }
+
+pub const WIDE_RECT: be.raster.Rect = be.raster.Rect { min_x: 0, min_y: 0, max_x: 4096, max_y: 4096 }

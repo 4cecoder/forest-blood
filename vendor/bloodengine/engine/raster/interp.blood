@@ -1,0 +1,45 @@
+/// Perspective-correct barycentrics and varyings for the pixels of an 8x8 tile.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rast/src/wave_interp.rs. Changed: Rust to Blood; one pixel at a time
+/// where the original does 4, 16 or 64; every `mul_add` is one fused multiply-add (`std.f32.fma`), which is what the original gives
+/// on NEON, AVX2 with FMA and AVX-512.
+namespace be.raster
+
+/// What one tile needs to turn lane numbers into barycentrics.
+@derive(Copy)
+pub struct TileInterp {
+    pub dx_org: f32
+    pub dy_org: f32
+    pub affine: bool
+}
+
+pub fn Setup.tile_interp(t: Setup, tile_x: i32, tile_y: i32) -> TileInterp {
+    TileInterp {
+        dx_org: (tile_x.to_f32() + 0.5) - t.x0
+        dy_org: (tile_y.to_f32() + 0.5) - t.y0
+        affine: t.q1 == t.q0 && t.q2 == t.q0 && be.core.abs(t.q0) >= 0.00000000000000000001
+    }
+}
+
+/// Barycentric weights `(pi, pj)` of vertices 1 and 2 at pixel lane `lane` of the tile, with the 1/w correction unless `affine`.
+@derive(Copy)
+pub struct Bary {
+    pub pi: f32
+    pub pj: f32
+}
+
+pub fn Setup.bary(t: Setup, ti: TileInterp, lane: u64) -> Bary {
+    let dx = ti.dx_org + lane_x(lane).to_f32()
+    let dy = ti.dy_org + lane_y(lane).to_f32()
+    let b1 = std.f32.fma(dy, t.db1_dy, dx * t.db1_dx)
+    let b2 = std.f32.fma(dy, t.db2_dy, dx * t.db2_dx)
+    if ti.affine { return Bary { pi: b1, pj: b2 } }
+    let q = std.f32.fma(b2, t.q2 - t.q0, std.f32.fma(b1, t.q1 - t.q0, t.q0))
+    let tiny = be.core.abs(q) < 0.00000000000000000001
+    let inv_q = 1.0 / (if tiny { 1.0 } else { q })
+    Bary { pi: (b1 * t.q1) * inv_q, pj: (b2 * t.q2) * inv_q }
+}
+
+/// Value number `c` at the barycentrics `b`.
+pub fn Setup.value(t: Setup, c: u64, b: Bary) -> f32 {
+    std.f32.fma(b.pj, t.var[c * 3 + 2], std.f32.fma(b.pi, t.var[c * 3 + 1], t.var[c * 3]))
+}

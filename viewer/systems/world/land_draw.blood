@@ -1,0 +1,53 @@
+namespace viewer
+
+// The land, cut into patches.
+
+// Cut the land into patches, small near the eye and large far off.
+fn patches(l:forest.host.Land,eye:be.core.Vec3,s:Sight,x:u64,z:u64,size:u64,mut out:Vec<f32>) {
+    let half = size.to_f32()*l.cell*0.5
+    let mid = be.core.Vec3.new(l.origin.x+x.to_f32()*l.cell+half,l.origin.y+l.tall*0.5,l.origin.z+z.to_f32()*l.cell+half)
+    if !in_sight(s,mid,root(2.0*half*half+l.tall*l.tall*0.25)) { return }
+    let dx = be.core.max(be.core.max(mid.x-eye.x,eye.x-mid.x)-half,0.0)
+    let dz = be.core.max(be.core.max(mid.z-eye.z,eye.z-mid.z)-half,0.0)
+    if size > 32 && dx*dx+dz*dz < half*half*9.0 {
+        let n = size/2
+        patches(l,eye,s,x,z,n,mut out)
+        patches(l,eye,s,x+n,z,n,mut out)
+        patches(l,eye,s,x,z+n,n,mut out)
+        patches(l,eye,s,x+n,z+n,n,mut out)
+        return
+    }
+    for v in [x.to_f32(),z.to_f32(),(size/32).to_f32(),0.0f32] { out.push(v) }
+}
+
+fn show_land(mut c:Card,eye:be.core.Vec3,s:Sight,shade:Shade,frame:[f32;80]) needs { Gl } {
+    let cut:Vec<f32> = []
+    patches(c.out.land,eye,s,0,0,c.out.land.side-1,mut cut)
+    if cut.is_empty() { return }
+    Gl.off(0x0b44)
+    Gl.use_program(shade.id)
+    Gl.set_four(shade.frame,20,frame)
+    Gl.bind_array(c.ground)
+    Gl.bind_buffer(ARRAY,c.patches)
+    Gl.floats(ARRAY,(cut.len()*4).to_i64(),cut,0x88e0)
+    show_picture(0,c.heights)
+    if s.half <= 0.0 {
+        let maps:[i64;3] = [c.out.land.shares[0],c.out.land.shares[1],c.out.land.tint]
+        for k in 0..3 { if maps[k] >= 0 { show_picture((1+k).to_u32(),c.pictures[maps[k].cast_unsigned()]) } }
+        for k in 0..8 { if c.out.land.layers[k] >= 0 { show_picture((4+k).to_u32(),c.pictures[c.out.land.layers[k].cast_unsigned()]) } }
+    }
+    Gl.draw_many(TRIANGLES,0,34*34*6,(cut.len()/4).to_u32().cast_signed())
+    c.calls += 1
+}
+
+test "the land's patches cover it once, and are finest under the eye" {
+    let l = forest.host.Land { side:257,cell:1.0,tall:10.0,origin:be.core.Vec3.ZERO,heights:[],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    // From high above, looking straight down, all of it shows.
+    let s = sight(be.core.Vec3.new(20.0,4000.0,20.0),0.0,-1.5,60.0,1.0)
+    let out:Vec<f32> = []
+    patches(l,s.eye,s,0,0,256,mut out)
+    let area:f32 = 0.0
+    for i in 0..out.len()/4 { let n = out[i*4+2]*32.0; area += n*n }
+    assert area == 65536.0
+    assert out[2] == 1.0
+}

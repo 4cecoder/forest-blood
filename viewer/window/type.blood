@@ -1,0 +1,242 @@
+namespace viewer
+
+// TrueType outlines drawn as smooth, cached coverage masks. Reads cmap format 4, simple and composite glyphs, and
+// horizontal metrics. No hinting, kerning or ligatures: the original menu uses none of them.
+struct Face { b:Vec<u8>, glyf:u64, loca:u64, hmtx:u64, cmap:u64, units:f32, glyphs:u64, metrics:u64, wide:bool, cache:Map<u64,Glyph> }
+struct Glyph { w:u64 = 0, h:u64 = 0, left:i32 = 0, top:i32 = 0, step:f32 = 0.0, mask:Vec<u8> = [] }
+
+fn be16(b:[u8],at:u64) -> u64 { if at+2 > b.len() { 0 } else { (b[at].to_u64() << 8) | b[at+1].to_u64() } }
+fn be32(b:[u8],at:u64) -> u64 { (be16(b,at) << 16) | be16(b,at+2) }
+fn signed16(b:[u8],at:u64) -> f32 { let v = be16(b,at).to_i64(); (if v >= 32768 { v-65536 } else { v }).to_f32() }
+
+fn open_face(b:Vec<u8>) -> Option<Face> {
+    let at = Map.new<u64,u64>()
+    for i in 0..be16(b,4) { at.insert(be32(b,12+i*16),be32(b,20+i*16)) }
+    let .Some(head) = at.lookup(0x68656164) else { return .None }
+    let .Some(maxp) = at.lookup(0x6d617870) else { return .None }
+    let .Some(hhea) = at.lookup(0x68686561) else { return .None }
+    let .Some(hmtx) = at.lookup(0x686d7478) else { return .None }
+    let .Some(loca) = at.lookup(0x6c6f6361) else { return .None }
+    let .Some(glyf) = at.lookup(0x676c7966) else { return .None }
+    let .Some(table) = at.lookup(0x636d6170) else { return .None }
+    let cmap:u64 = 0
+    for i in 0..be16(b,table+2) {
+        let sub = table+be32(b,table+8+i*8)
+        if be16(b,sub) == 4 { cmap = sub }
+    }
+    let units = be16(b,head+18).to_f32()
+    let metrics = be16(b,hhea+34)
+    if cmap == 0 || units < 16.0 || metrics == 0 { return .None }
+    .Some(Face { b:b.clone(),glyf,loca,hmtx,cmap,units,glyphs:be16(b,maxp+4),metrics,wide:be16(b,head+50) == 1,cache:Map.new() })
+}
+
+fn glyph_index(f:Face,code:u64) -> u64 {
+    let n = be16(f.b,f.cmap+6)/2
+    for i in 0..n {
+        if be16(f.b,f.cmap+14+i*2) < code { continue }
+        let first = be16(f.b,f.cmap+16+(n+i)*2)
+        if code < first { return 0 }
+        let delta = be16(f.b,f.cmap+16+(n*2+i)*2)
+        let spot = f.cmap+16+(n*3+i)*2
+        let hop = be16(f.b,spot)
+        let id = if hop == 0 { code } else { be16(f.b,spot+hop+(code-first)*2) }
+        return if id == 0 { 0 } else { (id+delta) & 0xffff }
+    }
+    0
+}
+
+fn glyph_step(f:Face,id:u64) -> f32 { be16(f.b,f.hmtx+std.num.min(id,f.metrics-1)*4).to_f32()/f.units }
+
+@derive(Copy)
+struct Dot { x:f32, y:f32, on:bool }
+@derive(Copy)
+struct Shift { xx:f32, xy:f32, yx:f32, yy:f32, dx:f32, dy:f32 }
+
+fn shifted(m:Shift,x:f32,y:f32) -> (f32,f32) { (m.xx*x+m.yx*y+m.dx,m.xy*x+m.yy*y+m.dy) }
+
+// Straight pieces of every contour, in pixels with y down. Curves are cut finely enough for large titles.
+fn outline(f:Face,id:u64,m:Shift,depth:u64,mut lines:Vec<[f32;4]>) {
+    if id >= f.glyphs || depth > 4 { return }
+    let at = if f.wide { be32(f.b,f.loca+id*4) } else { be16(f.b,f.loca+id*2)*2 }
+    let end = if f.wide { be32(f.b,f.loca+id*4+4) } else { be16(f.b,f.loca+id*2+2)*2 }
+    if end <= at || f.glyf+end > f.b.len() { return }
+    let p = f.glyf+at
+    let contours = be16(f.b,p)
+    if contours >= 32768 {
+        let q = p+10
+        loop {
+            let flags = be16(f.b,q)
+            let part = be16(f.b,q+2)
+            q += 4
+            let dx:f32 = 0.0
+            let dy:f32 = 0.0
+            if flags & 1 != 0 {
+                if flags & 2 != 0 { dx = signed16(f.b,q); dy = signed16(f.b,q+2) }
+                q += 4
+            } else {
+                if flags & 2 != 0 { dx = signed_byte(f.b,q); dy = signed_byte(f.b,q+1) }
+                q += 2
+            }
+            let a:[f32;4] = [1.0,0.0,0.0,1.0]
+            if flags & 8 != 0 { a[0] = signed16(f.b,q)/16384.0; a[3] = a[0]; q += 2 }
+            else if flags & 64 != 0 { a[0] = signed16(f.b,q)/16384.0; a[3] = signed16(f.b,q+2)/16384.0; q += 4 }
+            else if flags & 128 != 0 { for k in 0..4 { a[k] = signed16(f.b,q+k*2)/16384.0 }; q += 8 }
+            let (ox,oy) = shifted(m,dx,dy)
+            outline(f,part,Shift {
+                xx:m.xx*a[0]+m.yx*a[1],xy:m.xy*a[0]+m.yy*a[1],yx:m.xx*a[2]+m.yx*a[3],yy:m.xy*a[2]+m.yy*a[3],dx:ox,dy:oy },depth+1,mut lines)
+            if flags & 32 == 0 || q >= f.glyf+end { return }
+        }
+    }
+    if contours == 0 { return }
+    let n = be16(f.b,p+8+contours*2)+1
+    let q = p+10+contours*2
+    q += 2+be16(f.b,q)
+    let flags:Vec<u64> = []
+    while flags.len() < n {
+        if q >= f.b.len() { return }
+        let v = f.b[q].to_u64()
+        q += 1
+        flags.push(v)
+        if v & 8 != 0 && q < f.b.len() {
+            for i in 0..f.b[q].to_u64() { flags.push(v) }
+            q += 1
+        }
+    }
+    let axis:[u64;2] = [0,1]
+    let xs:Vec<f32> = []
+    let ys:Vec<f32> = []
+    for k in axis {
+        let now:f32 = 0.0
+        for i in 0..n {
+            let short = flags[i] & (2u64 << k) != 0
+            let same = flags[i] & (16u64 << k) != 0
+            if short {
+                if q >= f.b.len() { return }
+                let d = f.b[q].to_f32()
+                now += if same { d } else { -d }
+                q += 1
+            } else if !same { now += signed16(f.b,q); q += 2 }
+            if k == 0 { xs.push(now) } else { ys.push(now) }
+        }
+    }
+    let first:u64 = 0
+    for c in 0..contours {
+        let last = be16(f.b,p+10+c*2)
+        if last >= n || last < first { return }
+        let dots:Vec<Dot> = []
+        for i in first..=last {
+            let (x,y) = shifted(m,xs[i],ys[i])
+            let dot = Dot { x,y,on:flags[i] & 1 != 0 }
+            if !dots.is_empty() && !dot.on && !dots[dots.len()-1].on { dots.push(between(dots[dots.len()-1],dot)) }
+            dots.push(dot)
+        }
+        first = last+1
+        if dots.len() < 2 { continue }
+        if !dots[0].on && !dots[dots.len()-1].on { dots.push(between(dots[dots.len()-1],dots[0])) }
+        let start:u64 = if dots[0].on { 0 } else { dots.len()-1 }
+        let pen = dots[start]
+        let i:u64 = 1
+        while i <= dots.len() {
+            let a = dots[(start+i)%dots.len()]
+            if a.on { lines.push([pen.x,pen.y,a.x,a.y]); pen = a; i += 1; continue }
+            let b = dots[(start+i+1)%dots.len()]
+            let from = pen
+            for s in 1..=8 {
+                let t = s.to_f32()/8.0
+                let u = 1.0-t
+                let next = Dot { x:u*u*from.x+2.0*u*t*a.x+t*t*b.x,y:u*u*from.y+2.0*u*t*a.y+t*t*b.y,on:true }
+                lines.push([pen.x,pen.y,next.x,next.y])
+                pen = next
+            }
+            i += 2
+        }
+    }
+}
+
+fn signed_byte(b:[u8],at:u64) -> f32 { let v = b[at].to_i64(); (if v >= 128 { v-256 } else { v }).to_f32() }
+fn between(a:Dot,b:Dot) -> Dot { Dot { x:(a.x+b.x)*0.5,y:(a.y+b.y)*0.5,on:true } }
+
+// Exact area coverage: each edge adds its signed area to the cells it crosses, and a running sum along each row fills the shape.
+fn cover(lines:Vec<[f32;4]>,left:f32,top:f32,w:u64,h:u64) -> Vec<u8> {
+    let acc = Vec.filled<f32>((w+2)*h,0.0)
+    for l in lines {
+        let x0 = l[0]-left
+        let y0 = l[1]-top
+        let x1 = l[2]-left
+        let y1 = l[3]-top
+        if y0 == y1 { continue }
+        let sign:f32 = if y0 < y1 { 1.0 } else { -1.0 }
+        if y0 > y1 { let x = x0; x0 = x1; x1 = x; let y = y0; y0 = y1; y1 = y }
+        let slope = (x1-x0)/(y1-y0)
+        let row = be.core.max(y0,0.0).to_u64()
+        while row < h && row.to_f32() < y1 {
+            let ya = be.core.max(y0,row.to_f32())
+            let yb = be.core.min(y1,row.to_f32()+1.0)
+            let dy = (yb-ya)*sign
+            let a = x0+(ya-y0)*slope
+            let b = x0+(yb-y0)*slope
+            let lo = be.core.max(be.core.min(a,b),0.0)
+            let hi = be.core.max(be.core.max(a,b),lo)
+            let c0 = std.num.min(lo.to_u64(),w)
+            let c1 = std.num.min(hi.to_u64(),w)
+            let base = row*(w+2)
+            if c0 == c1 {
+                let mid = (lo+hi)*0.5-c0.to_f32()
+                acc[base+c0] += dy*(1.0-mid)
+                acc[base+c0+1] += dy*mid
+            } else {
+                // Spread over several cells: the area left of each cell edge, then differences.
+                let inv = 1.0/(hi-lo)
+                let before:f32 = 0.0
+                let last:f32 = 0.0
+                for c in c0..=c1 {
+                    let edge = be.core.min(c.to_f32()+1.0,hi)
+                    let from = be.core.max(c.to_f32(),lo)
+                    let part = (edge-from)*inv
+                    let inside = before+part*(c.to_f32()+1.0-(from+edge)*0.5)
+                    acc[base+c] += dy*(inside-last)
+                    last = inside
+                    before += part
+                }
+                acc[base+c1+1] += dy*(1.0-last)
+            }
+            row += 1
+        }
+    }
+    let mask = Vec.with_capacity<u8>(w*h)
+    for y in 0..h {
+        let sum:f32 = 0.0
+        for x in 0..w {
+            sum += acc[y*(w+2)+x]
+            mask.push((be.core.min(be.core.abs(sum),1.0)*255.0+0.5).to_u64().to_u8())
+        }
+    }
+    mask
+}
+
+fn make_glyph(f:Face,code:u64,size:f32) -> Glyph {
+    let id = glyph_index(f,code)
+    let k = size/f.units
+    let lines:Vec<[f32;4]> = []
+    outline(f,id,Shift { xx:k,xy:0.0,yx:0.0,yy:-k,dx:0.0,dy:0.0 },0,mut lines)
+    let g = Glyph { step:glyph_step(f,id)*size }
+    if lines.is_empty() { return g }
+    let lo:[f32;2] = [lines[0][0],lines[0][1]]
+    let hi = lo
+    for l in lines {
+        for i in 0..4 { lo[i%2] = be.core.min(lo[i%2],l[i]); hi[i%2] = be.core.max(hi[i%2],l[i]) }
+    }
+    g.left = be.core.floor(lo[0]).to_i32()
+    g.top = be.core.floor(lo[1]).to_i32()
+    g.w = (be.core.ceil(hi[0]).to_i32()-g.left+1).to_u64()
+    g.h = (be.core.ceil(hi[1]).to_i32()-g.top+1).to_u64()
+    if g.w > 2048 || g.h > 2048 { return Glyph { step:g.step } }
+    g.mask = cover(lines,g.left.to_f32(),g.top.to_f32(),g.w,g.h)
+    g
+}
+
+fn text_width(f:Face,text:str,size:f32) -> f32 {
+    let w:f32 = 0.0
+    for c in text.chars() { w += glyph_step(f,glyph_index(f,c.to_u64()))*size }
+    w
+}

@@ -1,0 +1,128 @@
+namespace viewer
+
+// Changing the game's code while it is played. The program in live/ opens the window's process and never changes. This
+// whole package is loaded into it as an image; when a newer one lies ready, `play_on` stops between two frames, what it
+// played is left in a box, and the newer image goes on with it.
+//
+// The box knows the shape of what is in it. If a struct has changed since, the newer image can't read it: then the older
+// one saves the game to a slot of its own and the newer one loads that, in the same window.
+
+/// How a live game hears of newer code: a file called "next" appears in `dir`.
+struct Live { dir:str = "", due:bool = false, asked:u64 = 0 }
+
+const ASK_EVERY:u64 = 250000000
+
+/// Whether newer code is waiting. Always false in the ordinary game.
+fn swap_due(mut ui:Ui) -> bool needs { std.sys.Clock,std.sys.Fs } {
+    if ui.live.dir == "" || ui.live.due { return ui.live.due }
+    let now = std.sys.Clock.now()
+    if now < ui.live.asked+ASK_EVERY { return false }
+    ui.live.asked = now
+    ui.live.due = (try std.sys.Fs.exists("${ui.live.dir}/next")) is .Ok(true)
+    ui.live.due
+}
+
+/// What one image leaves to the next.
+struct Parked { ui:Ui, data:str, place:Standing }
+
+// What the numbers between host and images mean. They must keep their meaning: both sides outlive many images.
+const AT_WINDOW:u64 = 0
+const AT_PARKED:u64 = 1
+/// The slot that the player's game is saved in and whether it is shared; 0 for none.
+const AT_SLOT:u64 = 3
+const AT_SHARED:u64 = 4
+/// How to go on: 0 opens a window, 1 takes the parked game, 2 dresses the window anew, 3 loads the saved game into it too.
+const AT_HOW:u64 = 2
+const AT_WIDE:u64 = 5
+const AT_TALL:u64 = 6
+const AT_GL:u64 = 7
+const NUMBERS:u64 = 8
+
+fn live_home(home:str) -> str { "$home/live" }
+
+/// Play until the player leaves (0), or a newer image is waiting and the game is parked (1). 2: it couldn't start.
+fn live_run(numbers:u64) -> u64 needs { SoundCall,Late,std.sys.Process,Call,Display,Gl,XAsk,Sys,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let n = std.hot.with_box(numbers,|v:Vec<u64>| { v.clone() })
+    if n.len() < NUMBERS { return 2 }
+    let .Some(start) = (if n[AT_HOW] == 1 { unpark(n[AT_PARKED]) } else { start_live(n) }) else { return 2 }
+    let Parked { ui,data,place } = move start
+    ui.live = Live { dir:std.os.env("FOREST_LIVE") ?? "" }
+    let stopped = play_aloud(mut ui,data,move place)
+    if stopped is .Left {
+        close_view(ui.s)
+        return 0
+    }
+    // Should the newer code crash, the tool opens this save again with the older.
+    let parked:Standing = match move stopped { .Playing { game } => { keep_live(mut ui,mut game); .Playing { game } }, _ => .Title }
+    let keep = [std.hot.box_new(ui.s),0,1,0,0,ui.w,ui.h,if ui.gl { 1 } else { 0 }]
+    keep[AT_PARKED] = std.hot.box_new(Parked { ui,data,place:parked })
+    std.hot.with_box_mut(numbers,|mut v:Vec<u64>| { v = keep.to_vec() })
+    1
+}
+
+fn unpark(at:u64) -> Option<Parked> { std.hot.try_box_into_inner<Parked>(at) }
+
+// Nothing to take over but perhaps a window, and a game saved by `live_pack`.
+fn start_live(n:Vec<u64>) -> Option<Parked> needs { std.sys.Process,Call,Display,Gl,XAsk,Sys,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let p = forest.host.preflight(std.os.env("FOREST_LIVE_ROOT") ?? "",std.os.env("HOME") ?? "")
+    if p.status != "data_found" { std.sys.Stdio.eprintln("The Forest wasn't found"); return .None }
+    let .Some(home) = data_home() else { return .None }
+    let _ = try std.sys.Fs.create_dir(live_home(home))
+    let data = p.data.clone()
+    if n[AT_HOW] == 0 {
+        let _ = Sys.allocator(-8,1)
+        let .Some(ui) = open_window(data,home) else { return .None }
+        let own:Option<Run> = .Some(Run {})
+        // After a crash the tool asks for the last game that was parked.
+        let again = (std.os.env("FOREST_LIVE_RESUME") ?? "") != ""
+        // What an earlier run left is nobody's game now.
+        if !again { let _ = try std.sys.Fs.remove("${forest.host.slot_path(live_home(home),false,0)}.json") }
+        let place:Standing = if again && forest.host.read_slot(live_home(home),false,0).is_some() { .Open { run:Run { slot:.Some(0) },home:live_home(home),own } } else { .Title }
+        return .Some(Parked { ui,data,place })
+    }
+    let .Some(s) = std.hot.try_box_into_inner<ViewWindow>(n[AT_WINDOW]) else { return .None }
+    let .Some(ui) = dress_window(move s,data,home) else { return .None }
+    let _ = resize(mut ui,n[AT_WIDE].to_u32().cast_signed(),n[AT_TALL].to_u32().cast_signed())
+    ui.gl = n[AT_GL] == 1
+    let own:Option<Run> = .Some(Run { slot:if n[AT_SLOT] == 0 { .None } else { .Some(n[AT_SLOT]-1) },shared:n[AT_SHARED] == 1 })
+    let place:Standing = if n[AT_HOW] == 3 { .Open { run:Run { slot:.Some(0) },home:live_home(home),own } } else { .Title }
+    .Some(Parked { ui,data,place })
+}
+
+/// Whether this image can go on with what was parked: 0 as it is, 1 only from a save, 2 not even with the window.
+fn live_fits(numbers:u64) -> u64 {
+    let n = std.hot.with_box(numbers,|v:Vec<u64>| { v.clone() })
+    if std.hot.try_with_box(n[AT_WINDOW],|_s:ViewWindow| { true }).is_none() { return 2 }
+    if std.hot.try_with_box(n[AT_PARKED],|_p:Parked| { true }).is_none() { return 1 }
+    0
+}
+
+/// Save what this image parked, and give back all of it but the window.
+fn live_pack(numbers:u64) -> u64 needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let n = std.hot.with_box(numbers,|v:Vec<u64>| { v.clone() })
+    let .Some(was) = unpark(n[AT_PARKED]) else { return 1 }
+    let Parked { ui,data:_,place } = move was
+    let how:u64 = 2
+    let (slot,shared) = (0u64,0u64)
+    if move place is .Playing { game } {
+        slot = if game.run.slot is .Some(k) { k+1 } else { 0 }
+        shared = if game.run.shared { 1 } else { 0 }
+        keep_live(mut ui,mut game)
+        how = 3
+    }
+    free_cards(mut ui)
+    std.hot.with_box_mut(numbers,|mut v:Vec<u64>| { v[AT_HOW] = how; v[AT_PARKED] = 0; v[AT_SLOT] = slot; v[AT_SHARED] = shared })
+    0
+}
+
+// Save a game to the live slot, whichever slot the player uses.
+fn keep_live(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let run = g.run.clone()
+    let home = ui.home.clone()
+    g.run.slot = .Some(0)
+    g.run.shared = false
+    ui.home = live_home(home)
+    save_game(ui,mut g,world_target(ui))
+    ui.home = home
+    g.run = run
+}

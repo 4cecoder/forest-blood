@@ -1,0 +1,158 @@
+namespace forest.host
+
+// The installation's banks: what they describe, read once, and where their samples lie, fetched when something plays.
+
+// The banks that hold sounds of the game outside its ending. Each later one may use samples of the others.
+const BANKS:[str;12] = ["Master Bank.bank","caves.bank","mutants.bank","plane_start.bank","player_high.bank","player_med.bank","sfx_high.bank","sfx_low.bank",
+    "sfx_med.bank","streamed.bank","world_high.bank","world_low.bank"]
+const BANK_PATHS:str = "Master Bank.strings.bank"
+const FRONT_MOST:u64 = 67108864
+
+pub struct SoundLibrary { pub book:forest.unity.SoundBook, folder:str, heads:Vec<Vec<u8>> = [], samples:Vec<Vec<forest.unity.Sample>> = [] }
+
+/// Everything of a bank but its samples. They lie in its last chunk, so the chunks before are all that is read.
+fn bank_front(path:str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Ok(info) = (try std.sys.Fs.lstat(path)) else { return .None }
+    let at:u64 = 12
+    while at+8 <= info.len {
+        let .Some(h) = read_part(path,at,8) else { return .None }
+        let size = std.bytes.load_u32_le(h,4).to_u64()
+        if h[0..4] == b"SND " { return read_part(path,0,std.num.min(at+8+96,info.len)) }
+        at += 8+size+size%2
+        if at > FRONT_MOST { return .None }
+    }
+    read_part(path,0,info.len)
+}
+
+/// None without banks. A bank that can't be read is left out and named on the error output.
+pub fn open_sounds(data:str) -> Option<SoundLibrary> needs { std.sys.Fs,std.sys.Stdio } {
+    let l = SoundLibrary { book:forest.unity.sound_book(),folder:"$data/StreamingAssets" }
+    for name in BANKS {
+        l.heads.push([])
+        l.samples.push([])
+        if !add_bank(mut l,name) { std.sys.Stdio.eprintln("Sounds: $name could not be read") }
+    }
+    let .Some(paths) = read_part_whole("${l.folder}/$BANK_PATHS") else { return .None }
+    if (try forest.unity.read_paths(paths,mut l.book)).is_err() { return .None }
+    forest.unity.finish_book(mut l.book)
+    .Some(l)
+}
+
+fn read_part_whole(path:str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Ok(info) = (try std.sys.Fs.lstat(path)) else { return .None }
+    read_part(path,0,info.len)
+}
+
+fn add_bank(mut l:SoundLibrary,name:str) -> bool needs { std.sys.Fs } {
+    let path = "${l.folder}/$name"
+    let bank = l.samples.len()-1
+    let .Some(front) = bank_front(path) else { return false }
+    let .Ok(at) = (try forest.unity.read_bank(front,bank,mut l.book)) else { return false }
+    if at == 0 { return true }
+    let .Some(start) = read_part(path,at,28) else { return false }
+    let .Ok(size) = (try forest.unity.sample_heads(start)) else { return false }
+    let .Some(heads) = read_part(path,at,size) else { return false }
+    let .Ok(all) = (try forest.unity.read_samples(heads,at)) else { return false }
+    l.samples[bank] = all
+    l.heads[bank] = heads
+    true
+}
+
+fn sample_of(l:SoundLibrary,w:forest.unity.SoundWave) -> Option<forest.unity.Sample> {
+    if w.bank >= l.samples.len() || w.sample >= l.samples[w.bank].len() { return .None }
+    .Some(l.samples[w.bank][w.sample])
+}
+
+/// Decoded stretches of samples, about a second each, kept until others need the room. Voices read from here, so that ten
+/// trees with the same wind decode it once.
+pub struct SoundPages { at:Map<u64,u64>, all:Vec<SoundPage> = [], held:u64 = 0, turn:u64 = 0, tools:Vec<SoundTool> = [], pub decoded:u64 = 0 }
+
+struct SoundPage { key:u64, first:u64, last:u64, pcm:Vec<i16>, used:u64 }
+struct SoundTool { setup:u32, channels:u64, v:forest.unity.Vorbis, state:forest.unity.VorbisVoice }
+
+/// Values, of two bytes each, that the pages may hold: 48 MB, or four minutes of stereo.
+const PAGES_ROOM:u64 = 25165824
+/// Half scale, as decoded peaks may pass 1.
+const PAGE_SCALE:f32 = 16384.0
+
+pub fn no_pages() -> SoundPages { SoundPages { at:Map.new() } }
+
+fn page_key(w:forest.unity.SoundWave,stretch:u64) -> u64 { (w.bank << 48) | (w.sample << 24) | stretch }
+
+/// The page that holds a frame, decoded now if it isn't there. None when it can't be read.
+fn page_of(l:SoundLibrary,mut p:SoundPages,w:forest.unity.SoundWave,s:forest.unity.Sample,frame:u64) -> Option<u64> needs { std.sys.Fs } {
+    let i = forest.unity.stretch_of(l.heads[w.bank],s,frame)
+    let key = page_key(w,i)
+    p.turn += 1
+    if p.at.lookup(key) is .Some(at) {
+        p.all[at].used = p.turn
+        return .Some(at)
+    }
+    let t = forest.unity.sample_stretch(l.heads[w.bank],s,i)
+    let .Some(tool) = tool_for(mut p,s) else { return .None }
+    let .Some(raw) = read_part("${l.folder}/${BANKS[w.bank]}",s.at+t.from,t.to-t.from) else { return .None }
+    let pcm = decode_stretch(mut p.tools[tool],raw,t.last-t.first)
+    p.decoded += 1
+    .Some(keep_page(mut p,SoundPage { key,first:t.first,last:t.last,pcm,used:p.turn }))
+}
+
+fn tool_for(mut p:SoundPages,s:forest.unity.Sample) -> Option<u64> {
+    for i in 0..p.tools.len() { if p.tools[i].setup == s.setup && p.tools[i].channels == s.channels { return .Some(i) } }
+    let .Some(packet) = forest.unity.setup_packet(s.setup) else { return .None }
+    let .Ok(v) = (try forest.unity.read_vorbis(packet,s.channels)) else { return .None }
+    let state = forest.unity.vorbis_voice(v)
+    p.tools.push(SoundTool { setup:s.setup,channels:s.channels,v,state })
+    .Some(p.tools.len()-1)
+}
+
+/// `frames` frames from packets, with silence for what is missing.
+fn decode_stretch(mut t:SoundTool,raw:[u8],frames:u64) -> Vec<i16> {
+    forest.unity.vorbis_rest(mut t.state)
+    let want = frames*t.channels
+    let out = Vec.with_capacity<i16>(want)
+    let some:Vec<f32> = []
+    let pos:u64 = 0
+    while out.len() < want {
+        let .Some((a,b)) = forest.unity.sample_packet(raw,mut pos) else { break }
+        some.clear()
+        let _ = forest.unity.vorbis_packet(t.v,mut t.state,raw[a..b],mut some)
+        for x in some {
+            if out.len() == want { break }
+            out.push(std.f32.clamp(x*PAGE_SCALE,-32767.0,32767.0).to_i16())
+        }
+    }
+    while out.len() < want { out.push(0) }
+    out
+}
+
+fn keep_page(mut p:SoundPages,move page:SoundPage) -> u64 {
+    p.held += page.pcm.len()
+    let key = page.key
+    // The one unused for longest makes room, and its place is used again.
+    let place = p.all.len()
+    while p.held > PAGES_ROOM && p.all.len() > 0 {
+        let oldest:u64 = p.all.len()
+        for i in 0..p.all.len() { if p.all[i].pcm.len() > 0 && (oldest == p.all.len() || p.all[i].used < p.all[oldest].used) { oldest = i } }
+        if oldest == p.all.len() { break }
+        p.held -= p.all[oldest].pcm.len()
+        let _ = p.at.remove(p.all[oldest].key)
+        p.all[oldest].pcm = []
+        place = oldest
+    }
+    if place == p.all.len() { for i in 0..p.all.len() { if p.all[i].pcm.is_empty() { place = i } } }
+    if place == p.all.len() { p.all.push(move page) } else { p.all[place] = move page }
+    p.at.insert(key,place)
+    place
+}
+
+test "pages are found again, and the oldest gives way" {
+    let p = no_pages()
+    for i in 0..8 {
+        p.turn += 1
+        let _ = keep_page(mut p,SoundPage { key:i,first:0,last:1,pcm:Vec.filled<i16>(PAGES_ROOM/4,1),used:p.turn })
+    }
+    assert p.at.len() == 4 && p.held == PAGES_ROOM && p.at.lookup(3).is_none() && p.at.lookup(7).is_some()
+    assert p.all.len() <= 5
+    let .Some(i) = p.at.lookup(5) else { assert false }
+    assert p.all[i].key == 5
+}

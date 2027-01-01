@@ -1,0 +1,72 @@
+namespace live
+
+// The part of a live game that never changes while it runs: it owns the process, loads each new image of the viewer
+// and hands the game from one to the next. It knows nothing of the game itself, so that nothing in the game can make it
+// out of date. Started by `tools/play live`; see docs/LIVE.md.
+
+extern service Dl {
+    fn open(path:std.ffi.CStr,how:i32) -> u64 = "dlopen"
+    fn find(image:u64,name:std.ffi.CStr) -> u64 = "dlsym"
+    fn trouble() -> Option<std.ffi.CStr> = "dlerror"
+}
+extern service Image { @indirect fn call(at:u64,numbers:u64,what:u64) -> u64 }
+
+// What an image can be asked for.
+const PLAY:u64 = 0
+const FITS:u64 = 1
+const PACK:u64 = 2
+
+const NOW_AND_PRIVATE:i32 = 2
+const NOW_AND_SHARED:i32 = 258
+
+/// The way into an image. Images are never unloaded: words and functions of theirs may still be in use.
+fn load(path:str) -> Option<u64> needs { Dl,std.sys.Stdio } {
+    provide { std.mem.Arena } {
+        let .Ok(name) = (try std.ffi.CStr.from_str(path)) else { return .None }
+        let image = Dl.open(name,NOW_AND_PRIVATE)
+        if image == 0 {
+            std.sys.Stdio.eprintln("LIVE refused $path: ${if Dl.trouble() is .Some(t) { std.ffi.CStr.to_str(t) ?? "?" } else { "?" }}")
+            return .None
+        }
+        let at = Dl.find(image,c"forest_live")
+        if at == 0 { std.sys.Stdio.eprintln("LIVE refused $path: it isn't a viewer"); return .None }
+        .Some(at)
+    }
+}
+
+/// The image that waits in DIR/next, taken away from there. The first word is its path, a second one "anew" when what it
+/// reads or draws the world with has changed, so that the game must be opened again to show it.
+fn waiting(dir:str) -> Option<(str,bool)> needs { std.sys.Fs } {
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("$dir/next",4096)) else { return .None }
+    let _ = try std.sys.Fs.remove("$dir/next")
+    let text = std.text.from_utf8_lossy(b)
+    let words = text.trim().split("\n")
+    if words.is_empty() || words[0] == "" { return .None }
+    .Some((words[0].clone(),words.len() > 1 && words[1] == "anew"))
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe,std.sys.Host,Dl,Image } {
+        let dir = std.os.env("FOREST_LIVE") ?? ""
+        // An image names these libraries' functions but not the libraries.
+        for name in [c"libX11.so.6",c"libXrender.so.1",c"libGL.so.1"] { if Dl.open(name,NOW_AND_SHARED) == 0 { std.sys.Stdio.eprintln("A library of the desktop's is missing: libX11, libXrender or libGL"); return 2 } }
+        let .Some((first,_)) = waiting(dir) else { std.sys.Stdio.eprintln("Start this with tools/play live"); return 2 }
+        let .Some(now) = load(first) else { return 2 }
+        let numbers = std.hot.box_new(Vec.filled<u64>(8,0))
+        let n:u64 = 1
+        loop {
+            std.sys.Stdio.eprintln("LIVE running $n")
+            let end = Image.call(now,numbers,PLAY)
+            if end != 1 { return if end == 0 { 0 } else { 1 } }
+            // The game is parked. Whatever goes wrong with the newer image, the one that ran goes on with it.
+            let .Some((path,anew)) = waiting(dir) else { continue }
+            let .Some(next) = load(path) else { continue }
+            let fits = Image.call(next,numbers,FITS)
+            if fits == 2 { std.sys.Stdio.eprintln("LIVE the window's own shape has changed: start it again"); continue }
+            if (fits == 1 || anew) && Image.call(now,numbers,PACK) != 0 { std.sys.Stdio.eprintln("LIVE couldn't save the game"); continue }
+            n += 1
+            std.sys.Stdio.eprintln("LIVE swapped to $n: ${if fits == 0 && !anew { "as it was" } else { "opened again" }}")
+            now = next
+        }
+    }
+}

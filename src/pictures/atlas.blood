@@ -1,0 +1,56 @@
+namespace forest.unity
+
+// NGUI's UIAtlas: a MonoBehaviour that names rectangles of one texture.
+
+/// A named rectangle, in pixels from the texture's top left. The clear margins that were trimmed off it count towards
+/// its size when it is drawn.
+pub struct Sprite { pub name:str, pub x:u64, pub y:u64, pub w:u64, pub h:u64, pub left:u64, pub right:u64, pub top:u64, pub bottom:u64 }
+
+const ATLAS_MOST:u64 = 4096
+
+/// The sprites of the UIAtlas at entry `index`.
+pub fn atlas_sprites(b:[u8],dir:Directory,index:u64) -> Vec<Sprite> fails { std.Malformed } {
+    let c = object_reader(b,dir,index,114)?
+    link(b,mut c)?
+    advance(mut c,4)? // enabled
+    link(b,mut c)?
+    aligned_text(b,mut c)?
+    link(b,mut c)? // material
+    read_sprites(b,mut c)?
+}
+
+fn read_sprites(b:[u8],mut c:Cursor) -> Vec<Sprite> fails { std.Malformed } {
+    let count = number(b,mut c,4)?
+    if count > ATLAS_MOST { fail std.Malformed { at:c.pos } }
+    let out = Vec.with_capacity<Sprite>(count)
+    for _ in 0..count {
+        let name = aligned_text(b,mut c)?
+        // Place, nine-slice borders, then margins: left, right, top, bottom.
+        let v:[u64;12] = [0;12]
+        for i in 0..12 {
+            v[i] = number(b,mut c,4)?
+            if v[i] > 16384 { fail std.Malformed { at:c.pos } }
+        }
+        out.push(Sprite { name,x:v[0],y:v[1],w:v[2],h:v[3],left:v[8],right:v[9],top:v[10],bottom:v[11] })
+    }
+    out
+}
+
+fn push_le(mut b:Vec<u8>,v:u64) { for i in 0..4u64 { b.push(((v >> (i*8)) & 255).to_u8()) } }
+
+test "an atlas gives each sprite its place and margins, and refuses nonsense" {
+    let b:Vec<u8> = []
+    push_le(mut b,1)
+    push_le(mut b,5)
+    for c in [65u8,114,109,111,114,0,0,0] { b.push(c) }
+    for v in 1..13u64 { push_le(mut b,v) }
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    let s = read_sprites(b,mut c)?
+    assert s.len() == 1 && s[0].name == "Armor" && s[0].x == 1 && s[0].h == 4
+    assert s[0].left == 9 && s[0].right == 10 && s[0].top == 11 && s[0].bottom == 12
+    c = Cursor { pos:0,end:b.len()-1,be:false }
+    assert (try read_sprites(b,mut c)).is_err()
+    b[16+3] = 255
+    c = Cursor { pos:0,end:b.len(),be:false }
+    assert (try read_sprites(b,mut c)).is_err()
+}

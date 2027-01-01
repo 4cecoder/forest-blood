@@ -1,0 +1,61 @@
+/// Int2, Int3 and Int4: integer vectors, and their conversions to and from floats. A conversion
+/// from a float truncates toward zero, saturates, and reads NaN as 0.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the int vectors (MIT).
+namespace be.core
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Int2 {
+    pub x: i32 = 0
+    pub y: i32 = 0
+}
+
+pub fn Int2.new(x: i32, y: i32) -> Int2 { Int2 { x, y } }
+pub fn Int2.splat(s: i32) -> Int2 { Int2 { x: s, y: s } }
+
+pub fn Float2.from_int(v: Int2) -> Float2 { Float2 { x: v.x.to_f32(), y: v.y.to_f32() } }
+pub fn Int2.from_float(v: Float2) -> Int2 { Int2 { x: v.x.to_i32(), y: v.y.to_i32() } }
+pub fn Double2.from_int(v: Int2) -> Double2 { Double2 { x: v.x.to_f64(), y: v.y.to_f64() } }
+pub fn Int2.from_double(v: Double2) -> Int2 { Int2 { x: v.x.to_i32(), y: v.y.to_i32() } }
+/// The bits of each float, as ints; NaN is one NaN.
+pub fn Int2.from_float_bits(v: Float2) -> Int2 { Int2 { x: asint(v.x), y: asint(v.y) } }
+pub fn Float2.from_int_bits(v: Int2) -> Float2 { Float2 { x: asfloat(v.x), y: asfloat(v.y) } }
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Int3 {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub z: i32 = 0
+}
+
+pub fn Int3.new(x: i32, y: i32, z: i32) -> Int3 { Int3 { x, y, z } }
+pub fn Int3.splat(s: i32) -> Int3 { Int3 { x: s, y: s, z: s } }
+
+pub fn Vec3.from_int(v: Int3) -> Vec3 { Vec3 { x: v.x.to_f32(), y: v.y.to_f32(), z: v.z.to_f32() } }
+pub fn Int3.from_float(v: Vec3) -> Int3 { Int3 { x: v.x.to_i32(), y: v.y.to_i32(), z: v.z.to_i32() } }
+pub fn Double3.from_int(v: Int3) -> Double3 { Double3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+pub fn Int3.from_double(v: Double3) -> Int3 { Int3 { x: v.x.to_i32(), y: v.y.to_i32(), z: v.z.to_i32() } }
+/// The bits of each float, as ints; NaN is one NaN.
+pub fn Int3.from_float_bits(v: Vec3) -> Int3 { Int3 { x: asint(v.x), y: asint(v.y), z: asint(v.z) } }
+pub fn Vec3.from_int_bits(v: Int3) -> Vec3 { Vec3 { x: asfloat(v.x), y: asfloat(v.y), z: asfloat(v.z) } }
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Int4 {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub z: i32 = 0
+    pub w: i32 = 0
+}
+
+pub fn Int4.new(x: i32, y: i32, z: i32, w: i32) -> Int4 { Int4 { x, y, z, w } }
+pub fn Int4.splat(s: i32) -> Int4 { Int4 { x: s, y: s, z: s, w: s } }
+
+pub fn Float4.from_int(v: Int4) -> Float4 { Float4 { x: v.x.to_f32(), y: v.y.to_f32(), z: v.z.to_f32(), w: v.w.to_f32() } }
+pub fn Int4.from_float(v: Float4) -> Int4 { Int4 { x: v.x.to_i32(), y: v.y.to_i32(), z: v.z.to_i32(), w: v.w.to_i32() } }
+pub fn Double4.from_int(v: Int4) -> Double4 { Double4 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64(), w: v.w.to_f64() } }
+pub fn Int4.from_double(v: Double4) -> Int4 { Int4 { x: v.x.to_i32(), y: v.y.to_i32(), z: v.z.to_i32(), w: v.w.to_i32() } }
+/// The bits of each float, as ints; NaN is one NaN.
+pub fn Int4.from_float_bits(v: Float4) -> Int4 { Int4 { x: asint(v.x), y: asint(v.y), z: asint(v.z), w: asint(v.w) } }
+pub fn Float4.from_int_bits(v: Int4) -> Float4 { Float4 { x: asfloat(v.x), y: asfloat(v.y), z: asfloat(v.z), w: asfloat(v.w) } }

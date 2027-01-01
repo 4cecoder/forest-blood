@@ -1,0 +1,363 @@
+namespace forest.host
+
+// The survival book as the original lays it out: every page with its own picture, text, links and blueprints, and the
+// bookmarks, from the player's own prefab and language file.
+
+/// Stands for "on every page": the bookmarks.
+pub const EVERY:u32 = 0xfffffffe
+pub const NOWHERE:u32 = 0xffffffff
+const PAGE_VIEWS:u32 = 4096
+
+/// A page. Some open only as the story goes on; see runtime/story.
+pub struct Leaf { pub thing:u64, pub name:str, pub open:bool, pub hand:bool = false }
+@derive(Copy, Eq)
+pub enum Touch { Turn { leaf:u32 }, Build { kind:u64 } }
+/// What the mouse can hit. `mark` is the sheet that lights up, `holder` the bookmark that a smaller one slides out from.
+pub struct Tap { pub leaf:u32, pub touch:Touch, pub tab:bool, pub index:bool, pub way:i32, pub mark:u32, pub holder:u32, pub shift:be.core.Vec3, place:be.core.Float4x4, middle:be.core.Vec3, half:be.core.Vec3, part:u32 = NOWHERE }
+struct BookSheet { leaf:u32, mesh:u64, coat:u64, place:be.core.Float4x4, rest:be.core.Float4x4, bar:u32, nibble:u32, mark:bool, gate:u32, part:u32 = NOWHERE }
+/// A text, with its measures in its own units. `place` takes them into the world.
+pub struct BookLine { pub leaf:u32, pub text:str, pub size:f32, pub spacing:f32, pub anchor:u64, pub align:u64, pub bold:bool, pub rich:bool, pub font:u64, pub color:u32, pub names:bool, pub place:be.core.Float4x4, source:u64, gate:u32, part:u32 = NOWHERE, link:u32 = NOWHERE }
+pub struct BookFont { pub id:u64, pub points:f32, pub line:f32, pub ascent:f32, pub file:Vec<u8> }
+
+pub struct BookScene { m:MatScene, pub leaves:Vec<Leaf>, pub taps:Vec<Tap>, sheets:Vec<BookSheet>, pub lines:Vec<BookLine>, pub fonts:Vec<BookFont>, gauges:Vec<forest.unity.Gauge>, good:str, parts:Vec<Inlay> = [], pub story:StoryPages = StoryPages {} }
+
+struct BookWalk { kinds:Map<u64,str> = Map.new<u64,str>(), words:Map<str,str>, gates:Map<u64,u32> = Map.new<u64,u32>(), bars:Map<u64,u32> = Map.new<u64,u32>(),
+    // The page that each link names, for when every page has been seen.
+    goals:Vec<(u64,u64)> = [] }
+
+/// Where on the way down a thing was found.
+@derive(Copy)
+struct Branch { leaf:u32 = EVERY, tab:u32 = NOWHERE, bar:u32 = NOWHERE, gate:u32 = NOWHERE, part:u32 = NOWHERE, link:u32 = NOWHERE, frame:be.core.Float4x4 = be.core.Float4x4.IDENTITY, rest:be.core.Float4x4 = be.core.Float4x4.IDENTITY, pages:bool = false, depth:u64 = 0 }
+
+// The pages and bookmarks that the story unlocks, or that wait for a drawing to be found.
+fn shut(name:str) -> bool { name.contains("founddrawing") || name.contains("exceeding") || name.contains("Build_Efigys") || name == "9 0d Build_EfigysProps" || name.starts_with("9 Button_Effigies (") || name.starts_with("17 Button_Drawings") }
+
+fn way_of(name:str) -> i32 { if name.ends_with(" next") || name == "NextButton" { 1 } else if name.ends_with(" prev") || name == "PrevButton" { -1 } else { 0 } }
+
+const PLANE:u64 = 10209+(1 << 40)
+// Unity's own flat square, ten units wide, facing up.
+fn plane() -> forest.unity.Geometry {
+    let n:Vec<f64> = [0.0,1.0,0.0]
+    forest.unity.Geometry { positions:[[5.0,0.0,5.0],[-5.0,0.0,5.0],[5.0,0.0,-5.0],[-5.0,0.0,-5.0]],normals:[n.clone(),n.clone(),n.clone(),n],
+        colors:[],uv0:[[0.0,0.0],[1.0,0.0],[0.0,1.0],[1.0,1.0]],uv1:[],uv2:[],uv3:[],tangents:[],
+        indices:[0,2,1,1,2,3],sections:[forest.unity.Section { first:0,count:6,topology:0 }] }
+}
+
+fn book_node(mut b:BookScene,mut w:BookWalk,limb_id:u64,parent:be.core.Float4x4,from:Branch) needs { std.sys.Fs } {
+    if from.depth > 16 { return }
+    let .Ok(node) = (try forest.unity.limb(grab(b.m.store,limb_id))) else { return }
+    let .Ok(thing) = (try forest.unity.thing(grab(b.m.store,node.owner))) else { return }
+    let name = thing.name
+    // A paper in the hand has a lamp of its own, with a stand.
+    if name.starts_with("BookLamp") && from.leaf != EVERY { return }
+    let to = from
+    to.depth += 1
+    to.pages = false
+    let page = from.pages || name == "Index"
+    to.part = part_of(mut b,node.owner,name,from,parent,node.place.position[1].to_f32())
+    let mine_only = to.part != from.part
+    if page {
+        to.leaf = b.leaves.len().to_u32()
+        b.leaves.push(Leaf { thing:node.owner,name:name.clone(),open:!shut(name) })
+        if shut(name) && !is_found_page(b.story,node.owner) { return }
+    } else if !mine_only && (!(thing.active || w.gates.contains(node.owner)) || shut(name)) { return }
+    if w.gates.lookup(node.owner) is .Some(k) { to.gate = k }
+    if name == "4b Calories" { to.gate = GAUGE_CALORIES }
+    let here = parent.mul(local_matrix(node.place))
+    let rest = from.rest.mul(local_matrix(node.place))
+    if w.bars.lookup(limb_id) is .Some(k) {
+        // Keep where a bar stands apart from its length, which changes.
+        let still = forest.unity.Transform { id:"",owner:node.place.owner.clone(),parent:node.place.parent.clone(),
+            rotation:node.place.rotation.clone(),position:node.place.position.clone(),scale:[1.0,1.0,1.0] }
+        to.bar = k
+        here = parent.mul(local_matrix(still))
+        rest = be.core.Float4x4.IDENTITY
+        to.frame = here
+    }
+    to.rest = rest
+    let mesh:u64 = 0
+    let box:Option<forest.unity.Crate> = .None
+    let touch:Option<Touch> = .None
+    let turn:Option<forest.unity.Turning> = .None
+    let nibble = NOWHERE
+    let drawn:Vec<forest.unity.Shown> = []
+    for part in thing.parts {
+        let class = class_in(b.m.store,part.id)
+        let bytes = grab(b.m.store,part.id)
+        if class == 33 && (try forest.unity.mesh_of(bytes)) is .Ok(r) { mesh = if r.file == 0 { r.id } else { r.id+FOREIGN } }
+        else if class == 65 && (try forest.unity.box_of(bytes)) is .Ok(k) { if k.on { box = .Some(k) } }
+        else if class == 23 && (try forest.unity.shown(bytes,false)) is .Ok(r) { drawn.push(r) }
+        else if class == 102 && (try forest.unity.writing(bytes)) is .Ok(t) {
+            if thing.name.starts_with("Text - ") { continue }
+            b.lines.push(BookLine { leaf:to.leaf,text:t.text,size:t.size.to_f32(),spacing:t.spacing.to_f32(),anchor:t.anchor,align:t.align,bold:t.bold,rich:t.rich,
+                font:if t.font.file == 0 { t.font.id } else { 0 },color:t.color,names:name.starts_with("TrTextMesh - Building"),place:here,source:part.id,gate:to.gate,part:to.part,link:to.link })
+        } else if class == 114 {
+            match book_script(b.m.store,mut w,bytes) {
+                "SelectPageNumber" => { turn = (try forest.unity.turning(bytes)).ok() }
+                "CreateGui" => { if (try forest.unity.script_number(bytes)) is .Ok(k) { touch = .Some(Touch.Build { kind:k }) } }
+                "SurvivalBookArmorNibble" => { if (try forest.unity.script_number(bytes)) is .Ok(k) { nibble = k.to_u32() } }
+                _ => {}
+            }
+        }
+    }
+    let tab = false
+    if turn is .Some(t) {
+        tab = t.tab || t.index
+        if t.page != 0 { touch = .Some(Touch.Turn { leaf:NOWHERE }) }
+    }
+    let mine = NOWHERE
+    if touch is .Some(what) { if box is .Some(k) {
+        mine = b.taps.len().to_u32()
+        let shift = if from.tab == NOWHERE { be.core.Vec3.ZERO } else { parent.rotate(xyz(node.place.position)) }
+        b.taps.push(Tap { leaf:to.leaf,touch:what,tab,index:if turn is .Some(t) { t.index } else { false },way:way_of(name),mark:NOWHERE,holder:from.tab,shift,place:here,
+            middle:xyz(k.middle),half:xyz(k.size).scale(0.5),part:to.part })
+        if way_of(name) != 0 { to.link = mine }
+        if tab { to.tab = mine }
+        if turn is .Some(t) { w.goals.push((mine.to_u64(),t.page)) }
+    } }
+    for r in drawn {
+        if mesh == 0 || r.materials.is_empty() || r.materials[0].file != 0 { continue }
+        let coat = r.materials[0].id
+        let mark = mine != NOWHERE && !page && !tab
+        if mark || mesh == PLANE || mesh == QUAD {
+            if !mark && !r.on { continue }
+            if mark { b.taps[mine.to_u64()].mark = b.sheets.len().to_u32() }
+            // What lies in a bar is placed when it's drawn: the bar's own place, its length, then `rest`.
+            b.sheets.push(BookSheet { leaf:to.leaf,mesh,coat,place:if to.bar == NOWHERE { here } else { to.frame },rest,bar:to.bar,nibble,mark,gate:to.gate,part:to.part })
+        } else if r.on {
+            // A bookmark's picture is its own view, and so is what comes and goes; the rest belongs to its page.
+            let view = if to.tab != NOWHERE { PAGE_VIEWS+to.tab } else if to.part != NOWHERE { PART_VIEWS+to.part } else { to.leaf }
+            b.m.pieces.push(Piece { view,mesh,coats:[coat],lit:0,place:here,movers:[] })
+        }
+    }
+    to.pages = name == "Pages"
+    for child in node.children { book_node(mut b,mut w,child.id,here,to) }
+}
+
+fn book_script(s:Store,mut w:BookWalk,b:[u8]) -> str needs { std.sys.Fs } {
+    let .Ok(script) = (try forest.unity.script_of(b)) else { return "" }
+    if script.file != 0 { return "" }
+    if w.kinds.lookup(script.id) is .Some(k) { return k }
+    let name = forest.unity.script_name(grab(s,script.id)) ?? ""
+    w.kinds.insert(script.id,name.clone())
+    name
+}
+
+const BOOK_LAYER:u64 = 22
+
+/// The whole book except its pictures, which load with the pages that show them.
+pub fn open_book(data:str) -> Option<BookScene> needs { std.sys.Fs } {
+    let .Some(store) = open_store(data,GAME_ASSETS) else { return .None }
+    keep_tail(mut store)
+    let .Ok(file) = (try std.sys.Fs.read_regular_bounded_nofollow("$data/../lang/English.json",16777216)) else { return .None }
+    let w = BookWalk { words:forest.unity.phrases(std.text.from_utf8_slice(file.view_of()) ?? "") }
+    let root:u64 = 0
+    let labels = Map.new<u64,forest.unity.Wording>()
+    let gauges:Vec<forest.unity.Gauge> = []
+    let eye:u64 = 0
+    let story = StoryPages {}
+    for id in store.at.spots.keys_view() {
+        let class = class_in(store,id)
+        if class == 1 {
+            let .Ok(t) = (try forest.unity.thing(grab(store,id))) else { continue }
+            if t.name == "SurvivalBook" && t.layer == BOOK_LAYER && !t.parts.is_empty() { root = t.parts[0].id }
+        } else if class == 114 {
+            let b = grab(store,id)
+            match book_script(store,mut w,b) {
+                "UiTranslationTextMesh" | "UiTranslationTextMeshDyn" => { if (try forest.unity.wording(b)) is .Ok(l) { labels.insert(l.text,l) } }
+                "SurvivalBookStats" => { if (try forest.unity.gauges(b)) is .Ok(g) { gauges = g } }
+                kind => { let _ = story_script(mut story,kind,b) }
+            }
+        }
+    }
+    let .Ok(top) = (try forest.unity.limb(grab(store,root))) else { return .None }
+    for k in 0..gauges.len() {
+        // Trends and sicknesses show only while they're true.
+        if gauges[k].thing != 0 { w.gates.insert(gauges[k].thing,k.to_u32()) }
+        if (k == GAUGE_SICK || k == GAUGE_INFECTED) && (try forest.unity.owner_of(grab(store,gauges[k].text))) is .Ok(o) { w.gates.insert(o,k.to_u32()) }
+        if gauges[k].bar != 0 { w.bars.insert(gauges[k].bar,k.to_u32()) }
+    }
+    let none = be.core.Vec3.ZERO
+    // Lit from over the reader's shoulder, and by the book's own two lamps.
+    let m = MatScene { store,wide:mat_aim(be.core.Float4x4.IDENTITY,60.0),narrow:none,sun:none,sunlight:none,catalog:forest.rules.Catalog { items:[],recipes:[],tips:[],starting:[] } }
+    m.shapes.insert(QUAD,quad())
+    m.shapes.insert(PLANE,plane())
+    let b = BookScene { m,leaves:[],taps:[],sheets:[],lines:[],fonts:[],gauges,good:w.words.lookup("BOOK_FEELING_GOOD") ?? "GOOD",story }
+    name_parts(mut b)
+    for key in STORY_WORDS { b.story.words.insert(key.clone(),w.words.lookup(key) ?? "") }
+    for g in mut b.gauges { if g.feeling != "" { g.feeling = w.words.lookup(g.feeling) ?? "" } }
+    let here = local_matrix(top.place)
+    for child in top.children {
+        if book_view(mut b.m,child.id,here) { eye = child.id }
+        book_node(mut b,mut w,child.id,here,Branch {})
+    }
+    if eye == 0 || b.leaves.is_empty() { return .None }
+    open_sheets(mut b,mut w)
+    for (tap,page) in w.goals {
+        for k in 0..b.leaves.len() { if b.leaves[k].thing == page && tap < b.taps.len() { b.taps[tap].touch = Touch.Turn { leaf:k.to_u32() } } }
+    }
+    for l in mut b.lines {
+        if labels.get_view(l.source) is .Some(t) {
+            // While the effigies are still shut, the page before the to-do list is the one with signals.
+            let key:str = if t.key == "BOOK_EFIGYS" { "BOOK_SIGNALS" } else { t.key.clone() }
+            if w.words.lookup(key) is .Some(text) { l.text = text }
+            if t.caps { l.text = l.text.upper() }
+        }
+        l.text = l.text.replace("\r","")
+        let known = false
+        for f in b.fonts { known = known || f.id == l.font }
+        if known || l.font == 0 { continue }
+        let .Ok(f) = (try forest.unity.typeface(grab(b.m.store,l.font))) else { continue }
+        b.fonts.push(BookFont { id:l.font,points:f.points.to_f32(),line:f.line.to_f32(),ascent:f.ascent.to_f32(),file:f.file })
+    }
+    b.m.sun = b.m.wide.ahead
+    b.m.sunlight = be.core.Vec3.splat(0.7)
+    .Some(b)
+}
+
+// The prefab keeps a camera that looks straight at the open book, switched off, and the lamps that light its pages.
+fn book_view(mut m:MatScene,limb_id:u64,parent:be.core.Float4x4) -> bool needs { std.sys.Fs } {
+    let .Ok(n) = (try forest.unity.limb(grab(m.store,limb_id))) else { return false }
+    let .Ok(t) = (try forest.unity.thing(grab(m.store,n.owner))) else { return false }
+    let place = parent.mul(local_matrix(n.place))
+    let found = false
+    for p in t.parts {
+        let class = class_in(m.store,p.id)
+        let b = grab(m.store,p.id)
+        // The game's camera opens to 70 degrees while the book is up, whatever this one keeps.
+        if class == 20 { m.wide = mat_aim(place,70.0); found = true }
+        if class == 108 && t.active && (try forest.unity.one_lamp(b)) is .Ok(l) {
+            let c = xyz(l.color).scale(l.intensity.to_f32())
+            m.lamps.push(MatGlow { at:place.transform(be.core.Vec3.ZERO),aim:be.core.Vec3.ZERO,color:be.core.Vec3.new(linear(c.x),linear(c.y),linear(c.z)),
+                range:l.range.to_f32(),spot:false,shadow:false,edge:0.0 })
+        }
+    }
+    found
+}
+
+/// A bookmark with nothing to draw or hit, to try the sliding with.
+pub fn plain_tab(leaf:u32,holder:u32) -> Tap {
+    Tap { leaf:EVERY,touch:Touch.Turn { leaf },tab:true,index:false,way:0,mark:NOWHERE,holder,shift:be.core.Vec3.ZERO,place:be.core.Float4x4.IDENTITY,middle:be.core.Vec3.ZERO,half:be.core.Vec3.ZERO }
+}
+
+pub fn leaf_named(b:BookScene,name:str) -> u32 {
+    for k in 0..b.leaves.len() { if b.leaves[k].name == name { return k.to_u32() } }
+    0
+}
+
+/// Where a link leads once shut pages are passed over in the same direction.
+pub fn open_leaf(leaves:Vec<Leaf>,taps:Vec<Tap>,to:u32,way:i32) -> u32 {
+    let at = to
+    for step in 0..leaves.len() {
+        if at == NOWHERE || leaves[at.to_u64()].open { return at }
+        let next = NOWHERE
+        for t in taps { if t.leaf == at && t.way == way && way != 0 { if t.touch is .Turn { leaf } { next = leaf } } }
+        // A shut page's own links aren't read, so the last one leads back to the contents.
+        at = next
+    }
+    NOWHERE
+}
+
+/// The page that turning forwards (1) or back (-1) leads to.
+pub fn next_leaf(b:BookScene,leaf:u32,way:i32) -> u32 {
+    for t in b.taps {
+        if t.leaf != leaf || t.way != way { continue }
+        if t.touch is .Turn { leaf:to } { let k = open_leaf(b.leaves,b.taps,to,way); return if k == NOWHERE { leaf_named(b,"Index") } else { k } }
+    }
+    leaf
+}
+
+const GAUGE_SICK:u64 = 1
+const GAUGE_INFECTED:u64 = 2
+
+/// Calories, both of them: only Hard Survival counts any.
+const GAUGE_CALORIES:u32 = 100
+
+/// Whether a part of the page that belongs to gauge `k` is to be seen.
+fn gauge_shown(k:u32,p:forest.rules.Vitals) -> bool {
+    let trend = forest.rules.calorie_excess(p)
+    match k {
+        1 | 16 => p.harm.queasy, 2 | 12 => p.harm.infected, 5 | 14 => trend > 0.0, 6 => trend == 0.0, 7 | 15 => trend < 0.0,
+        GAUGE_CALORIES => p.mode is .HardSurvival, _ => true
+    }
+}
+
+// With one digit after the point.
+fn tenths(v:f32) -> str { let n = be.core.round(v*10.0).to_u64(); "${n/10}.${n%10}" }
+
+/// What the page about the player says and how long its bars are, 0 to 1: the original's `SurvivalBookStats`. Enemies
+/// aren't counted here yet.
+pub fn gauge_text(k:u64,p:forest.rules.Vitals,good:str,gauges:Vec<forest.unity.Gauge>) -> (str,f32) {
+    let food = forest.rules.stomach(p)
+    let water = 1.0-p.thirst
+    let bar = match k { 17 => food, 18 => water, 19 => p.energy*0.01, 20 => p.stamina*0.01, 21 => p.health*0.01, 22 => forest.rules.frost_share(p), 24 => be.core.saturate(forest.rules.cold_armor(p)), 25 => be.core.saturate(forest.rules.stealth(p)/25.0), _ => 0.0 }
+    if k == 26 {
+        // The worst of what hurts, once it's under half.
+        let worst:f32 = 0.5
+        let say = good.clone()
+        for (i,v) in [(17u64,food),(18u64,water),(21u64,p.health*0.01),(22u64,1.0-forest.rules.frost_share(p))] { if v < worst && i < gauges.len() { worst = v; say = gauges[i].feeling.clone() } }
+        return (say,0.0)
+    }
+    (match k {
+        0 => "${p.rest.days.to_u64()}", 4 => "${p.fit.weight.to_u64()}", 8 => "${p.fit.eaten.to_u64()}", 9 => "${p.fit.burnt.to_u64()}", 10 => "${p.fit.sanity.to_u64()}",
+        11 => tenths(forest.rules.athleticism_shown(p)), 13 => tenths(forest.rules.strength_shown(p)), 23 => "${be.core.round(forest.rules.armor_of(p)).to_u64()}",
+        _ => "${be.core.round(bar*100.0).to_u64()}"
+    },bar)
+}
+
+/// The lines of one page, with the player's numbers filled in.
+pub fn leaf_lines(b:BookScene,leaf:u32,p:forest.rules.Vitals) -> Vec<BookLine> {
+    let out:Vec<BookLine> = []
+    for i in 0..b.lines.len() {
+        let l = b.lines[i]
+        if (l.leaf != leaf && (l.leaf != EVERY || b.leaves[leaf.to_u64()].hand)) || !gauge_shown(l.gate,p) || !part_shown(b.parts,l.part) { continue }
+        let text = link_text(b,i)
+        for k in 0..b.gauges.len() {
+            if b.gauges[k].text != l.source { continue }
+            let open = text.split("{")
+            if open.len() == 2 {
+                let (say,_) = gauge_text(k,p,b.good,b.gauges)
+                let tail = open[1].split("}")
+                text = "${open[0]}$say${if tail.len() > 1 { tail[1].clone() } else { "" }}"
+            }
+        }
+        out.push(BookLine { leaf:l.leaf,text,size:l.size,spacing:l.spacing,anchor:l.anchor,align:l.align,bold:l.bold,rich:l.rich,font:l.font,color:l.color,names:l.names,place:be.core.Float4x4.translate(part_rise(b.parts,l.part)).mul(l.place),source:l.source,gate:l.gate })
+    }
+    out
+}
+
+test "shut pages are passed over the way they're met" {
+    let leaves:Vec<Leaf> = []
+    for (name,open) in [("Index",true),("A",true),("B",false),("C",false),("D",true)] { leaves.push(Leaf { thing:1,name:"$name",open }) }
+    let taps:Vec<Tap> = []
+    for (leaf,to,way) in [(1u32,2u32,1i32),(2u32,3u32,1i32),(3u32,4u32,1i32),(3u32,2u32,-1i32),(2u32,1u32,-1i32)] {
+        taps.push(Tap { leaf,touch:Touch.Turn { leaf:to },tab:false,index:false,way,mark:NOWHERE,holder:NOWHERE,shift:be.core.Vec3.ZERO,place:be.core.Float4x4.IDENTITY,middle:be.core.Vec3.ZERO,half:be.core.Vec3.ZERO })
+    }
+    assert open_leaf(leaves,taps,2,1) == 4 && open_leaf(leaves,taps,3,-1) == 1 && open_leaf(leaves,taps,1,1) == 1
+    assert open_leaf(leaves,taps,2,0) == NOWHERE && open_leaf(leaves,taps,NOWHERE,1) == NOWHERE
+}
+
+test "the page about the player says what hurts most" {
+    let g:Vec<forest.unity.Gauge> = []
+    for k in 0..forest.unity.GAUGES { g.push(forest.unity.Gauge { thing:0,bar:0,text:0,feeling:"F$k" }) }
+    let p = forest.rules.Vitals { fullness:0.6,thirst:0.55,health:90.0 }
+    forest.rules.wear(mut p,.Bone)
+    assert gauge_text(26,p,"GOOD",g).0 == "F18" && gauge_text(17,p,"GOOD",g).0 == "50" && gauge_text(23,p,"GOOD",g).0 == "40"
+    p.thirst = 0.0
+    p.fullness = 0.7
+    assert gauge_text(26,p,"GOOD",g).0 == "GOOD" && gauge_text(18,p,"GOOD",g).1 == 1.0 && gauge_text(4,p,"",g).0 == "205" && gauge_text(13,p,"",g).0 == "20.0"
+    p.fullness = 0.1
+    assert gauge_text(26,p,"GOOD",g).0 == "F17" && gauge_text(17,p,"GOOD",g).1 == 0.0
+    p.fullness = 1.0
+    p.chill.frost = 0.4
+    p.rest.days = 3.9
+    p.fit.ran = 3000.0
+    assert gauge_text(26,p,"GOOD",g).0 == "F22" && gauge_text(0,p,"",g).0 == "3" && gauge_text(11,p,"",g).0 == "24.0"
+}
+
+test "sicknesses and trends show only while they're true, and calories only in Hard Survival" {
+    let p = forest.rules.Vitals {}
+    assert !gauge_shown(1,p) && !gauge_shown(12,p) && gauge_shown(6,p) && !gauge_shown(5,p) && !gauge_shown(GAUGE_CALORIES,p) && gauge_shown(NOWHERE,p)
+    p = forest.rules.Vitals { mode:.HardSurvival,harm:forest.rules.Harm { queasy:true },fit:forest.rules.Fitness { eaten:50.0,burnt:70.0 } }
+    assert gauge_shown(1,p) && gauge_shown(16,p) && !gauge_shown(2,p) && gauge_shown(7,p) && gauge_shown(15,p) && !gauge_shown(6,p) && gauge_shown(GAUGE_CALORIES,p)
+}

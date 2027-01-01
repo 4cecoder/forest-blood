@@ -1,0 +1,18 @@
+namespace forest.rules
+
+// Swinging what is in the hand.
+
+/// How many times faster than recorded a swing plays, fresh or tired (weaponInfo.setupHeldWeapon).
+pub fn swing_rate(w:forest.unity.Weapon,tired:bool) -> f32 {
+    let fresh = be.core.clamp(w.speed,0.01,20.0)/20.0
+    0.5+(if tired { fresh*w.tired/10.0 } else { fresh })
+}
+
+test "a light weapon swings faster than a heavy one, and tiredness slows both" {
+    let w = forest.unity.Weapon { damage:2.0,smash:8.0,speed:8.0,tired:4.0,drain:4.0,reach:1.0,bite:0.0,through:0.45 }
+    assert be.core.abs(swing_rate(w,false)-0.9) < 0.0001 && be.core.abs(swing_rate(w,true)-0.66) < 0.0001
+    w.speed = 50.0
+    assert swing_rate(w,false) == 1.5
+    w.speed = 0.0
+    assert swing_rate(w,false) < 0.51 && swing_rate(w,true) >= 0.5
+}

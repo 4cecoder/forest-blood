@@ -1,0 +1,88 @@
+namespace viewer
+
+// The actions that keys can be given to, as the original's key-binding screen lists them, and the names of keys.
+
+struct Action { name:str, label:str, column:u64, y:f32 }
+
+const ACT_INVENTORY:u64 = 0
+const ACT_BOOK:u64 = 1
+const ACT_AHEAD:u64 = 2
+const ACT_BACK:u64 = 3
+const ACT_LEFT:u64 = 4
+const ACT_RIGHT:u64 = 5
+const ACT_JUMP:u64 = 6
+const ACT_RUN:u64 = 7
+const ACT_CROUCH:u64 = 8
+const ACT_TAKE:u64 = 9
+const ACT_REST:u64 = 11
+const ACT_SAVE:u64 = 12
+const ACT_LIGHTER:u64 = 13
+const ACT_CRAFT:u64 = 14
+const ACT_ROTATE:u64 = 22
+const ACT_BUILD:u64 = 23
+
+const KEY_COLUMNS:[f32;3] = [-183.0,202.0,587.0]
+
+/// Actions that do something. The rest keep their keys for the day they do.
+fn works(action:u64) -> bool { action == ACT_INVENTORY || action == ACT_BOOK || (action >= ACT_AHEAD && action <= ACT_TAKE) || action == ACT_REST || action == ACT_LIGHTER || action == ACT_CRAFT || action == ACT_ROTATE || action == ACT_BUILD || action == ACT_SAVE }
+
+fn actions() -> Vec<Action> {
+    let rows:[(str,u64,f32);25] = [("INVENTORY",0,149.0),("SURVIVAL GUIDE",0,99.0),("    FORWARD",0,1.0),("    BACKWARD",0,-49.0),
+        ("    LEFT",0,-99.0),("    RIGHT",0,-149.0),("JUMP",0,-199.0),("RUN",0,-249.0),("CROUCH",0,-299.0),
+        ("TAKE",1,149.0),("DROP",1,99.0),("REST",1,49.0),("SAVE",1,-1.0),("LIGHTER",1,-51.0),("CRAFT",1,-101.0),("UTILITY",1,-151.0),
+        ("MAP",1,-201.0),("WALKY TALKY",1,-251.0),("ITEM SLOT 1",2,149.0),("ITEM SLOT 2",2,99.0),("ITEM SLOT 3",2,49.0),
+        ("ITEM SLOT 4",2,-1.0),("ROTATE",2,-99.0),("BUILD",2,-149.0),("PLAYER LIST",2,-247.0)]
+    [Action { name:r.0.trim(),label:r.0.clone(),column:r.1,y:r.2 } for r in rows]
+}
+
+fn key_name(sym:u32) -> str {
+    let s = sym.to_u64()
+    if s >= 0x61 && s <= 0x7a { return one_char(s-32) }
+    if s > 0x20 && s < 0x7f { return one_char(s) }
+    if s >= 0xffbe && s <= 0xffc9 { return "F${s-0xffbd}" }
+    if s >= 0xffb0 && s <= 0xffb9 { return "KEYPAD ${s-0xffb0}" }
+    match s {
+        0 => "", 0x20 => "SPACE", 0xff08 => "BACKSPACE", 0xff09 => "TAB", 0xff0d => "RETURN", 0xff13 => "PAUSE",
+        0xff50 => "HOME", 0xff51 => "LEFT ARROW", 0xff52 => "UP ARROW", 0xff53 => "RIGHT ARROW", 0xff54 => "DOWN ARROW",
+        0xff55 => "PAGE UP", 0xff56 => "PAGE DOWN", 0xff57 => "END", 0xff63 => "INSERT", 0xffff => "DELETE",
+        0xff8d => "KEYPAD ENTER", 0xffaa => "KEYPAD *", 0xffab => "KEYPAD +", 0xffad => "KEYPAD -", 0xffaf => "KEYPAD /",
+        0xffe1 => "LEFT SHIFT", 0xffe2 => "RIGHT SHIFT", 0xffe3 => "LEFT CONTROL", 0xffe4 => "RIGHT CONTROL",
+        0xffe5 => "CAPS LOCK", 0xffe9 => "LEFT ALT", 0xffea => "RIGHT ALT", _ => "KEY $s"
+    }
+}
+
+priv fn one_char(s:u64) -> str {
+    let b:[u8;1] = [s.to_u8()]
+    std.text.from_utf8_slice(b[0..1]) ?? ""
+}
+
+/// Keys that are often held with others, so they are only taken once held alone for a moment.
+fn is_modifier(sym:u64) -> bool { sym >= 0xffe1 && sym <= 0xffee && sym != 0xffe5 }
+
+/// Names of the other actions that have this key already.
+fn clashes(keys:Vec<u32>,action:u64,sym:u32) -> str {
+    let out = ""
+    if sym == 0 { return out }
+    let all = actions()
+    for i in 0..keys.len() { if i != action && keys[i] == sym { out = if out == "" { all[i].name.clone() } else { "$out, ${all[i].name}" } } }
+    out
+}
+
+fn give_key(mut keys:Vec<u32>,action:u64,sym:u32,alone:bool) {
+    if alone && sym != 0 { for i in 0..keys.len() { if keys[i] == sym { keys[i] = 0 } } }
+    keys[action] = sym
+}
+
+test "every action has a default key with a name, and a clash is found, kept or taken over" {
+    let keys = forest.host.default_keys()
+    let all = actions()
+    assert all.len() == forest.host.ACTIONS && keys.len() == all.len()
+    for k in keys { assert key_name(k) != "" && !key_name(k).starts_with("KEY ") }
+    assert key_name(keys[ACT_RUN]) == "LEFT SHIFT" && key_name(keys[ACT_JUMP]) == "SPACE" && key_name(0xffbe) == "F1" && key_name(0x31) == "1"
+    assert all[ACT_SAVE].name == "SAVE" && all[ACT_CROUCH].name == "CROUCH" && all[ACT_INVENTORY].name == "INVENTORY" && all[ACT_RIGHT].name == "RIGHT"
+    assert clashes(keys,ACT_JUMP,0x77) == "FORWARD" && clashes(keys,ACT_JUMP,0x63) == "SAVE, CRAFT" && clashes(keys,ACT_AHEAD,0x77) == "" && clashes(keys,ACT_JUMP,0) == ""
+    give_key(mut keys,ACT_JUMP,0x77,false)
+    assert keys[ACT_JUMP] == 0x77 && keys[ACT_AHEAD] == 0x77
+    give_key(mut keys,ACT_RUN,0x77,true)
+    assert keys[ACT_RUN] == 0x77 && keys[ACT_JUMP] == 0 && keys[ACT_AHEAD] == 0
+}

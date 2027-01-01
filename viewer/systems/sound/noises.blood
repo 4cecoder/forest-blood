@@ -1,0 +1,197 @@
+namespace viewer
+
+// What the open world sounds like from where the player stands: the level's own places, ten trees in the wind, and the
+// player's feet and breath. Which sound when is in rules/sound.
+
+struct Noises {
+    wind:forest.rules.Wind = forest.rules.Wind {}, ear:forest.host.Ear = forest.host.Ear {},
+    /// One per place of the level: how far it's heard, whether it's on, and where its source is now.
+    reach:Vec<f32> = [], on:Vec<bool> = [], at:Vec<be.core.Vec3> = [], heard:u64 = 0,
+    /// Trees near enough to matter, where that was found out, and the one that each of the wind's sources sits in.
+    near:Vec<be.core.Vec3> = [], near_from:be.core.Vec3 = be.core.Vec3.ZERO, sit:Vec<Option<be.core.Vec3>> = [],
+    places_in:f32 = 0.0, trees_in:f32 = 0.0,
+    stride:forest.rules.Stride = forest.rules.Stride {}, feet:be.core.Vec3 = be.core.Vec3.ZERO, fall:f32 = 0.0, aloft:bool = false, jumped:f32 = 9.0, puffed:bool = false,
+    steps:u64 = 0, under:str = ""
+}
+
+/// Seconds between two looks at the places, and at the trees (`TreeWindSfx` looks as often).
+const PLACES_EVERY:f32 = 0.1
+const TREES_EVERY:f32 = 0.25
+/// Trees further than this from where they were last counted are left out; counted again after a walk of NEAR_AGAIN.
+const NEAR_TREES:f32 = 90.0
+const NEAR_AGAIN:f32 = 12.0
+/// Between two shouts when jumping (`PlayerSfx`).
+const SHOUT_APART:f32 = 0.3333
+/// Out of breath (`PlayerStats`).
+const PUFFED:f32 = 10.0
+/// The land's snow in level 2: `_SnowStartHeight` and `_SnowFadeLength`.
+const SNOW_FROM:f32 = 153.94
+const SNOW_FADE:f32 = 20.0
+/// Feet this far above the land stand on something else.
+const OFF_LAND:f32 = 0.6
+
+/// `dt` seconds have passed.
+fn step_noises(mut ui:Ui,mut g:Game,dt:f32) {
+    if ui.sound.post == 0 || dt <= 0.0 { return }
+    let n = if std.mem.take(mut ui.sound.world) is .Some(n) { n } else { begin_noises(mut ui,g) }
+    let eye = g.session.eye
+    let wind = forest.rules.blow(mut n.wind,g.run.site,eye.pos.y,dt)
+    let ear = forest.host.Ear { at:eye.pos,right:be.core.Vec3.new(be.core.cos(eye.yaw),0.0,-be.core.sin(eye.yaw)),hour:forest.host.hour_of(g.run.time),wind }
+    if ear.at != n.ear.at || ear.right != n.ear.right || be.core.abs(ear.wind-n.ear.wind) > 0.01 || be.core.abs(ear.hour-n.ear.hour) > 0.02 {
+        n.ear = ear
+        order(mut ui,.Listen { ear })
+    }
+    if ui.cards.len() > 0 {
+        n.places_in -= dt
+        if n.places_in <= 0.0 {
+            n.places_in = PLACES_EVERY
+            step_places(mut ui,mut n,g.run.time)
+        }
+        n.trees_in -= dt
+        if n.trees_in <= 0.0 {
+            n.trees_in = TREES_EVERY
+            step_trees(mut ui,mut n)
+        }
+    }
+    step_feet(mut ui,mut n,g,dt)
+    ui.sound.world = .Some(n)
+}
+
+fn begin_noises(mut ui:Ui,g:Game) -> Noises {
+    order(mut ui,.Clear)
+    order(mut ui,.Hush { on:false })
+    Noises { feet:forest.host.feet(g.session) }
+}
+
+// The mixer may still be reading its banks when a game begins. Until it says how far things are heard, none of them is.
+fn learn_reaches(mut ui:Ui,mut n:Noises) -> bool {
+    if ui.sound.reach.is_empty() { ui.sound.reach = forest.host.take_reaches(ui.sound.post) }
+    if ui.sound.reach.is_empty() { return false }
+    let all:view forest.host.SoundPlaces = ui.cards[0].out.sounds
+    if n.reach.len() == all.all.len() { return true }
+    let known = Map.new<str,f32>()
+    for r in ui.sound.reach { known.insert(r.0.clone(),r.1) }
+    for p in all.all {
+        n.reach.push(known.lookup(p.path) ?? 0.0)
+        n.on.push(false)
+        n.at.push(be.core.Vec3.ZERO)
+    }
+    true
+}
+
+fn step_places(mut ui:Ui,mut n:Noises,time:f32) {
+    if !learn_reaches(mut ui,mut n) { return }
+    n.heard = 0
+    for i in 0..n.reach.len() {
+        if n.reach[i] <= 0.0 { continue }
+        let (at,along,inside) = place_source(ui.cards[0].out.sounds.all[i],n.ear.at)
+        let p:view forest.host.SoundPlace = ui.cards[0].out.sounds.all[i]
+        let tag = PLACE_TAG+i
+        let on = forest.host.in_hours(p.hours,time) && forest.rules.place_sounds(n.on[i],at.sub(n.ear.at).length(),n.reach[i])
+        let was = n.on[i]
+        n.on[i] = on
+        if !on {
+            if was { order(mut ui,.Stop { tag,fade:true }) }
+            continue
+        }
+        n.heard += 1
+        let values:Vec<(str,f32)> = []
+        if !inside { for v in p.values { values.push((v.0.clone(),forest.rules.value_along(v.1,along))) } }
+        let path = p.path.clone()
+        let speed = p.speed
+        if !was {
+            n.at[i] = at
+            order(mut ui,.Play { tag,path,place:.Some(at),values,over:false })
+            continue
+        }
+        // The original's sources run along their line, no faster than this.
+        let to = if speed > 0.0 { forest.rules.follow_place(n.at[i],at,speed*PLACES_EVERY) } else { at }
+        if to != n.at[i] {
+            n.at[i] = to
+            order(mut ui,.Move { tag,place:to })
+            for v in values { order(mut ui,.Set { tag,name:v.0.clone(),value:v.1 }) }
+        }
+    }
+}
+
+/// Where a place is heard from, how far along its line that is, and whether the player is inside its area.
+fn place_source(p:forest.host.SoundPlace,ear:be.core.Vec3) -> (be.core.Vec3,f32,bool) {
+    if p.at.len() == 1 { return (p.at[0],0.0,false) }
+    if p.area && forest.rules.over_area(p.at,ear) { return (be.core.Vec3.new(ear.x,p.at[0].y,ear.z),0.0,true) }
+    let (at,along) = forest.rules.nearest_on_line(p.at,p.round,ear)
+    (at,along,false)
+}
+
+fn step_trees(mut ui:Ui,mut n:Noises) {
+    let ear = n.ear.at
+    if n.near.is_empty() || ear.sub(n.near_from).length() > NEAR_AGAIN {
+        n.near_from = ear
+        n.near.clear()
+        for t in ui.cards[0].out.sounds.trees { if t.sub(ear).length() < NEAR_TREES { n.near.push(t) } }
+    }
+    let want:Vec<be.core.Vec3> = [n.near[i] for i in forest.rules.rustling(n.near,ear)]
+    // A tree that goes on being heard keeps its source, so that its wind isn't cut.
+    for k in 0..n.sit.len() {
+        let .Some(t) = n.sit[k] else { continue }
+        let kept = false
+        for i in 0..want.len() { if want[i] == t {
+            let _ = want.swap_remove(i) ?? t
+            kept = true
+            break
+        } }
+        if !kept {
+            n.sit[k] = .None
+            order(mut ui,.Stop { tag:TREE_TAG+k,fade:true })
+        }
+    }
+    for t in want {
+        let k:u64 = 0
+        while k < n.sit.len() && n.sit[k].is_some() { k += 1 }
+        if k == n.sit.len() { n.sit.push(.Some(t)) } else { n.sit[k] = .Some(t) }
+        order(mut ui,.Play { tag:TREE_TAG+k,path:"event:/ambient/wind/wind_trees",place:.Some(t),values:[("size",1.0)],over:false })
+    }
+}
+
+/// What the player stands on. The wreck's floor is metal; things on the land that aren't land are taken for rock.
+fn ground_under(ui:Ui,n:Noises,feet:be.core.Vec3) -> forest.rules.Underfoot {
+    if ui.cards.is_empty() { return .Default }
+    let o:view forest.host.Outdoors = ui.cards[0].out
+    if forest.host.wreck_floor(o,feet).is_some() { return .Metal }
+    let .Some(y) = forest.host.ground_height(o.land,feet.x,feet.z) else { return .Rock }
+    if feet.y > y+OFF_LAND { return .Rock }
+    let e = forest.host.ground_height(o.land,feet.x+1.0,feet.z) ?? y
+    let s = forest.host.ground_height(o.land,feet.x,feet.z+1.0) ?? y
+    let up = 1.0/std.f32.sqrt(1.0+(e-y)*(e-y)+(s-y)*(s-y))
+    if forest.rules.snowed(feet.z,feet.y,up,SNOW_FROM,SNOW_FADE,forest.rules.chance(n.steps,7)) { return .Snow }
+    forest.host.ground_kind(o.sounds,o.land,feet.x,feet.z)
+}
+
+fn step_feet(mut ui:Ui,mut n:Noises,g:Game,dt:f32) {
+    let feet = forest.host.feet(g.session)
+    let d = feet.sub(n.feet)
+    n.feet = feet
+    let grounded = forest.host.on_ground(g.session)
+    let speed = std.f32.sqrt(d.x*d.x+d.z*d.z)/dt
+    n.jumped += dt
+    if !grounded && !n.aloft && d.y > 0.0 && n.jumped >= SHOUT_APART {
+        n.jumped = 0.0
+        play_once(mut ui,"event:/player/player_vox/jump_vox",[],false)
+    }
+    let fell = n.fall
+    n.fall = if grounded { 0.0 } else { be.core.max(-d.y/dt,0.0) }
+    n.aloft = !grounded
+    let what = forest.rules.stride(mut n.stride,if speed > 0.05 { speed } else { 0.0 },grounded,dt)
+    if what != .None {
+        let ground = ground_under(ui,n,feet)
+        n.steps += 1
+        n.under = bare_name("$ground")
+        let pace = forest.host.step_pace(speed)
+        if what == .Land {
+            play_once(mut ui,forest.rules.land_event(ground,false),[("speed",pace)],false)
+            play_once(mut ui,"event:/player/player_vox/player_land",[("fall",forest.rules.land_cry(fell))],false)
+        } else { play_once(mut ui,forest.rules.step_event(ground),[("speed",pace),("depth",0.0),("gore",0.0)],false) }
+    }
+    let tired = g.vitals.stamina <= PUFFED
+    if tired && !n.puffed { order(mut ui,.Play { tag:BREATH_TAG,path:"event:/player/foley/breathing/breathe_exert",place:.None,values:[],over:false }) }
+    n.puffed = tired
+}

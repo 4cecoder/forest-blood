@@ -1,0 +1,64 @@
+namespace forest.unity
+
+// The facts of a lake's material, `The Forest/Water`. Names are the shader's own.
+
+pub struct WaterSkin { pub cube:Link, pub fog:Link, pub waves:[Link;2], pub local:bool, pub numbers:[f64;19], pub lists:[[f64;4];12] }
+
+/// Numbers and lists of four that a lake's picture is worked out from, in the order that the viewer's shader has them.
+pub const WATER_NUMBERS:[str;19] = ["FogDensity","FogPower","FogBlend","CameraRefractionDistortion","CameraReflectionStrength","FresnelPower","FresnelBias","SpecularPower",
+    "CameraRefractionScale","CameraReflectionCubemapScale","CameraReflectionCubemapDistortion","DetailDistance","DetailMaxMipMap","WavesNormalmapBump1","WavesNormalmapBump2",
+    "WavesCount","WavesSlots","TerrainResolution","SystemTime"]
+pub const WATER_LISTS:[str;12] = ["WavesTiling1","WavesRotation1","WavesSpeed1","WavesBump1","WavesTiling2","WavesRotation2","WavesSpeed2","WavesBump2",
+    "CameraReflectionLighting","TerrainPosition","SpecularColor","CameraRefractionColor"]
+
+/// None when the material is no lake's.
+pub fn water_skin(b:[u8],entry:Entry) -> Option<WaterSkin> fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if b.len() < 20 || b[16] > 1 || entry.class_id != 21 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16] == 1 }
+    let none = Link { file:0,path:"0" }
+    aligned_text(b,mut c)?
+    advance(mut c,12)?
+    let out = WaterSkin { cube:none.clone(),fog:none.clone(),waves:[none.clone(),none],local:aligned_text(b,mut c)?.contains("TERRAIN_MAPPING_LOCAL"),numbers:[0.0;19],lists:[[0.0,0.0,0.0,0.0];12] }
+    advance(mut c,12)?
+    for i in 0..material_count(b,mut c,8)?*2 { aligned_text(b,mut c)? }
+    for i in 0..material_count(b,mut c,4)? { aligned_text(b,mut c)? }
+    for i in 0..material_count(b,mut c,32)? {
+        let key = aligned_text(b,mut c)?
+        let to = link(b,mut c)?
+        advance(mut c,16)?
+        match key { "CameraReflectionCubemap" => { out.cube = to }, "TerrainFog" => { out.fog = to }, "WavesNormalmap1" => { out.waves[0] = to }, "WavesNormalmap2" => { out.waves[1] = to }, _ => {} }
+    }
+    for i in 0..material_count(b,mut c,8)? {
+        let key = aligned_text(b,mut c)?
+        let value = vector(b,mut c,1)?
+        for k in 0..WATER_NUMBERS.len() { if WATER_NUMBERS[k] == key { out.numbers[k] = value[0] } }
+    }
+    for i in 0..material_count(b,mut c,20)? {
+        let key = aligned_text(b,mut c)?
+        let value = vector(b,mut c,4)?
+        for k in 0..WATER_LISTS.len() { if WATER_LISTS[k] == key { out.lists[k] = [value[0],value[1],value[2],value[3]] } }
+    }
+    if out.cube.path == "0" || out.fog.path == "0" { .None } else { .Some(out) }
+}
+
+test "a lake's material gives its pictures, numbers and lists, and a stone's gives none" {
+    let b = Vec.filled<u8>(20,0)
+    push_text(mut b,"Lake")
+    push_word(mut b,0); push_word(mut b,0); push_word(mut b,0)
+    push_text(mut b,"FOAM TERRAIN_MAPPING_LOCAL")
+    for v in [0u32,0u32,0xffffffffu32,0u32,0u32,2u32] { push_word(mut b,v) }
+    for (name,id) in [("CameraReflectionCubemap",7u32),("TerrainFog",9u32)] { push_text(mut b,name); push_word(mut b,0); push_word(mut b,id); for i in 0..5 { push_word(mut b,0) } }
+    push_word(mut b,1); push_text(mut b,"FogPower"); push_word(mut b,0x40000000)
+    push_word(mut b,1); push_text(mut b,"WavesTiling2"); for v in [0x3f800000u32,0u32,0u32,0x40000000u32] { push_word(mut b,v) }
+    let e = Entry { name:"1",class_id:21,flags:0,offset:20,size:b.len()-20 }
+    let .Some(w) = water_skin(b,e)? else { assert false; return }
+    assert w.cube.path == "7" && w.fog.path == "9" && w.local && w.numbers[1] == 2.0 && w.lists[4] == [1.0,0.0,0.0,2.0]
+    let none = Vec.filled<u8>(20,0)
+    push_text(mut none,"Stone")
+    for i in 0..3 { push_word(mut none,0) }
+    push_text(mut none,"")
+    for i in 0..8 { push_word(mut none,0) }
+    e = Entry { name:"2",class_id:21,flags:0,offset:20,size:none.len()-20 }
+    assert water_skin(none,e)?.is_none()
+}

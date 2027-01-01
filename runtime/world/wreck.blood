@@ -1,0 +1,91 @@
+namespace forest.host
+
+// The plane: where it can come to rest, what it clears away and where the player wakes.
+
+/// Where a wreck can come to rest, by the number in its marker's name.
+@derive(Copy)
+pub struct Site { pub at:be.core.Float4x4, pub number:u64 }
+
+/// Bring the wreck to rest on one of the crash sites. Returns where the player's feet are on waking, in the aisle, and
+/// which way they look.
+pub fn crash(mut o:Outdoors,site:u64) -> Option<(be.core.Vec3,f32)> {
+    if o.sites.is_empty() || o.hull.1 == 0 { return .None }
+    let to = o.sites[site%o.sites.len()].at
+    let move_by = to.mul(o.hull_from.inverse())
+    for i in o.hull.0..o.hull.0+o.hull.1 {
+        let at = move_by.mul(o.things[i].at)
+        o.things[i].at = at
+        o.things[i].middle = at.transform(be.core.Vec3.ZERO)
+    }
+    let (firm,walls) = (o.solids.wreck_firm,o.solids.wreck_walls)
+    for i in firm.0..firm.0+firm.1 { o.solids.firm[i].at = move_by.mul(o.solids.firm[i].at) }
+    for i in walls.0..walls.0+walls.1 { o.solids.walls[i].at = move_by.mul(o.solids.walls[i].at) }
+    shift_spots(mut o.props,move_by)
+    for i in 0..o.loose.len() { o.loose[i].at = move_by.mul(o.loose[i].at) }
+    o.hull_from = to
+    clear_path(mut o)
+    // The original's "PlayerPlanePosition", less the 2.35 from the middle of its player to the feet.
+    let ahead = to.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    .Some((to.transform(be.core.Vec3.new(0.0022,0.01,-0.0237)),be.core.atan2(ahead.x,ahead.z)))
+}
+
+// The original's `CrashClearing`: the plants within 15 of five points on the path the hull came along are gone.
+fn clear_path(mut o:Outdoors) {
+    let back = unit(o.hull_from.rotate(be.core.Vec3.new(0.0,0.0,-1.0)))
+    let from = o.hull_from.transform(be.core.Vec3.new(0.0,0.07,0.267))
+    for step in 0..5 {
+        let p = from.add(back.scale(14.0*step.to_f32()))
+        let .Some(y) = ground_height(o.land,p.x,p.z) else { continue }
+        let on = be.core.Vec3.new(p.x,y,p.z)
+        for i in o.hull.0+o.hull.1..o.things.len() {
+            if o.things[i].middle.sub(on).length() < 15.0 { o.things[i].models = [-1,-1,-1,-1] }
+        }
+    }
+}
+
+/// The height of the cabin's floor at `p`, when that is in the cabin. The sizes are those of the original's floor.
+pub fn wreck_floor(o:Outdoors,p:be.core.Vec3) -> Option<f32> {
+    if o.hull.1 == 0 { return .None }
+    let q = o.hull_from.inverse().transform(p)
+    if be.core.abs(q.x+0.003) > 0.057 || be.core.abs(q.z-0.016) > 0.143 || q.y < -0.02 || q.y > 0.07 { return .None }
+    // The floor leans with the hull: find its height straight above or below p.
+    let up = o.hull_from.rotate(be.core.Vec3.new(0.0,1.0,0.0))
+    let on = o.hull_from.transform(be.core.Vec3.new(q.x,0.007,q.z))
+    .Some(on.y+((on.x-p.x)*up.x+(on.z-p.z)*up.z)/up.y)
+}
+
+/// The GameObject of the original's `savedHullPrefab`.
+const WRECK:str = "3481"
+
+// The wreck the original puts down when a saved game is opened: the cabin after the crash, without what only the flight needs.
+fn place_wreck(s:Stock,mut w:Work,casts:Vec<Option<Cast>>) fails { std.Malformed } {
+    let .Some(k) = s.names.lookup("sharedassets2.assets") else { return }
+    let .Some(c) = casts[k] else { return }
+    let .Some(root) = c.owners.lookup(WRECK) else { return }
+    let spans = Map.new<str,(f32,f32)>()
+    group_spans(s,k,c,mut spans)?
+    let all:Vec<u64> = []
+    for i in 0..c.scene.transforms.len() { if under(c,i,root) { all.push(i) } }
+    let first = w.out.things.len()
+    place_fixed(s,mut w,k,c,all,c.live.len(),spans)
+    w.out.hull = (first,w.out.things.len()-first)
+    w.out.hull_from = c.matrices[root]
+    find_loose(s,mut w,k,c,all)?
+    let (firm,walls) = (w.out.solids.firm.len(),w.out.solids.walls.len())
+    add_firm(mut w,c,root,be.core.Float4x4.IDENTITY,.None)
+    w.out.solids.wreck_firm = (firm,w.out.solids.firm.len()-firm)
+    w.out.solids.wreck_walls = (walls,w.out.solids.walls.len()-walls)
+}
+
+// Each marker that is switched on has one child, which lies as the hull will.
+fn find_sites(mut w:Work,c:Cast) {
+    for e in c.scene.entities {
+        let .Ok(tail) = (try e.name.strip_prefix("planecrashPos")) else { continue }
+        let .Some(number) = (try std.num.parse_u64(tail)).ok() else { continue }
+        let .Some(i) = c.owners.lookup(e.id) else { continue }
+        let .Some(rest) = c.children.lookup(c.scene.transforms[i].id) else { continue }
+        if !c.live[i] || rest.is_empty() { continue }
+        w.out.sites.push(Site { at:c.matrices[rest[0]],number })
+    }
+    w.out.sites.sort_by_key(|s| s.number)
+}

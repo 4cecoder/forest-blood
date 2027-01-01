@@ -1,0 +1,97 @@
+namespace forest.unity
+
+fn aligned_text(b: [u8], mut c: Cursor) -> str fails { std.Malformed } {
+    let size = number(b, mut c, 4)?
+    let start = advance(mut c, size)?
+    let text = std.text.from_utf8_slice(b[start..c.pos])?
+    advance(mut c, (4 - size % 4) % 4)?
+    text
+}
+
+@derive(std.Json)
+pub struct Link { pub file: u64, pub path: str }
+
+fn link(b: [u8], mut c: Cursor) -> Link fails { std.Malformed } {
+    let file = number(b, mut c, 4)?
+    let path = path_name(number(b, mut c, 8)?)
+    Link { file, path }
+}
+
+@derive(std.Json)
+struct Entity { id: str, name: str, components: Vec<Link> }
+@derive(std.Json)
+pub struct Transform { pub id: str, pub owner: Link, pub parent: Link, pub rotation: Vec<f64>, pub position: Vec<f64>, pub scale: Vec<f64> }
+@derive(std.Json)
+struct Script { id: str, class_name: str, scope: str, assembly: str }
+@derive(std.Json)
+pub struct MeshFilter { pub id: str, pub owner: Link, pub mesh: Link }
+@derive(std.Json)
+struct Behaviour { id: str, owner: Link, script: Link }
+
+fn vector(b: [u8], mut c: Cursor, count: u64) -> Vec<f64> fails { std.Malformed } {
+    let values = Vec.new<f64>()
+    for i in 0..count {
+        let bits = number(b, mut c, 4)?
+        let x = std.f32.from_bits(bits.to_u32())
+        if !x.is_finite() { fail std.Malformed { at: c.pos } }
+        values.push(x.to_f64())
+    }
+    values
+}
+
+@derive(std.Json)
+pub struct Scene {
+    pub filters: Vec<MeshFilter>
+    entities: Vec<Entity>
+    pub transforms: Vec<Transform>
+    scripts: Vec<Script>
+    behaviours: Vec<Behaviour>
+}
+
+// Player builds only. Preserve external PPtr file indices for later resolution.
+pub fn scene(b: [u8]) -> Scene fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at: 8 } }
+    let result = Scene { filters: [], entities: [], transforms: [], scripts: [], behaviours: [] }
+    let remaining = b.len()
+    for item in dir.entries {
+        if item.size > remaining { fail std.Malformed { at: item.offset } }
+        remaining -= item.size
+        let c = Cursor { pos: item.offset, end: item.offset + item.size, be: b[16] == 1 }
+        let id = item.name.clone()
+        if item.class_id == 33 {
+            let owner = link(b, mut c)?
+            let mesh = link(b, mut c)?
+            result.filters.push(MeshFilter { id, owner, mesh })
+        } else if item.class_id == 1 {
+            let count = number(b, mut c, 4)?
+            let components = Vec.new<Link>()
+            for i in 0..count { components.push(link(b, mut c)?) }
+            advance(mut c, 4)?
+            let name = aligned_text(b, mut c)?
+            result.entities.push(Entity { id, name, components })
+        } else if item.class_id == 4 || item.class_id == 224 {
+            let owner = link(b, mut c)?
+            let rotation = vector(b, mut c, 4)?
+            let position = vector(b, mut c, 3)?
+            let scale = vector(b, mut c, 3)?
+            let children = number(b, mut c, 4)?
+            advance(mut c, children * 12)?
+            let parent = link(b, mut c)?
+            result.transforms.push(Transform { id, owner, parent, rotation, position, scale })
+        } else if item.class_id == 115 {
+            aligned_text(b, mut c)?
+            advance(mut c, 20)?
+            let class_name = aligned_text(b, mut c)?
+            let scope = aligned_text(b, mut c)?
+            let assembly = aligned_text(b, mut c)?
+            result.scripts.push(Script { id, class_name, scope, assembly })
+        } else if item.class_id == 114 {
+            let owner = link(b, mut c)?
+            advance(mut c, 4)?
+            let script = link(b, mut c)?
+            result.behaviours.push(Behaviour { id, owner, script })
+        }
+    }
+    result
+}

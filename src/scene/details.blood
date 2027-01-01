@@ -1,0 +1,87 @@
+namespace forest.unity
+
+// The ground plants painted on a terrain (TerrainData, class 156, Unity 5.6): how many of each kind stand in each cell.
+
+/// One kind of plant. `tints` are the red of the healthy and the dry colour, all that the original's grass shader uses.
+pub struct Detail { pub picture:Link, pub wide:[f64;2], pub tall:[f64;2], pub noise:f64, pub tints:[f64;2], pub mesh:bool }
+
+/// A square of `samples` by `samples` cells. Counts lie kind by kind, each row by row with x running fastest.
+pub struct DetailPatch { pub kinds:(u64,u64), pub counts:u64 }
+
+pub struct Details { pub kinds:Vec<Detail>, pub patches:Vec<DetailPatch>, pub side:u64, pub samples:u64 }
+
+// A list of bytes: where it starts and how long it is. Lists end on a whole word.
+fn byte_list(b:[u8],mut c:Cursor) -> (u64,u64) fails { std.Malformed } {
+    let n = number(b,mut c,4)?
+    let at = advance(mut c,n)?
+    advance(mut c,(4-n%4)%4)?
+    (at,n)
+}
+
+fn short_count(b:[u8],mut c:Cursor,most:u64) -> u64 fails { std.Malformed } {
+    let n = number(b,mut c,4)?
+    if n > most { fail std.Malformed { at:c.pos } }
+    n
+}
+
+pub fn details(b:[u8],entry:Entry) -> Details fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 156 || b.len() < 20 || b[16] != 0 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:false }
+    byte_list(b,mut c)?
+    // The grounds (60 bytes each), and the maps of where each lies.
+    let grounds = short_count(b,mut c,64)?
+    advance(mut c,grounds*60)?
+    let maps = short_count(b,mut c,16)?
+    advance(mut c,maps*12+16)?
+    let out = Details { kinds:[],patches:[],side:0,samples:0 }
+    for i in 0..short_count(b,mut c,65536)? {
+        advance(mut c,24)?
+        let kinds = byte_list(b,mut c)?
+        let counts = byte_list(b,mut c)?
+        out.patches.push(DetailPatch { kinds,counts:counts.0 })
+        if kinds.1 == 0 { if counts.1 != 0 { fail std.Malformed { at:c.pos } }; continue }
+        if out.samples == 0 { for s in [8u64,16u64,32u64,64u64,128u64] { if kinds.1*s*s == counts.1 { out.samples = s } } }
+        if out.samples == 0 || kinds.1*out.samples*out.samples != counts.1 { fail std.Malformed { at:c.pos } }
+    }
+    for i in 0..short_count(b,mut c,64)? {
+        advance(mut c,12)?
+        let picture = link(b,mut c)?
+        let v = vector(b,mut c,14)?
+        advance(mut c,8)?
+        let mesh = number(b,mut c,4)? != 0
+        out.kinds.push(Detail { picture,wide:[v[0],v[1]],tall:[v[2],v[3]],noise:v[4],tints:[v[6],v[10]],mesh })
+    }
+    out.side = number(b,mut c,4)?
+    let samples = number(b,mut c,4)?
+    if out.side*out.side != out.patches.len() || out.samples != 0 && samples != out.samples { fail std.Malformed { at:c.pos } }
+    out.samples = samples
+    for p in out.patches { for k in 0..p.kinds.1 { if b[p.kinds.0+k].to_u64() >= out.kinds.len() { fail std.Malformed { at:p.kinds.0 } } } }
+    out
+}
+
+test "ground plants are read with their kinds and counts, and a count out of step is refused" {
+    let b = Vec.filled<u8>(20,0)
+    push_text(mut b,"Land")
+    // No grounds, no maps, four numbers about them, four patches.
+    for v in [0u32,0u32,0u32,0u32,0u32,0u32,4u32] { push_word(mut b,v) }
+    let odd:u64 = 0
+    for p in 0..4 {
+        for i in 0..6 { push_word(mut b,0x7fc00000) }
+        if p != 2 { push_word(mut b,0); push_word(mut b,0); continue }
+        push_word(mut b,1); push_word(mut b,0)
+        odd = b.len()
+        push_word(mut b,64)
+        for i in 0..16 { push_word(mut b,if i == 1 { 7 } else { 0 }) }
+    }
+    push_word(mut b,1)
+    for v in [0u32,0u32,0u32,0u32,446u32,0u32,0x3f800000u32,0x40000000u32] { push_word(mut b,v) }
+    for i in 0..12 { push_word(mut b,0x3f000000) }
+    for v in [0u32,2u32,0u32,2u32,8u32] { push_word(mut b,v) }
+    let e = Entry { name:"1",class_id:156,flags:0,offset:20,size:b.len()-20 }
+    let d = details(b,e)?
+    assert d.side == 2 && d.samples == 8 && d.kinds.len() == 1 && d.kinds[0].picture.path == "446" && d.kinds[0].wide == [1.0,2.0]
+    assert d.patches[2].kinds.1 == 1 && b[d.patches[2].counts+4] == 7 && d.patches[1].kinds.1 == 0
+    put32(mut b,odd,60)
+    assert (try details(b,e)).is_err()
+}

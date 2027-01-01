@@ -1,0 +1,83 @@
+namespace forest.host
+
+// Plans put down in the world and what became of them, as they are kept in "$base.building.json".
+
+/// Something lying on a fire or hanging on a rack, and for how many seconds it has.
+@derive(Copy, Eq, std.Json)
+pub struct Meal { pub item:u64, pub age:f32 = 0.0 }
+
+/// One plan or building. `at` is its place, which way is up for it, and its turn in degrees; free-form ones have their
+/// points in `ends` instead, three numbers each.
+@derive(Eq, std.Json)
+pub struct Lot {
+    pub kind:u64, pub at:Vec<f32> = [], pub ends:Vec<f32> = [], pub given:Vec<u64> = [], pub done:bool = false,
+    pub flame:forest.rules.Flame = forest.rules.Flame { fuel:0.0 }, pub charred:bool = false,
+    pub meals:Vec<Meal> = [], pub store:u64 = 0, pub water:f32 = 0.0
+}
+
+@derive(std.Json)
+struct LotFile { version:u64, lots:Vec<Lot> }
+const LOT_VERSION:u64 = 1
+const LOT_BYTES:u64 = 4194304
+
+pub fn whole_lot(kind:u64,at:be.core.Vec3,up:be.core.Vec3,yaw:f32) -> Lot { Lot { kind,at:[at.x,at.y,at.z,up.x,up.y,up.z,yaw] } }
+
+pub fn drawn_lot(kind:u64,points:Vec<be.core.Vec3>) -> Lot {
+    let l = Lot { kind }
+    for p in points { l.ends.push(p.x); l.ends.push(p.y); l.ends.push(p.z) }
+    l
+}
+
+pub fn lot_points(l:Lot) -> Vec<be.core.Vec3> { Vec.from_fn(l.ends.len()/3,|i| be.core.Vec3.new(l.ends[i*3],l.ends[i*3+1],l.ends[i*3+2])) }
+
+pub fn lot_matrix(l:Lot) -> be.core.Float4x4 {
+    if l.at.len() != 7 { return be.core.Float4x4.IDENTITY }
+    forest.rules.stand_at(be.core.Vec3.new(l.at[0],l.at[1],l.at[2]),be.core.Vec3.new(l.at[3],l.at[4],l.at[5]),l.at[6])
+}
+
+fn sound_lot(l:Lot) -> bool {
+    for v in l.at { if !v.is_finite() { return false } }
+    for v in l.ends { if !v.is_finite() { return false } }
+    for m in l.meals { if !m.age.is_finite() { return false } }
+    l.flame.fuel.is_finite() && l.flame.wait.is_finite() && l.water.is_finite() && (l.at.len() == 7 && l.ends.is_empty() || l.at.is_empty() && l.ends.len() >= 6 && l.ends.len()%3 == 0)
+}
+
+fn lots_from(text:str) -> Option<Vec<Lot>> {
+    let .Ok(f) = (try std.json.decode<LotFile>(text)) else { return .None }
+    if f.version != LOT_VERSION { return .None }
+    for l in f.lots { if !sound_lot(l) { return .None } }
+    .Some(f.lots)
+}
+
+/// What stands in a saved game. None: there is a file, but it can't be read.
+pub fn read_lots(base:str) -> Option<Vec<Lot>> needs { std.sys.Fs } {
+    let path = "$base.building.json"
+    let .Ok(there) = (try std.sys.Fs.exists(path)) else { return .None }
+    if !there { return .Some([]) }
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow(path,LOT_BYTES)) else { return .None }
+    let .Ok(text) = (try b.into_vec().to_str()) else { return .None }
+    lots_from(text)
+}
+
+pub fn write_lots(base:str,lots:Vec<Lot>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$base.building.json",std.json.encode(LotFile { version:LOT_VERSION,lots:lots.clone() }))?
+}
+
+test "buildings read back as they were kept, and a spoilt or newer file is refused" {
+    let a = whole_lot(60,be.core.Vec3.new(1.5,2.0,-3.0),be.core.Vec3.new(0.0,1.0,0.0),90.0)
+    a.given = [2,7]
+    a.done = true
+    a.flame = forest.rules.Flame { fuel:50.5,lit:true }
+    a.meals = [Meal { item:35,age:3.5 }]
+    let b = drawn_lot(271,[be.core.Vec3.ZERO,be.core.Vec3.new(5.0,0.0,0.0)])
+    let text = std.json.encode(LotFile { version:1,lots:[a.clone(),b.clone()] })
+    let .Some(back) = lots_from(text) else { assert false; return }
+    assert back.len() == 2 && back[0] == a && back[1] == b
+    assert lot_points(back[1])[1].x == 5.0 && lot_matrix(back[0]).c3.x == 1.5
+    assert lots_from("{}").is_none() && lots_from(std.json.encode(LotFile { version:2,lots:[] })).is_none()
+    let spoilt:Vec<Vec<f32>> = [[1.0,2.0],[1.0,1.0,1.0,1.0,1.0,1.0,1.0]]
+    for bad in spoilt {
+        b.ends = bad.clone()
+        assert lots_from(std.json.encode(LotFile { version:1,lots:[b.clone()] })).is_none()
+    }
+}

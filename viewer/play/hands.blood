@@ -1,0 +1,165 @@
+namespace viewer
+
+// What the player's hands are doing during a game on foot: which actions their keys hold down, and how far the mouse
+// has turned the view.
+
+/// Radians of turn for each pixel at a sensitivity of 1: the original's 0.1 degrees times its turning speeds, 5 and 4.
+const TURN_X:f32 = 0.008726646
+const TURN_Y:f32 = 0.006981317
+
+struct Hands {
+    down:[u64;256] = [0;256], held:u64 = 0, fresh:u64 = 0,
+    crouched:bool = false, sprinting:bool = false,
+    /// Where the pointer was last, and whether that place is known.
+    x:i32 = 0, y:i32 = 0, known:bool = false,
+    /// Turn still to be made, right and up, and how fast it is being made.
+    owed:[f32;2] = [0.0;2], rate:[f32;2] = [0.0;2],
+    grabbed:bool = false,
+    /// The mouse button went down since the last step.
+    struck:bool = false,
+    /// The same for the other button.
+    second:bool = false
+}
+
+fn bit(action:u64) -> u64 { 1 << action }
+
+fn holds(h:Hands,action:u64) -> f32 { if h.held & bit(action) != 0 { 1.0 } else { 0.0 } }
+
+fn sense(percent:u64) -> f32 { 0.25+2.75*percent.to_f32()/100.0 }
+
+/// Whether this event presses the key that an action has.
+fn bound(set:forest.host.Settings,action:u64,e:ViewEvent) -> bool { !e.release && e.sym != 0 && e.sym == set.keys[action].to_u64() }
+
+/// Take in one event of a window whose middle is (cx, cy).
+fn feel(mut h:Hands,set:forest.host.Settings,e:ViewEvent,cx:i32,cy:i32) {
+    if e.key == "move" {
+        // The jump back to the middle isn't a turn.
+        if h.known && !(e.x == cx && e.y == cy) {
+            h.owed[0] += (e.x-h.x).to_f32()*TURN_X*sense(set.turn_x)
+            h.owed[1] += (h.y-e.y).to_f32()*TURN_Y*sense(set.turn_y)*(if set.invert { -1.0 } else { 1.0 })
+        }
+        h.x = e.x
+        h.y = e.y
+        h.known = true
+        return
+    }
+    if e.code == 0 || e.code > 255 { return }
+    if e.release { h.down[e.code] = 0 }
+    else if h.down[e.code] == 0 && e.sym != 0 {
+        let mask:u64 = 0
+        for i in 0..set.keys.len() { if set.keys[i].to_u64() == e.sym { mask = mask | bit(i) } }
+        h.down[e.code] = mask
+        h.fresh = h.fresh | mask
+        if mask & bit(ACT_CROUCH) != 0 { h.crouched = !h.crouched }
+        if mask & bit(ACT_RUN) != 0 { h.sprinting = !h.sprinting }
+    }
+    h.held = 0
+    for m in h.down { h.held = h.held | m }
+}
+
+/// Let go of everything, as when another window or a menu takes over. A toggled crouch stays.
+fn let_go(mut h:Hands) {
+    h = Hands { crouched:h.crouched,sprinting:h.sprinting,grabbed:h.grabbed }
+}
+
+/// Keep the toggles in step when their mode is "hold", so that switching modes doesn't start one.
+fn wish(mut h:Hands,set:forest.host.Settings) -> forest.host.Wish {
+    let ahead = holds(h,ACT_AHEAD)-holds(h,ACT_BACK)
+    let side = holds(h,ACT_RIGHT)-holds(h,ACT_LEFT)
+    if !set.crouch_toggle { h.crouched = h.held & bit(ACT_CROUCH) != 0 }
+    if !set.sprint_toggle { h.sprinting = h.held & bit(ACT_RUN) != 0 }
+    else if ahead == 0.0 && side == 0.0 { h.sprinting = h.held & bit(ACT_RUN) != 0 && h.sprinting }
+    let jump = h.fresh & bit(ACT_JUMP) != 0
+    h.fresh = h.fresh & ~bit(ACT_JUMP)
+    forest.host.Wish { ahead,side,jump,run:h.sprinting,crouch:h.crouched }
+}
+
+fn turning(h:Hands) -> bool { h.owed != [0.0;2] }
+
+/// The part of the owed turn to make in `dt` seconds. Smoothing of 100 settles in about a tenth of a second.
+fn turn_now(mut h:Hands,smooth:u64,dt:f32) -> [f32;2] {
+    let out = h.owed
+    let time = smooth.to_f32()*0.001
+    for k in 0..2 {
+        if time < 0.0005 || dt <= 0.0 || be.core.abs(h.owed[k]) < 0.00001 { h.owed[k] = 0.0; h.rate[k] = 0.0; continue }
+        // A critically damped spring: Lowe, Critically Damped Ease-In/Ease-Out Smoothing, Game Programming Gems 4, 1.10.
+        let w = 2.0/time
+        let x = w*dt
+        let fade = 1.0/(1.0+x+0.48*x*x+0.235*x*x*x)
+        let pull = (h.rate[k]-w*h.owed[k])*dt
+        let left = (-h.owed[k]+pull)*fade
+        h.rate[k] = (h.rate[k]-w*pull)*fade
+        out[k] = h.owed[k]+left
+        h.owed[k] = -left
+    }
+    out
+}
+
+fn take_pointer(ui:Ui,mut h:Hands) needs { Display } {
+    if h.grabbed || ui.keys.away { return }
+    h.grabbed = grab_pointer(ui.s)
+    h.known = false
+    centre_pointer(ui,mut h)
+}
+
+fn drop_pointer(ui:Ui,mut h:Hands) needs { Display } {
+    if h.grabbed { free_pointer(ui.s) }
+    h.grabbed = false
+    let_go(mut h)
+}
+
+// Put a held pointer back in the middle once it has wandered, so that it never meets the window's edge.
+fn centre_pointer(ui:Ui,mut h:Hands) needs { Display } {
+    if !h.grabbed { return }
+    let cx = (ui.w/2).to_i32()
+    let cy = (ui.h/2).to_i32()
+    if h.known && h.x > cx/2 && h.x < cx+cx/2 && h.y > cy/2 && h.y < cy+cy/2 { return }
+    Display.warp(ui.s.display,0,ui.s.window,0,0,0,0,cx,cy)
+    let _ = Display.flush(ui.s.display)
+}
+
+test "keys hold actions until they're released, one key can do two things, and toggles toggle" {
+    let h = Hands {}
+    let set = forest.host.Settings {}
+    let w = ViewEvent { code:25,sym:0x77 }
+    feel(mut h,set,w,0,0)
+    feel(mut h,set,w,0,0)
+    feel(mut h,set,ViewEvent { code:50,sym:0xffe1 },0,0)
+    feel(mut h,set,ViewEvent { code:65,sym:0x20 },0,0)
+    let a = wish(mut h,set)
+    assert a.ahead == 1.0 && a.run && a.jump && !a.crouch && a.side == 0.0
+    assert !wish(mut h,set).jump
+    feel(mut h,set,ViewEvent { code:25,release:true,sym:0x77 },0,0)
+    assert wish(mut h,set).ahead == 0.0
+    feel(mut h,set,ViewEvent { code:54,sym:0x63 },0,0)
+    assert h.fresh & bit(ACT_SAVE) != 0
+    set.crouch_toggle = true
+    let c = ViewEvent { code:37,sym:0xffe3 }
+    feel(mut h,set,c,0,0)
+    feel(mut h,set,ViewEvent { code:37,release:true,sym:0xffe3 },0,0)
+    assert wish(mut h,set).crouch
+    let_go(mut h)
+    assert wish(mut h,set).crouch && !wish(mut h,set).run
+    feel(mut h,set,c,0,0)
+    assert !wish(mut h,set).crouch
+}
+
+test "the mouse turns by sensitivity, its return to the middle doesn't, and smoothing loses nothing" {
+    let h = Hands {}
+    let set = forest.host.Settings { smooth:0 }
+    feel(mut h,set,ViewEvent { key:"move",x:90,y:50 },100,50)
+    assert !turning(h)
+    feel(mut h,set,ViewEvent { key:"move",x:190,y:40 },100,50)
+    feel(mut h,set,ViewEvent { key:"move",x:100,y:50 },100,50)
+    let t = turn_now(mut h,0,0.01)
+    // 0.8125 degrees a pixel across, 0.65 up.
+    assert be.core.abs(t[0]-1.4180799) < 0.0001 && be.core.abs(t[1]-0.1134464) < 0.0001 && !turning(h)
+    set.invert = true
+    feel(mut h,set,ViewEvent { key:"move",x:100,y:40 },100,50)
+    assert h.owed[1] < 0.0
+    h = Hands { owed:[1.0,0.0] }
+    let sum:f32 = 0.0
+    let steps:u64 = 0
+    while turning(h) { sum += turn_now(mut h,100,0.016)[0]; steps += 1 }
+    assert be.core.abs(sum-1.0) < 0.001 && steps > 5 && steps < 60
+}

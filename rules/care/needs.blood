@@ -1,0 +1,182 @@
+namespace forest.rules
+
+// Fullness, thirst, energy and stamina, from `PlayerStats.Update`, `GetTired` and its StarvationSettings and ThirstSettings.
+
+@derive(Copy, Eq, std.Json)
+pub struct Needs {
+    /// The stomach is empty: how far towards the next blow of hunger, 0 to 1, and how many days that takes.
+    starving:bool = false, hunger:f32 = 0.0, spell:f32 = STARVE_DAYS,
+    /// Seconds until thirst hurts. The first time it takes ten.
+    parch:f32 = 10.0
+}
+
+/// Below this the stomach counts as empty.
+const HUNGRY:f32 = 0.2
+const EMPTY:f32 = 0.19
+/// Stomachs emptied in a day.
+const HUNGER_PER_DAY:f32 = 1.35
+const STARVE_DAYS:f32 = 2.0
+const STARVE_HARM:f32 = 10.0
+/// Each blow of hunger comes after this much of the time that the one before took.
+const STARVE_SOONER:f32 = 0.3
+const PARCH_SECONDS:f32 = 30.0
+const PARCH_HARM:f32 = 11.0
+/// Sleep doesn't take hunger or thirst past these.
+const SLEEP_FULLNESS:f32 = 0.4
+const SLEEP_THIRST:f32 = 0.6
+
+fn feel_needs(mut v:Vitals,a:Around,dt:f32) {
+    if v.mode is .Creative { return }
+    let day = dt*a.days
+    if !(a.asleep && v.fullness <= SLEEP_FULLNESS) { v.fullness -= day*HUNGER_PER_DAY }
+    if v.fullness < HUNGRY {
+        v.fullness = std.num.max(v.fullness,EMPTY)
+        if !v.needs.starving { v.needs.starving = true; v.needs.hunger = 0.0; v.needs.spell = STARVE_DAYS }
+        if !a.asleep { v.needs.hunger += day/v.needs.spell }
+        if v.needs.hunger >= 1.0 {
+            v.needs.hunger = 0.0
+            v.needs.spell *= STARVE_SOONER
+            hurt(mut v,STARVE_HARM,.Hunger)
+        }
+    } else { v.needs.starving = false; v.needs.hunger = 0.0; v.needs.spell = STARVE_DAYS }
+    if !(a.asleep && v.thirst >= SLEEP_THIRST) { v.thirst += day*toll(v.mode).thirst }
+    v.thirst = be.core.saturate(v.thirst)
+    v.fullness = std.num.min(v.fullness,1.0)
+    if v.thirst < 1.0 { return }
+    v.needs.parch -= dt
+    if v.needs.parch <= 0.0 {
+        v.needs.parch = PARCH_SECONDS
+        v.harm.blood += 0.6
+        hurt(mut v,be.core.ceil(PARCH_HARM*toll(v.mode).parch),.Thirst)
+    }
+}
+
+/// How much of the time to the next blow of thirst has gone, or none when there is water left.
+pub fn parched(v:Vitals) -> Option<f32> { if v.thirst >= 1.0 { .Some(be.core.saturate(1.0-v.needs.parch/PARCH_SECONDS)) } else { .None } }
+
+// Every two seconds.
+fn tire_out(mut v:Vitals,a:Around) {
+    if v.mode is .Creative || a.asleep { return }
+    if a.logs == 1 { v.energy -= 0.15 } else if a.logs > 1 { v.energy -= 0.25 }
+    if v.fullness < HUNGRY { v.energy -= 0.5 }
+    v.energy -= if freezing(v) { 0.1+0.1*(1.0-std.num.min(cold_armor(v),1.0)) } else { 0.1 }
+}
+
+/// Swinging and throwing cost stamina and energy: a stick 0.025 of energy, a stone or an axe 0.05.
+pub fn spend(mut v:Vitals,stamina:f32,energy:f32) {
+    if v.mode is .Creative { return }
+    v.stamina = be.core.clamp(v.stamina-stamina,0.0,v.energy)
+    v.energy = std.num.max(v.energy-energy,ENERGY_LEAST)
+    train(mut v)
+}
+
+/// What a meal gives, before the mode's ratios and any sickness: fullness of 1, health and energy of 100.
+pub fn eat(mut v:Vitals,fullness:f32,health:f32,energy:f32,calories:f32) { take_food(mut v,fullness,health,energy,calories,toll(v.mode).meal) }
+
+fn take_food(mut v:Vitals,fullness:f32,health:f32,energy:f32,calories:f32,share:[f32;3]) {
+    let well = food_ratio(v)
+    v.fullness = std.num.min(v.fullness+fullness*share[FILLS]*well,1.0)
+    v.energy = std.num.min(v.energy+energy*share[WAKES]*well,100.0)
+    mend(mut v,health*share[HEALS]*well)
+    v.fit.eaten += calories
+    tell(mut v,NEWS_ATE)
+}
+
+@derive(Copy, Eq)
+pub enum Meat { Fresh, Edible, Spoilt, Burnt }
+
+/// Cooked or raw meat of `size` portions; a `limb` is a person's. `dried` meat makes thirsty.
+pub fn eat_meat(mut v:Vitals,state:Meat,limb:bool,dried:bool,size:f32) {
+    let t = toll(v.mode)
+    let (fullness,health,energy) = match state { .Fresh => (0.8f32,20.0f32,80.0f32), .Edible => (0.5f32,0.0f32,40.0f32), .Spoilt => (0.35f32,0.0f32,20.0f32), .Burnt => (0.15f32,0.0f32,10.0f32) }
+    take_food(mut v,fullness*size*(if limb { 0.5 } else { 1.0 }),health*size,energy*size,600.0*size*(if state == .Burnt { 0.5 } else { 1.0 }),if limb { t.limb } else { t.meal })
+    if dried { v.thirst += 0.05*t.dried*size }
+    if state == .Burnt { v.thirst += 0.1*size }
+    v.thirst = be.core.saturate(v.thirst)
+    if limb { lose_sanity(mut v,3.0) } else if state == .Fresh { v.fit.sanity = std.num.min(v.fit.sanity+1.0,100.0) }
+    if state == .Spoilt || (limb && state != .Burnt) { hurt_later(mut v,2.0*t.bad_food,.Food,2.0) }
+}
+
+/// Drink up to `amount` of thirst; 1 is as much as anyone can. Dirty water quenches less and hurts a little later.
+pub fn drink(mut v:Vitals,amount:f32,dirty:bool) {
+    let t = toll(v.mode)
+    v.thirst = std.num.max(v.thirst-std.num.min(amount,v.thirst)*(if dirty { t.dirty_quench } else { 1.0 }),0.0)
+    if dirty { hurt_later(mut v,be.core.ceil(t.dirty_water),.Food,2.25) }
+    tell(mut v,NEWS_DRANK)
+}
+
+// Steps long enough to reach the end of days, without a second's own rules going wrong.
+priv fn days_pass(mut v:Vitals,a:Around,days:f32) { for _ in 0..(days*1000.0).to_u64() { feel_needs(mut v,a,0.001/a.days) } }
+
+test "a full stomach lasts under a day, then hunger strikes after two, and sooner each time" {
+    let v = Vitals {}
+    days_pass(mut v,Around {},0.55)
+    assert about_same(v.fullness,1.0-0.55*1.35,0.005) && !v.needs.starving && v.health == 100.0
+    v.fullness = 0.1
+    v.thirst = 0.0
+    for _ in 0..1990 { feel_needs(mut v,Around {},0.001/Around {}.days); v.thirst = 0.0 }
+    assert v.health == 100.0 && v.needs.starving && v.fullness == 0.19 && v.needs.hunger > 0.98
+    for _ in 0..30 { feel_needs(mut v,Around {},0.001/Around {}.days); v.thirst = 0.0 }
+    assert v.health == 90.0 && about_same(v.needs.spell,0.6,0.0001)
+    for _ in 0..610 { feel_needs(mut v,Around {},0.001/Around {}.days); v.thirst = 0.0 }
+    assert v.health == 80.0
+    eat(mut v,0.5,0.0,0.0,0.0)
+    feel_needs(mut v,Around {},0.01)
+    assert !v.needs.starving && v.needs.hunger == 0.0 && v.needs.spell == 2.0
+}
+
+test "after a day without water thirst hurts every thirty seconds, and more in Hard Survival" {
+    let v = Vitals {}
+    days_pass(mut v,Around {},1.01)
+    v = Vitals { thirst:v.thirst }
+    assert v.thirst == 1.0
+    for _ in 0..95 { feel_needs(mut v,Around {},0.1) }
+    assert v.health == 100.0 && about_same(parched(v) ?? 0.0,1.0-0.5/30.0,0.01)
+    for _ in 0..10 { feel_needs(mut v,Around {},0.1) }
+    assert v.health == 89.0 && v.harm.blood > 0.5
+    for _ in 0..305 { feel_needs(mut v,Around {},0.1) }
+    assert v.health == 78.0
+    drink(mut v,0.4,false)
+    assert about_same(v.thirst,0.6,0.0001) && parched(v).is_none()
+    let h = Vitals { mode:.HardSurvival,thirst:1.0,needs:Needs { parch:0.05 } }
+    feel_needs(mut h,Around {},0.1)
+    assert h.health == 72.0
+}
+
+test "sleep stops hunger and thirst short of harm" {
+    let v = Vitals { fullness:0.45,thirst:0.55 }
+    days_pass(mut v,Around { asleep:true },0.5)
+    assert about_same(v.fullness,0.4,0.002) && about_same(v.thirst,0.6,0.002)
+}
+
+test "energy drains by the load, hunger and cold, and never below ten" {
+    let v = Vitals {}
+    tire_out(mut v,Around {})
+    assert about_same(v.energy,99.9,0.001)
+    v.fullness = 0.19
+    tire_out(mut v,Around { logs:2 })
+    assert about_same(v.energy,99.05,0.001)
+    v.energy = 10.1
+    for _ in 0..180 { live(mut v,Around {},1.0/60.0) }
+    assert v.energy == 10.0
+    let s = Vitals { energy:50.0,stamina:50.0 }
+    spend(mut s,8.0,0.05)
+    assert s.stamina == 42.0 && about_same(s.energy,49.95,0.0001)
+}
+
+test "meat feeds by its state, a limb costs sanity and sits badly, and dirty water hurts later" {
+    let v = Vitals { fullness:0.2,energy:10.0,health:50.0,goal:50.0,fit:Fitness { sanity:90.0 } }
+    eat_meat(mut v,.Fresh,false,false,0.5)
+    assert about_same(v.fullness,0.6,0.0001) && v.goal == 60.0 && v.energy == 50.0 && v.fit.sanity == 91.0 && v.health == 50.0
+    eat_meat(mut v,.Edible,true,true,1.0)
+    assert v.fit.sanity == 88.0 && about_same(v.thirst,0.05,0.0001)
+    time_passes(mut v,Around {},1)
+    assert v.goal == 60.0
+    time_passes(mut v,Around {},2)
+    assert v.goal == 58.0
+    let w = Vitals { mode:.Hard,thirst:0.8 }
+    drink(mut w,1.0,true)
+    assert about_same(w.thirst,0.6,0.0001)
+    time_passes(mut w,Around {},3)
+    assert w.goal == 80.0
+}

@@ -1,0 +1,61 @@
+namespace viewer
+
+// Draws what is painted in several coats: the plane and the boat.
+
+/// `white`, `black` and `flat` stand in for pictures that a material lacks.
+struct CoatShade { shade:Shade, places:i32, paint:i32, accent:i32, white:u32, black:u32, flat:u32 }
+
+fn dot_picture(id:u32,color:[u8]) needs { Gl } {
+    Gl.bind_texture(TEX,id)
+    Gl.image(TEX,0,0x8058,1,1,0,0x1908,0x1401,.Some(color))
+    Gl.option(TEX,0x2801,0x2600)
+}
+
+fn make_coat_shade(mut made:Made) -> Option<CoatShade> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = noted_shade(mut made,THING_VERTEX,"$SUNLIT$SHINE$COAT_PIXEL") else { return .None }
+    Gl.use_program(shade.id)
+    let first = Gl.uniform(shade.id,c"coats")
+    for k in 0i32..9 { Gl.set_int(first+k,k) }
+    Gl.set_int(Gl.uniform(shade.id,c"near_sun"),12)
+    Gl.set_int(Gl.uniform(shade.id,c"far_sun"),13)
+    let whole:[f32;4] = [1.0,1.0,0.0,0.0]
+    Gl.set_four(Gl.uniform(shade.id,c"tile"),1,whole)
+    let p:[u32;3] = [0;3]
+    Gl.textures(3,mut p)
+    note(mut made.textures,p)
+    dot_picture(p[0],[255,255,255,255])
+    dot_picture(p[1],[0,0,0,0])
+    dot_picture(p[2],[128,128,255,128])
+    .Some(CoatShade { shade,places:Gl.uniform(shade.id,c"places"),paint:Gl.uniform(shade.id,c"paint"),accent:Gl.uniform(shade.id,c"accent"),white:p[0],black:p[1],flat:p[2] })
+}
+
+// What the original's shader takes for a picture that its material doesn't name.
+fn stand_in(c:CoatShade,k:u64) -> u32 { if k < 4 { c.white } else if k < 7 { c.black } else { c.flat } }
+
+// The matrices of `crowd` lie in the movers' buffer already.
+fn show_coated(mut c:Card,crowd:Crowd,frame:[f32;80]) needs { Gl } {
+    Gl.use_program(c.coat.shade.id)
+    Gl.set_four(c.coat.shade.frame,20,frame)
+    Gl.on(0x0b44)
+    for i in 0..c.out.models.len() {
+        if crowd.counts[i] == 0 { continue }
+        let m = c.out.models[i]
+        for p in m.parts {
+            let k = c.out.covers[p.cover]
+            if k.paint < 0 { continue }
+            let q = c.out.paints[k.paint.cast_unsigned()]
+            let places:[f32;36] = [0.0;36]
+            for j in 0..9 {
+                show_picture(j.to_u32(),if q.sheets[j] >= 0 { c.pictures[q.sheets[j].cast_unsigned()] } else { stand_in(c.coat,j) })
+                for n in 0..4 { places[j*4+n] = q.places[j][n] }
+            }
+            Gl.set_four(c.coat.places,9,places)
+            Gl.set_four(c.coat.paint,1,k.color)
+            let accent = q.accent
+            accent[3] = q.sharpness
+            Gl.set_four(c.coat.accent,1,accent)
+            Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,crowd.counts[i].cast_signed(),m.base.to_u32().cast_signed(),crowd.starts[i])
+            c.calls += 1
+        }
+    }
+}

@@ -1,0 +1,208 @@
+namespace viewer
+
+// One game on foot: everything that lasts from waking to leaving, and the loop that runs it. What a system does is in
+// its own file; systems.blood says when.
+
+struct Game {
+    session:forest.host.Session, run:Run, data:str,
+    vitals:forest.rules.Vitals = forest.rules.Vitals {},
+    bag:forest.rules.Satchel = forest.rules.Satchel {},
+    hands:Hands = Hands {},
+    care:Care = Care {}, things:Things = Things {}, building:Building = Building {}, figures:Figures = Figures {}, scene:Scene = Scene {}, story:Story = Story {}
+}
+
+/// Actions that move the player while they are held.
+const WALK_KEYS:u64 = (1 << ACT_AHEAD) | (1 << ACT_BACK) | (1 << ACT_LEFT) | (1 << ACT_RIGHT) | (1 << ACT_JUMP) | (1 << ACT_CROUCH)
+
+/// Actions that open a screen, which stops the game.
+const SCREEN_KEYS:u64 = (1 << ACT_INVENTORY) | (1 << ACT_BOOK) | (1 << ACT_SAVE)
+
+/// Between frames of a pulsing warning while the scene is still.
+const BLINK_NS:u64 = 66666667
+
+/// What the loop needs to know between two frames.
+struct Pace { period:u64, deadline:u64, dirty:bool = true, blink:bool = false, shown:u64 = 0, drawn:u64 = 0, pulsed:u64 = 0, told:u64 = 0, owed:bool = false, turned:u64 }
+
+// The height of the land where the player stands, or of the wreck's floor inside it.
+fn land_under(ui:Ui,s:forest.host.Session) -> Option<f32> {
+    if ui.cards.is_empty() { return .None }
+    let f = forest.host.feet(s)
+    if forest.host.wreck_floor(ui.cards[0].out,f) is .Some(h) { return .Some(h) }
+    forest.host.ground_height(ui.cards[0].out.land,f.x,f.z)
+}
+
+fn paint_world(mut ui:Ui,mut g:Game,mut world:be.raster.Target) needs { Gl,std.sys.Clock } {
+    if ui.cards.is_empty() { let _ = forest.host.draw_session(g.session,mut world); return }
+    let e = g.session.eye
+    draw_outdoors(mut ui.cards[0],sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),world.w.to_f32()/world.h.to_f32()),g.run.time,std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world)
+}
+
+fn paint_game(mut ui:Ui,mut g:Game,mut pace:Pace,mut world:be.raster.Target) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if !ui.set.uncapped {
+        let now = std.sys.Clock.now()
+        if now < pace.shown+SECOND/60 { std.sys.Clock.sleep(std.time.nanos(pace.shown+SECOND/60-now)) }
+        pace.shown = std.sys.Clock.now()
+    }
+    let flicker = !pace.dirty && flames_wait(ui)
+    if pace.dirty || flicker || !blink_hud(mut ui,g) {
+        if pace.dirty { paint_world(mut ui,mut g,mut world); pace.drawn = std.sys.Clock.now() }
+        else if flicker { flicker_world(mut ui.cards[0],std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world) }
+        stretch(world,mut ui.t,ui.set)
+        draw_systems(mut ui,mut g)
+        keep_under_hud(ui.t,mut ui.hud.behind)
+        if ui.set.hud && !care_dozes(g) { draw_hud(mut ui.t,mut ui.hud,g.vitals,std.sys.Clock.now()) }
+        show_frame(ui.s,ui.t,"Forest Blood")
+    }
+    pace.owed = ui.trace
+    pace.dirty = false
+    pace.blink = false
+}
+
+/// The state for whoever plays by script, four times a second at most; the last change is always told.
+fn tell(ui:Ui,g:Game,mut pace:Pace) needs { std.sys.Clock,std.sys.Stdio } {
+    pace.owed = false
+    pace.told = std.sys.Clock.now()
+    let p = g.session.eye.pos
+    let v = g.vitals
+    std.sys.Stdio.eprintln("TRACE {\"world\":${g.session.level},\"position\":[${p.x},${p.y},${p.z}],\"yaw\":${g.session.eye.yaw},\"pitch\":${g.session.eye.pitch},\"time\":${g.run.time},\"health\":${v.health},\"energy\":${v.energy},\"stamina\":${v.stamina},\"fullness\":${v.fullness},\"thirst\":${v.thirst}${trace_systems(ui,g)}}")
+}
+
+/// The pause menu, the bag, the book or the save slots, over the picture of the game as it stands. None: play on.
+enum Over { Pause, Bag, Book, Save }
+
+fn open_over(mut ui:Ui,mut g:Game,mut world:be.raster.Target,what:Over) -> Option<After> needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    drop_pointer(ui,mut g.hands)
+    stretch(world,mut ui.t,ui.set)
+    let preset = ui.set.preset
+    hush_game(mut ui,true)
+    share_story(mut ui,g)
+    match what {
+        .Pause => { pause_music(mut ui) }
+        .Bag => { play_cue(mut ui,.OpenBag) }
+        .Book => { play_cue(mut ui,.OpenBook) }
+        .Save => {}
+    }
+    let end:Option<After> = match what {
+        .Pause => match run_pause(mut ui) { .Resume => .None, .Title => .Some(.Title), .Leave => .Some(.Leave) },
+        .Bag => if run_inventory(mut ui,mut g.bag,mut g.vitals,g.data) { .None } else { .Some(.Leave) },
+        .Book => if run_book(mut ui,g.vitals,g.data) { .None } else { .Some(.Leave) },
+        .Save => match run_slots(mut ui,g.run.shared,true,g.run.slot) {
+            .Use { slot } => { g.run.slot = .Some(slot); save_game(ui,mut g,world); .None }
+            .Close => .Some(.Leave),
+            .None => .None
+        }
+    }
+    if end.is_some() { return end }
+    if what is .Bag { play_cue(mut ui,.CloseBag) }
+    if what is .Book { play_cue(mut ui,.CloseBook) }
+    hush_game(mut ui,false)
+    if ui.set.preset != preset { forest.host.use_detail(mut g.session,ui.set.preset == 0) }
+    forest.host.set_view_angle(mut g.session,ui.set.fov.to_f32())
+    take_pointer(ui,mut g.hands)
+    // The window may have changed size meanwhile.
+    world = world_target(ui)
+    .None
+}
+
+fn after_over(mut pace:Pace) needs { std.sys.Clock } { pace.deadline = std.sys.Clock.now()+pace.period; pace.dirty = true }
+
+/// Play until the player leaves or dies.
+fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let world = world_target(ui)
+    forest.host.use_detail(mut g.session,ui.set.preset == 0)
+    forest.host.set_view_angle(mut g.session,ui.set.fov.to_f32())
+    let period = forest.host.tick_ns(g.session)
+    let pace = Pace { period,deadline:std.sys.Clock.now()+period,turned:std.sys.Clock.now() }
+    // An open world goes on while the player stands still: the day passes and hunger grows.
+    let live = !ui.cards.is_empty()
+    // A game that changed its code comes back with the pointer let go.
+    g.hands.grabbed = false
+    take_pointer(ui,mut g.hands)
+    defer { free_pointer(ui.s) }
+    loop {
+        if pace.dirty || pace.blink { paint_game(mut ui,mut g,mut pace,mut world) }
+        // Block on an empty queue while idle. During travel the timer is the next wakeup, and input is processed
+        // before the next step.
+        let warning = ui.set.hud && hud_pulses(g.vitals)
+        let still = g.hands.held & WALK_KEYS == 0 && g.hands.fresh == 0 && !turning(g.hands) && !forest.host.walking(g.session)
+        let idle = still && !live && !warning && ui.live.dir == ""
+        if swap_due(mut ui) { return .Swap }
+        if pace.owed && (idle || std.sys.Clock.now() >= pace.told+SECOND/4) { tell(ui,g,mut pace) }
+        if !idle && Display.pending(ui.s.display) == 0 {
+            let now = std.sys.Clock.now()
+            if now < pace.deadline && !turning(g.hands) { std.sys.Clock.sleep(std.time.nanos(pace.deadline-now)) }
+        }
+        for i in 0..64 {
+            if !(idle && i == 0) && Display.pending(ui.s.display) == 0 { break }
+            let event = next_event(ui.s)
+            let key = press(mut ui.keys,event)
+            feel(mut g.hands,ui.set,event,(ui.w/2).to_i32(),(ui.h/2).to_i32())
+            if event.key == "blur" { drop_pointer(ui,mut g.hands) }
+            if event.key == "focus" || key == "click" { take_pointer(ui,mut g.hands) }
+            if key == "click" && !event.release { g.hands.struck = true }
+            if key == "second" && !event.release { g.hands.second = true }
+            if key == "close" { return .Leave }
+            if key == "redraw" { pace.dirty = true }
+            if key == "resize" {
+                if resize(mut ui,event.x,event.y) { world = world_target(ui); pace.dirty = true }
+                continue
+            }
+            let fresh = g.hands.fresh & SCREEN_KEYS & ~busy_keys(g)
+            if key != "escape" && fresh == 0 { continue }
+            g.hands.fresh = g.hands.fresh & ~fresh
+            if key != "escape" && care_dozes(g) { continue }
+            // A system in the middle of something takes Escape for itself.
+            if key == "escape" && escape_systems(mut ui,mut g) { pace.dirty = true; continue }
+            let what:Over = if key == "escape" { .Pause } else if fresh & bit(ACT_INVENTORY) != 0 { .Bag } else if fresh & bit(ACT_BOOK) != 0 { .Book } else { .Save }
+            if open_over(mut ui,mut g,mut world,what) is .Some(end) { return end }
+            after_over(mut pace)
+        }
+        centre_pointer(ui,mut g.hands)
+        let now = std.sys.Clock.now()
+        if turning(g.hands) {
+            let turn = turn_now(mut g.hands,ui.set.smooth,if still { 0.016 } else { be.core.clamp((now-pace.turned).to_f32()/SECOND.to_f32(),0.001,0.1) })
+            forest.host.look(mut g.session,turn[0],turn[1])
+            pace.dirty = true
+        }
+        pace.turned = now
+        if !live && g.hands.held & WALK_KEYS == 0 && g.hands.fresh == 0 && !forest.host.walking(g.session) {
+            if warning { pace.deadline = std.sys.Clock.now()+BLINK_NS; pace.blink = true }
+            continue
+        }
+        if idle { pace.deadline = now+period }
+        let steps = advance_period(mut pace.deadline,now,period)
+        if steps == 0 { continue }
+        let passed = steps.to_f32()*period.to_f32()/SECOND.to_f32()
+        if live {
+            g.run.time = forest.host.later(g.run.time,passed)
+            if now >= pace.drawn+SECOND || !ui.cards[0].settled { pace.dirty = true }
+            if warning && now >= pace.pulsed+BLINK_NS { pace.pulsed = now; pace.blink = true }
+        }
+        let before = hud_look(g.vitals)
+        if live { forest.host.wade(mut g.session,forest.host.water_over(ui.cards[0].out,forest.host.feet(g.session))) }
+        for _ in 0..steps { if forest.host.walk(mut g.session,wish(mut g.hands,ui.set),land_under(ui,g.session)) { pace.dirty = true } }
+        if step_systems(mut ui,mut g,passed) { pace.dirty = true }
+        if hud_look(g.vitals) != before || flames_wait(ui) { pace.blink = true }
+        // What nobody wanted this time is not kept for later.
+        g.hands.fresh = 0
+        g.hands.struck = false
+        g.hands.second = false
+        if care_over(g,bed_of(ui)) {
+            drop_pointer(ui,mut g.hands)
+            stretch(world,mut ui.t,ui.set)
+            hush_game(mut ui,true)
+            play_cue(mut ui,.Die)
+            return run_death(mut ui,g.run.shared,true)
+        }
+    }
+}
+
+fn save_game(ui:Ui,mut g:Game,world:be.raster.Target) needs { std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    forest.host.stand_tall(mut g.session)
+    let .Some(slot) = g.run.slot else { return }
+    let now = std.time.wall_ns()/1000000000
+    let kept = try forest.host.write_slot(ui.home,g.run.shared,slot,g.session,g.run.mode,g.run.site,g.run.time,now,thumb_of(world))
+    if ui.mat.is_some() && (try forest.host.write_satchel(forest.host.satchel_path(ui.home,g.run.shared,slot),g.bag)).is_err() { std.sys.Stdio.eprintln("Could not save the bag") }
+    save_systems(ui,g,forest.host.slot_path(ui.home,g.run.shared,slot))
+    std.sys.Stdio.eprintln(if kept.is_ok() { "Saved in slot ${slot+1}" } else { "Could not save in ${ui.home}" })
+}

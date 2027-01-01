@@ -1,0 +1,241 @@
+namespace forest.rules
+
+// What hurts the player and what comes of it: blood, poison, sickness, fire, falls, death. From `PlayerStats.Hit`,
+// `HealthChange`, `Poison`, `Burn`, FoodPoisoningSettings, BloodInfectionSettings and BleedBehavior.
+
+/// Something that will hurt in a while.
+@derive(Copy, Eq, std.Json)
+pub struct Late { amount:f32 = 0.0, cause:Cause = .Food, wait:f32 = 0.0 }
+
+/// Few enough that one meal or drink after another never fills them.
+@derive(Copy, Eq)
+pub struct Lates { at:[Late;4] = [Late {};4] }
+
+@derive(Copy, Eq, std.Json)
+pub enum Cause { Blow, Fall, Fire, Frost, Hunger, Thirst, Food, Poison, Drowning }
+
+@derive(Copy, Eq, std.Json)
+pub struct Harm {
+    /// Blood over the eyes, 0 to 1, and how fast it clears.
+    blood:f32 = 0.0, clear:f32 = 1.0,
+    /// Blood, paint and mud on the skin.
+    bloody:bool = false, red:bool = false, muddy:bool = false,
+    /// Seconds of poison left, and until it next stings.
+    poison:f32 = 0.0, sting:f32 = 0.0,
+    /// Food poisoning lasts until it's cured or slept off; a blood infection also ends after two days.
+    queasy:bool = false, infected:bool = false, infected_for:f32 = 0.0,
+    burning:f32 = 0.0, flare:f32 = 0.0,
+    late:Lates = Lates {},
+    /// How long the health has been almost gone.
+    grey:f32 = 0.0,
+    deaths:u64 = 0
+}
+
+/// At this much health or less, and with nothing else to mend it, a rest gives one point over.
+const GREY_ZONE:f32 = 10.0
+const GREY_SECONDS:f32 = 12.0
+const INFECTED_DAYS:f32 = 2.0
+/// What a sickness leaves of what food or strength would give.
+const SICK_SHARE:f32 = 0.9
+/// The fall speed that first hurts.
+const HARD_LANDING:f32 = 28.0
+const BURN_SECONDS:f32 = 10.0
+const BURN_EVERY:f32 = 3.0
+
+/// Hurt the player. Armour takes blows and fire first. Everything that harms a player goes through here.
+pub fn hurt(mut v:Vitals,amount:f32,cause:Cause) {
+    if v.mode is .Creative || is_dead(v) || !(amount > 0.0) { return }
+    let left = match cause { .Blow | .Fire => hit_armor(mut v,amount), .Fall | .Frost | .Hunger | .Thirst | .Food | .Poison | .Drowning => amount }
+    if left <= 0.0 { return }
+    v.harm.blood = std.num.min(v.harm.blood+be.core.saturate(3.0*left/v.health)*0.9,1.0)
+    v.goal = std.num.max(v.goal,v.health)
+    v.health = std.num.max(v.health-left,0.0)
+    v.goal = be.core.clamp(v.goal-left,0.0,100.0)
+    v.harm.clear = be.core.clamp(v.health*0.01*(if v.health <= GREY_ZONE { 0.75 } else { 1.0 }),0.1,1.0)
+    match cause {
+        .Blow | .Fall => { tell(mut v,NEWS_HURT); if v.harm.bloody && !v.harm.infected && roll(mut v,4.0) < toll(v.mode).infect { v.harm.infected = true; v.harm.infected_for = 0.0 } }
+        .Food => { tell(mut v,NEWS_POISON); if !v.harm.queasy && roll(mut v,5.0) < toll(v.mode).infect { v.harm.queasy = true } }
+        .Fire | .Frost | .Hunger | .Thirst | .Poison | .Drowning => { tell(mut v,NEWS_HURT) }
+    }
+}
+
+/// The same in `wait` seconds.
+pub fn hurt_later(mut v:Vitals,amount:f32,cause:Cause,wait:f32) {
+    if wait <= 0.0 { hurt(mut v,amount,cause); return }
+    for k in 0..v.harm.late.at.len() { if v.harm.late.at[k].amount <= 0.0 { v.harm.late.at[k] = Late { amount,cause,wait }; return } }
+    // So much at once doesn't wait its turn.
+    hurt(mut v,amount,cause)
+}
+
+/// Raise what the health climbs to: 60 for medicine, 6 for aloe.
+pub fn mend(mut v:Vitals,amount:f32) { v.goal = be.core.clamp(std.num.max(v.goal,v.health)+amount,0.0,100.0) }
+
+pub fn food_ratio(v:Vitals) -> f32 { if v.harm.queasy { SICK_SHARE*toll(v.mode).weaken } else { 1.0 } }
+pub fn blood_ratio(v:Vitals) -> f32 { if v.harm.infected { SICK_SHARE*toll(v.mode).weaken } else { 1.0 } }
+
+/// A poisoned arrow or a creepy's touch: four points now, two or three every few seconds for about a minute.
+pub fn poison(mut v:Vitals) {
+    hurt(mut v,4.0,.Blow)
+    if v.mode is .Creative { return }
+    v.harm.infected = true
+    v.harm.infected_for = 0.0
+    v.harm.sting = 4.0
+    v.harm.poison = 50.0+roll(mut v,30.0)
+}
+
+pub fn cure_food(mut v:Vitals) { v.harm.queasy = false; v.harm.poison = 0.0 }
+pub fn cure_blood(mut v:Vitals) { v.harm.infected = false; v.harm.poison = 0.0 }
+
+/// Catch fire. Water puts it out.
+pub fn burn(mut v:Vitals) {
+    if v.chill.swim > 0.0 || v.harm.burning > 0.0 { return }
+    v.harm.burning = BURN_SECONDS
+    v.harm.flare = 0.0
+}
+
+/// Water washes off everything and puts out a fire.
+pub fn wash(mut v:Vitals) { v.harm.bloody = false; v.harm.red = false; v.harm.muddy = false; v.harm.burning = 0.0 }
+
+/// Land after a fall at `speed`, in units a second, `aloft` seconds after leaving the ground.
+pub fn land(mut v:Vitals,speed:f32,aloft:f32) {
+    if speed <= HARD_LANDING || aloft <= 0.75 { return }
+    hurt(mut v,if aloft > 3.8 { 1000.0 } else { be.core.floor(speed*0.9*speed/27.5) },.Fall)
+}
+
+fn feel_harm(mut v:Vitals,a:Around,dt:f32) {
+    v.harm.blood = std.num.max(v.harm.blood-0.05*dt*v.harm.clear,0.0)*(1.0+(be.core.exp2(-dt)-1.0)*v.harm.clear)
+    for k in 0..v.harm.late.at.len() {
+        if v.harm.late.at[k].amount <= 0.0 { continue }
+        v.harm.late.at[k].wait -= dt
+        if v.harm.late.at[k].wait > 0.0 { continue }
+        let one = v.harm.late.at[k]
+        v.harm.late.at[k] = Late {}
+        hurt(mut v,one.amount,one.cause)
+    }
+    if v.harm.poison > 0.0 {
+        v.harm.poison -= dt
+        v.harm.sting -= dt
+        if v.harm.sting <= 0.0 { v.harm.sting = 6.0+roll(mut v,2.0); let by = 2.0+be.core.floor(roll(mut v,2.0)); hurt(mut v,by,.Poison) }
+    }
+    if v.harm.burning > 0.0 {
+        v.harm.burning -= dt
+        v.harm.flare -= dt
+        if v.harm.flare <= 0.0 { v.harm.flare += BURN_EVERY; hurt(mut v,be.core.round(4.0*flammable(v)*toll(v.mode).fire),.Fire) }
+    }
+    if v.harm.infected {
+        v.harm.infected_for += dt*a.days
+        if v.harm.infected_for >= INFECTED_DAYS { v.harm.infected = false }
+    }
+    if v.health <= GREY_ZONE && v.goal <= v.health && !a.running && !is_dead(v) {
+        v.harm.grey += dt
+        if v.harm.grey >= GREY_SECONDS { v.harm.grey = 0.0; v.health = GREY_ZONE+1.0; v.goal = GREY_ZONE+1.0 }
+    } else { v.harm.grey = 0.0 }
+}
+
+/// The first death on dry land is a knock-out: somebody drags the player into a cave. A drowned or a second-time dead
+/// player stays dead.
+pub fn knocked_out(v:Vitals) -> bool { is_dead(v) && v.harm.deaths == 0 && v.chill.swim <= 0.0 }
+
+/// Wake from the knock-out, as weak as after the crash but no hungrier than before.
+pub fn come_round(mut v:Vitals) {
+    let deaths = v.harm.deaths+1
+    v.harm = Harm { deaths,bloody:true,queasy:v.harm.queasy,infected:v.harm.infected,infected_for:v.harm.infected_for }
+    weaken(mut v)
+    v.chill = Chill {}
+}
+
+test "harm lowers health and its goal together, and mending is slow" {
+    let v = Vitals { health:50.0,goal:80.0 }
+    hurt(mut v,10.0,.Blow)
+    assert v.health == 40.0 && v.goal == 70.0 && about_same(v.harm.blood,0.54,0.001) && take_news(mut v) == NEWS_HURT
+    mend(mut v,60.0)
+    assert v.health == 40.0 && v.goal == 100.0
+    for _ in 0..600 { feel_harm(mut v,Around {},1.0/60.0) }
+    assert v.harm.blood < 0.05
+    hurt(mut v,500.0,.Blow)
+    assert is_dead(v) && v.health == 0.0
+    let dead = v
+    hurt(mut v,5.0,.Blow)
+    live(mut v,Around {},1.0)
+    assert v == dead
+}
+
+test "a fall hurts past twenty-eight a second, and a very long one kills" {
+    let v = Vitals {}
+    land(mut v,28.0,1.0)
+    land(mut v,40.0,0.5)
+    assert v.health == 100.0
+    land(mut v,32.0,1.2)
+    assert v.health == 67.0
+    land(mut v,32.0,3.9)
+    assert is_dead(v)
+}
+
+test "poison stings for about a minute unless it's cured" {
+    let v = Vitals {}
+    poison(mut v)
+    assert v.goal == 96.0 && v.harm.infected
+    time_passes(mut v,Around {},90)
+    assert v.harm.poison <= 0.0 && v.goal < 96.0-10.0 && v.goal > 96.0-40.0
+    let c = Vitals {}
+    poison(mut c)
+    cure_blood(mut c)
+    time_passes(mut c,Around {},20)
+    assert c.goal == 96.0 && !c.harm.infected
+}
+
+test "fire burns four times in ten seconds and water ends it" {
+    let v = Vitals {}
+    burn(mut v)
+    burn(mut v)
+    time_passes(mut v,Around {},15)
+    assert v.goal == 84.0 && v.harm.burning <= 0.0
+    let w = Vitals { mode:.Hard }
+    w.harm.muddy = true
+    burn(mut w)
+    time_passes(mut w,Around {},1)
+    wash(mut w)
+    time_passes(mut w,Around {},10)
+    assert w.goal == 92.0 && !w.harm.muddy
+}
+
+test "one blow in four infects bloody skin, one bad meal in five poisons, and both weaken" {
+    let caught:u64 = 0
+    let sick:u64 = 0
+    for k in 0..2000 {
+        let v = Vitals { luck:k,harm:Harm { bloody:true } }
+        hurt(mut v,1.0,.Blow)
+        if v.harm.infected { caught += 1 }
+        hurt(mut v,1.0,.Food)
+        if v.harm.queasy { sick += 1 }
+    }
+    assert caught > 440 && caught < 560 && sick > 340 && sick < 460
+    let clean = Vitals {}
+    for _ in 0..50 { hurt(mut clean,0.1,.Blow) }
+    assert !clean.harm.infected && blood_ratio(clean) == 1.0
+    let v = Vitals { fullness:0.2,mode:.HardSurvival,harm:Harm { queasy:true,infected:true } }
+    assert about_same(food_ratio(v),0.7992,0.0001)
+    feel_harm(mut v,Around {},2.1/Around {}.days)
+    assert !v.harm.infected && v.harm.queasy
+}
+
+test "the first death on land is a knock-out, later ones and drowning aren't" {
+    let v = Vitals { fullness:0.7,stamina:90.0 }
+    hurt(mut v,200.0,.Blow)
+    assert knocked_out(v)
+    let wet = v
+    wet.chill.swim = 0.2
+    assert !knocked_out(wet)
+    come_round(mut v)
+    assert v.health == 28.0 && v.energy == 11.0 && v.fullness == 0.7 && v.thirst == 0.35 && v.needs.spell == 4.0 && v.harm.bloody && !knocked_out(v)
+    hurt(mut v,200.0,.Blow)
+    assert is_dead(v) && !knocked_out(v)
+}
+
+test "a player at death's door gets one point over it back" {
+    let v = Vitals { health:4.0,goal:4.0 }
+    time_passes(mut v,Around { running:true },13)
+    assert v.health == 4.0
+    time_passes(mut v,Around {},13)
+    assert v.health == 11.0
+}

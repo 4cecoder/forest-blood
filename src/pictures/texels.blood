@@ -1,0 +1,174 @@
+namespace forest.unity
+
+// Whole-texture decoding to 0xAABBGGRR, row 0 at the bottom as Unity stores it. Integer only, one block at a time.
+fn expand5(v:u64) -> u64 { (v << 3) | (v >> 2) }
+
+fn block_colors(word:u64,four:bool,mut pal:[u64]) {
+    let a = word & 0xffff
+    let b = (word >> 16) & 0xffff
+    let c:[u64;6] = [expand5(a >> 11),((a >> 3) & 252) | ((a >> 9) & 3),expand5(a & 31),
+                     expand5(b >> 11),((b >> 3) & 252) | ((b >> 9) & 3),expand5(b & 31)]
+    let thirds = four || a > b
+    pal[0] = c[0] | (c[1] << 8) | (c[2] << 16) | 0xff000000
+    pal[1] = c[3] | (c[4] << 8) | (c[5] << 16) | 0xff000000
+    pal[2] = 0xff000000
+    pal[3] = if thirds { 0xff000000 } else { 0 }
+    for k in 0..3 {
+        if thirds {
+            pal[2] |= ((c[k]*2+c[k+3])/3) << (k*8)
+            pal[3] |= ((c[k]+c[k+3]*2)/3) << (k*8)
+        } else { pal[2] |= ((c[k]+c[k+3])/2) << (k*8) }
+    }
+}
+
+fn block_alphas(word:u64,mut pal:[u64]) {
+    let a = word & 255
+    let b = (word >> 8) & 255
+    pal[0] = a
+    pal[1] = b
+    for i in 1..7 {
+        pal[i+1] = if a > b { ((7-i)*a+i*b)/7 } else if i < 5 { ((5-i)*a+i*b)/5 } else if i == 5 { 0 } else { 255 }
+    }
+}
+
+fn little(b:[u8],at:u64,bytes:u64) -> u64 {
+    let v:u64 = 0
+    for i in 0..bytes { v |= b[at+i].to_u64() << (i*8) }
+    v
+}
+
+fn blocks_to_rgba(data:[u8],width:u64,height:u64,alpha:bool) -> Vec<u32> fails { std.Malformed } {
+    let stride:u64 = if alpha { 16 } else { 8 }
+    let across = (width+3)/4
+    if across*((height+3)/4)*stride > data.len() { fail std.Malformed { at:data.len() } }
+    let out = Vec.filled<u32>(width*height,0)
+    let pal:[u64;4] = [0;4]
+    let fade:[u64;8] = [0;8]
+    for by in 0..(height+3)/4 {
+        for bx in 0..across {
+            let at = (by*across+bx)*stride
+            let word = little(data,at+stride-8,8)
+            block_colors(word,alpha,mut pal)
+            let picks = word >> 32
+            let opacity:u64 = 0
+            if alpha {
+                opacity = little(data,at,8)
+                block_alphas(opacity,mut fade)
+                opacity = opacity >> 16
+            }
+            for y in 0..std.num.min(4,height-by*4) {
+                for x in 0..std.num.min(4,width-bx*4) {
+                    let k = y*4+x
+                    let rgba = pal[(picks >> (k*2)) & 3]
+                    if alpha { rgba = (rgba & 0xffffff) | (fade[(opacity >> (k*3)) & 7] << 24) }
+                    out[(by*4+y)*width+bx*4+x] = rgba.to_u32()
+                }
+            }
+        }
+    }
+    out
+}
+
+fn mip_size(format:u64,w:u64,h:u64) -> Option<u64> {
+    match format {
+        3 => .Some(w*h*3),
+        4 | 5 => .Some(w*h*4),
+        10 => .Some((w+3)/4*((h+3)/4)*8),
+        12 => .Some((w+3)/4*((h+3)/4)*16),
+        _ => .None
+    }
+}
+
+/// One smaller copy of a texture, as a texture of its own. A crunched one has to be unpacked instead.
+pub fn mip(t:Texture,level:u64) -> Option<Texture> {
+    if level >= t.mips { return .None }
+    let out = Texture { width:t.width,height:t.height,format:t.format,mips:1,offset:t.offset,size:0,stream:t.stream.clone() }
+    for i in 0..=level {
+        out.offset += out.size
+        out.width = std.num.max(t.width >> i,1)
+        out.height = std.num.max(t.height >> i,1)
+        out.size = mip_size(t.format,out.width,out.height)?
+    }
+    if out.offset+out.size > t.offset+t.size { return .None }
+    .Some(out)
+}
+
+/// Unpack one mip of a crunched texture from its own bytes.
+pub fn crunched(t:Texture,data:[u8],level:u64) -> Vec<u32> fails { std.Malformed } {
+    if t.format != 28 && t.format != 29 { fail std.Malformed { at:t.format } }
+    blocks_to_rgba(uncrunch(data,t.format,level)?,std.num.max(t.width >> level,1),std.num.max(t.height >> level,1),t.format == 29)?
+}
+
+/// Decode the largest mip of an RGB24, RGBA32, ARGB32, DXT1, DXT5 or crunched texture. `bytes` is the archive or its stream.
+pub fn texels(t:Texture,bytes:[u8]) -> Vec<u32> fails { std.Malformed } {
+    check_range(t.offset,t.size,bytes.len())?
+    let data:[u8] = bytes[t.offset..t.offset+t.size]
+    match t.format {
+        3 | 4 => {
+            let stride = t.format
+            if t.width*t.height*stride > data.len() { fail std.Malformed { at:t.offset } }
+            let out = Vec.with_capacity<u32>(t.width*t.height)
+            for i in 0..t.width*t.height {
+                let v = little(data,i*stride,stride)
+                out.push((if stride == 4 { v } else { v | 0xff000000 }).to_u32())
+            }
+            out
+        }
+        5 => {
+            if t.width*t.height*4 > data.len() { fail std.Malformed { at:t.offset } }
+            let out = Vec.with_capacity<u32>(t.width*t.height)
+            for i in 0..t.width*t.height { out.push((little(data,i*4+1,3) | (data[i*4].to_u64() << 24)).to_u32()) }
+            out
+        }
+        10 | 12 => blocks_to_rgba(data,t.width,t.height,t.format == 12)?
+        28 | 29 => blocks_to_rgba(uncrunch(data,t.format,0)?,t.width,t.height,t.format == 29)?
+        _ => { fail std.Malformed { at:t.format } }
+    }
+}
+
+/// Find a class's object by its path ID. Entry numbers and path IDs differ: do not mix them up.
+pub fn entry_of(dir:Directory,path:str,class:u64) -> Option<u64> {
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id == class && dir.entries[i].name == path { return .Some(i) }
+    }
+    .None
+}
+
+test "block colours: four-step and punch-through palettes, and alpha ramps" {
+    let pal:[u64;4] = [0;4]
+    block_colors(0xf800 | (0x001f << 16),false,mut pal)
+    assert pal[0] == 0xff0000ff && pal[1] == 0xffff0000 && pal[2] == 0xff5500aa && pal[3] == 0xffaa0055
+    block_colors(0x001f | (0xf800 << 16),false,mut pal)
+    assert pal[2] == 0xff7f007f && pal[3] == 0
+    block_colors(0x001f | (0xf800 << 16),true,mut pal)
+    assert pal[3] == 0xff5500aa
+    let fade:[u64;8] = [0;8]
+    block_alphas(255,mut fade)
+    assert fade[1] == 0 && fade[2] == 218 && fade[7] == 36
+    block_alphas(255 << 8,mut fade)
+    assert fade[2] == 51 && fade[6] == 0 && fade[7] == 255
+}
+
+test "a mip is found by the sizes before it, and ARGB is turned round" {
+    let t = Texture { width:8,height:4,format:10,mips:3,offset:100,size:32,stream:"" }
+    let .Some(m) = mip(t,1) else { fail std.Malformed { at:0 } }
+    assert m.width == 4 && m.height == 2 && m.offset == 116 && m.size == 8
+    assert mip(t,2).is_some() && mip(t,3).is_none()
+    t.size = 31
+    assert mip(t,2).is_none()
+    t.format = 29
+    assert mip(t,0).is_none() && (try crunched(t,[],0)).is_err()
+    let one = Texture { width:1,height:1,format:5,mips:1,offset:0,size:4,stream:"" }
+    let b:[u8;4] = [4,1,2,3]
+    assert texels(one,b)? == [0x04030201]
+}
+
+test "texels reads packed RGB and refuses short data and unknown formats" {
+    let t = Texture { width:2,height:1,format:3,mips:1,offset:1,size:6,stream:"" }
+    let b:[u8;7] = [9,1,2,3,4,5,6]
+    assert texels(t,b)? == [0xff030201,0xff060504]
+    t.width = 3
+    assert (try texels(t,b)).is_err()
+    t.format = 99
+    assert (try texels(t,b)).is_err()
+}

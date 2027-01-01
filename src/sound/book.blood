@@ -1,0 +1,159 @@
+namespace forest.unity
+
+// What an FMOD Studio project says about its sounds, from all its banks together. Things name each other by GUID; here each
+// GUID gets a number, and `seats` says what lies behind it. 0 is no one. A parameter shares its GUID with its own sheet, so
+// `twins` holds what comes second under a number.
+
+pub struct SoundBook {
+    pub events:Vec<SoundEvent> = [], pub lines:Vec<SoundLine> = [], pub players:Vec<SoundPlayer> = [], pub waves:Vec<SoundWave> = [],
+    pub curves:Vec<Vec<CurvePoint>> = [], pub controls:Vec<SoundControl> = [], pub params:Vec<SoundParam> = [], pub sheets:Vec<SoundSheet> = [],
+    pub maps:Vec<Vec<(f32,f32)>> = [], pub buses:Vec<SoundBus> = [], pub effects:Vec<SoundEffect> = [], pub mods:Vec<SoundMod> = [],
+    numbers:Map<SoundGuid,u64>, seats:Vec<(SoundKind,u64)>, twins:Map<u64,(SoundKind,u64)>, paths:Map<str,u64>
+}
+
+pub fn sound_book() -> SoundBook { SoundBook { numbers:Map.new(),seats:[(.Nothing,0)],twins:Map.new(),paths:Map.new() } }
+
+@derive(Copy, Eq, std.Hash)
+struct SoundGuid { a:u64, b:u64 }
+
+@derive(Copy, Eq)
+pub enum SoundKind { Nothing, Event, Line, Player, Wave, Curve, Control, Param, Sheet, Map, Bus, Effect, Mod }
+
+/// A value of some other thing that curves and modulators move. `id` is 0 volume, 1 pitch; 1000 and up are an effect's own.
+pub struct SoundProp { pub id:u64, pub adds:bool, pub map:u64, pub controls:Vec<u64>, pub mods:Vec<u64> }
+
+pub struct SoundEvent { pub line:u64, pub input:u64, pub master:u64, pub sheets:Vec<u64>, pub props:Vec<SoundProp> = [] }
+
+/// A player's place on a timeline, in samples of 48 kHz. A tied one follows the timeline; others play on once they started.
+@derive(Copy)
+pub struct LineBox { pub player:u64, pub from:u64, pub size:u64, pub tied:bool }
+
+/// Within `from..to` the timeline goes on at the marker `mark`, when each parameter lies in its range.
+pub struct LineJump { pub mark:u64, pub from:u64, pub to:u64, pub when:Vec<(u64,f32,f32)>, pub chance:f32 }
+
+pub struct SoundLine { pub boxes:Vec<LineBox>, pub holds:Vec<u64>, pub marks:Vec<(u64,u64)>, pub jumps:Vec<LineJump> = [] }
+
+@derive(Copy, Eq)
+pub enum PlayerKind { Wave, Many, Event, Scatter, Code }
+
+/// What plays: one sample, a choice of several, another event, or a scatter of any of these over time. `skip` is how far into
+/// its sound it starts, of 10000; `apart` how many metres from the event a scattered one is put.
+pub struct SoundPlayer {
+    pub kind:PlayerKind, pub target:u64 = 0, pub choice:u64 = 0, pub parts:Vec<(u64,f32)> = [], pub starts:Vec<(u64,u64,f32)> = [],
+    pub most:u64 = 0, pub wait:[f32;2] = [0.0;2], pub apart:f32 = 0.0, pub skip:f32 = 0.0,
+    pub volume:f32 = 0.0, pub pitch:f32 = 0.0, pub loops:i64 = 0, pub chance:f32 = 100.0, pub delay:[f32;2] = [0.0;2], pub bus:u64 = 0,
+    pub props:Vec<SoundProp> = []
+}
+
+@derive(Copy)
+pub struct SoundWave { pub bank:u64, pub sample:u64 }
+
+@derive(Copy)
+pub struct CurvePoint { pub x:f32, pub y:f32, pub bend:f32, pub kind:u64 }
+
+/// `input` is a parameter or a timeline.
+@derive(Copy)
+pub struct SoundControl { pub input:u64, pub curve:u64 }
+
+@derive(Copy, Eq)
+pub enum ParamKind { Game, Distance, Cone, Facing, Bearing, Height, Other }
+
+pub struct SoundParam { pub name:str, pub kind:ParamKind, pub least:f32, pub most:f32, pub start:f32, pub drift:f32, pub chase:f32 }
+
+/// Players that run while a parameter lies within their stretch.
+pub struct SoundSheet { pub param:u64, pub boxes:Vec<(u64,f32,f32)> }
+
+/// A track or a mixer's bus: loudness in dB, pitch in semitones, and where it goes on to.
+pub struct SoundBus { pub volume:f32 = 0.0, pub pitch:f32 = 0.0, pub out:u64 = 0, pub effects:Vec<u64> = [], pub props:Vec<SoundProp> = [] }
+
+/// `dsp` is FMOD's number for the effect; 0 is a send, which isn't played.
+pub struct SoundEffect { pub dsp:u64, pub off:bool, pub values:Vec<f32> = [], pub props:Vec<SoundProp> = [] }
+
+/// 0 an envelope (start, peak, held, attack, hold, decay, release, shapes), 1 a random offset (least, most).
+pub struct SoundMod { pub kind:u64, pub values:Vec<f32> }
+
+fn number_of(mut k:SoundBook,g:SoundGuid) -> u64 {
+    if g.a == 0 && g.b == 0 { return 0 }
+    if k.numbers.lookup(g) is .Some(n) { return n }
+    k.seats.push((.Nothing,0))
+    k.numbers.insert(g,k.seats.len()-1)
+    k.seats.len()-1
+}
+
+/// Give something a number of its own, as `read_bank` does by GUID: for books made by hand in tests.
+pub fn seat_new(mut k:SoundBook,kind:SoundKind,at:u64) -> u64 {
+    k.seats.push((kind,at))
+    k.seats.len()-1
+}
+
+pub fn name_number(mut k:SoundBook,path:str,number:u64) { k.paths.insert(path.clone(),number) }
+
+/// What a number stands for, as a place in the list of its kind. None for another kind or nobody.
+@inline
+pub fn seat_of(k:SoundBook,number:u64,kind:SoundKind) -> Option<u64> {
+    if number >= k.seats.len() { return .None }
+    let (is,at) = k.seats[number]
+    if number == 0 { return .None }
+    if is == kind { return .Some(at) }
+    let .Some((other,there)) = k.twins.lookup(number) else { return .None }
+    if other == kind { .Some(there) } else { .None }
+}
+
+/// The event with a path such as "event:/ui/menu/back", as its place in `events`.
+pub fn event_named(k:SoundBook,path:str) -> Option<u64> {
+    let .Some(n) = k.paths.get_cloned_str(path) else { return .None }
+    seat_of(k,n,.Event)
+}
+
+/// The mixer's bus with a path such as "bus:/Music".
+pub fn bus_named(k:SoundBook,path:str) -> Option<u64> {
+    let .Some(n) = k.paths.get_cloned_str(path) else { return .None }
+    seat_of(k,n,.Bus)
+}
+
+/// The furthest an event is heard, from its panner and its Distance parameter. 0 when it isn't placed in the world.
+pub fn event_reach(k:SoundBook,event:u64) -> f32 {
+    let far:f32 = 0.0
+    if seat_of(k,k.events[event].master,.Bus) is .Some(b) {
+        for e in k.buses[b].effects {
+            let .Some(at) = seat_of(k,e,.Effect) else { continue }
+            let x:view SoundEffect = k.effects[at]
+            if x.dsp == PANNER && !x.off && x.values.len() > 13 && x.values[0] == 2.0 { far = std.f32.max(far,x.values[13]) }
+        }
+    }
+    if far == 0.0 { return 0.0 }
+    for n in k.events[event].sheets {
+        let .Some(s) = seat_of(k,n,.Sheet) else { continue }
+        let .Some(p) = seat_of(k,k.sheets[s].param,.Param) else { continue }
+        if k.params[p].kind == .Distance { far = std.f32.max(far,k.params[p].most) }
+    }
+    far
+}
+
+/// Curves over a timeline count in samples, kept as whole numbers; turn them into seconds. Call once, when every bank is read.
+pub fn finish_book(mut k:SoundBook) {
+    let done = Vec.filled<bool>(k.curves.len(),false)
+    for c in k.controls {
+        if seat_of(k,c.input,.Line).is_none() { continue }
+        let .Some(at) = seat_of(k,c.curve,.Curve) else { continue }
+        if done[at] { continue }
+        done[at] = true
+        for i in 0..k.curves[at].len() { k.curves[at][i].x = k.curves[at][i].x.to_bits().to_f32()/48000.0 }
+    }
+}
+
+/// FMOD's number for its panner, a low pass and a high pass (FMOD_DSP_TYPE).
+pub const PANNER:u64 = 27
+pub const LOW_PASS:u64 = 3
+pub const HIGH_PASS:u64 = 5
+
+/// Every path of an event that lies in the world, with how far it's heard.
+pub fn event_reaches(k:SoundBook) -> Vec<(str,f32)> {
+    let out:Vec<(str,f32)> = []
+    for (path,number) in k.paths.entries() {
+        let .Some(e) = seat_of(k,number,.Event) else { continue }
+        let far = event_reach(k,e)
+        if far > 0.0 { out.push((path.clone(),far)) }
+    }
+    out
+}

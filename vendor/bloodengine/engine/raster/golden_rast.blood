@@ -1,0 +1,331 @@
+/// Sections of the rasterizer golden tests: see tools/golden/raster/src/s1.rs. Each one does what the Rust section does with the real
+/// vrooom-rast and hashes the same words.
+namespace be.raster.golden
+
+priv fn hash_setup(mut g: G, t: be.raster.Setup, nvar: u64) {
+    g.hf(t.x0)
+    g.hf(t.y0)
+    g.hf(t.z0)
+    g.hf(t.dz10)
+    g.hf(t.dz20)
+    g.hf(t.q0)
+    g.hf(t.q1)
+    g.hf(t.q2)
+    g.hf(t.db1_dx)
+    g.hf(t.db1_dy)
+    g.hf(t.db2_dx)
+    g.hf(t.db2_dy)
+    for i in 0..nvar * 3 { g.hf(t.var[i]) }
+    for k in 0..3 {
+        let e = if k == 0 { t.edges.e0 } else { if k == 1 { t.edges.e1 } else { t.edges.e2 } }
+        g.hl(e.a)
+        g.hl(e.b)
+        g.hl(e.c)
+        g.hl(e.bias)
+    }
+    g.hi(t.bbox.min_x)
+    g.hi(t.bbox.min_y)
+    g.hi(t.bbox.max_x)
+    g.hi(t.bbox.max_y)
+    g.hu(if t.front { 1 } else { 0 })
+    g.hf(t.z_lo)
+    g.hf(t.z_hi)
+}
+
+/// What the Rust `opts` function draws, in the same order.
+pub struct Opts {
+    pub cull: be.raster.Cull
+    pub front: be.raster.Front
+    pub o: be.raster.Options
+    pub scissor: be.raster.Rect
+}
+
+pub fn ropts(mut g: G) -> Opts {
+    let c = g.ri(4)
+    let cull = if c == 3 { be.raster.Cull.Front } else { if c == 2 { be.raster.Cull.Back } else { be.raster.Cull.None } }
+    let front = if g.ri(2) == 0 { be.raster.Front.CounterClockwise } else { be.raster.Front.Clockwise }
+    let depth_clamp = g.ri(4) == 0
+    let bias_enable = g.ri(2) == 0
+    let bias_constant = g.rf(-4.0, 4.0)
+    let bias_slope = g.rf(-3.0, 3.0)
+    let k = g.ri(3)
+    let bias_clamp: f32 = if k == 0 { 0.0 } else { if k == 1 { 0.01 } else { -0.01 } }
+    let r = g.ri(3)
+    let depth_res_r: f32 = if r == 0 { 0.0 } else { if r == 1 { 1.0 / 16777215.0 } else { 1.0 / 65535.0 } }
+    let scissor = if g.ri(3) == 0 {
+        let x0 = g.ri(30).to_i32()
+        let y0 = g.ri(20).to_i32()
+        let w = 5 + g.ri(50).to_i32()
+        let h = 5 + g.ri(30).to_i32()
+        be.raster.Rect { min_x: x0, min_y: y0, max_x: x0 + w, max_y: y0 + h }
+    } else { WIDE_RECT }
+    Opts { cull, front, o: be.raster.Options { depth_clamp, bias_enable, bias_constant, bias_slope, bias_clamp, depth_res_r }, scissor }
+}
+
+pub fn build_tri(t: Vec<be.raster.ClipVertex>, cull: be.raster.Cull, front: be.raster.Front, scissor: be.raster.Rect, nvar: u64, o: be.raster.Options) -> Option<be.raster.Setup> {
+    be.raster.build(t[0].clone(), t[1].clone(), t[2].clone(), viewport(), scissor, cull, front, nvar, o)
+}
+
+pub fn raster_fixed() -> u64 {
+    let g = G { rng: 0x1234abcd }
+    let specials: Vec<f32> = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 0.0, -0.0, 8000000.0, -8000000.0, 8000001.0, 1e30, -1e30, 1e-30,
+        0.001953125, -0.001953125, 0.005859375, 0.5, 1.5, 2.5, 255.5 / 256.0, 16777216.0, 0.0019531252]
+    for s in specials { g.hi(be.raster.fixed_from_f32(s)) }
+    for i in 0..3000 {
+        let m = i % 4
+        let v: f32 = if m == 0 { g.rf(-70.0, 70.0) } else {
+            if m == 1 { g.rf(-9e6, 9e6) } else {
+                if m == 2 { (g.ri(65536).to_f32() - 32768.0) / 512.0 } else { g.rf(-1.0, 1.0) * 1e-2 }
+            }
+        }
+        g.hi(be.raster.fixed_from_f32(v))
+    }
+    g.h
+}
+
+pub fn raster_setup() -> u64 {
+    let g = G { rng: 0x5e7a0001 }
+    for i in 0..1500 {
+        let t = rtri(mut g, (i % 6).to_u32())
+        let po = ropts(mut g)
+        match build_tri(t, po.cull, po.front, po.scissor, 4, po.o) {
+            .Some(s) => {
+                g.hu(1)
+                hash_setup(mut g, s, 4)
+            }
+            .None => g.hu(0)
+        }
+    }
+    g.h
+}
+
+pub fn raster_clip() -> u64 {
+    let g = G { rng: 0xc11b0002 }
+    for i in 0..1500 {
+        let t = rtri(mut g, (i % 6).to_u32())
+        let clamp = g.ri(4) == 0
+        let poly = be.raster.clip_triangle(t[0].clone(), t[1].clone(), t[2].clone(), 4, clamp)
+        g.hu(poly.len().to_u32())
+        for v in poly {
+            g.hf(v.x)
+            g.hf(v.y)
+            g.hf(v.z)
+            g.hf(v.w)
+            for c in 0..4 { g.hf(v.var[c]) }
+        }
+    }
+    g.h
+}
+
+priv fn cover_class(c: be.raster.Cover) -> u32 {
+    match c {
+        be.raster.Cover.Reject => 0
+        be.raster.Cover.Partial => 1
+        be.raster.Cover.Full => 2
+    }
+}
+
+pub fn raster_cover() -> u64 {
+    let g = G { rng: 0xc0be0003 }
+    let cov: Vec<u8> = Vec.filled(64, 0)
+    for i in 0..400 {
+        let t = rtri(mut g, (i % 4).to_u32())
+        let .Some(setup) = build_tri(t, be.raster.Cull.None, be.raster.Front.CounterClockwise, WIDE_RECT, 0, be.raster.Options {}) else {
+            g.hu(0)
+            continue
+        }
+        let r = if g.ri(3) == 0 {
+            let x0 = g.ri(30).to_i32()
+            let y0 = g.ri(20).to_i32()
+            let w = 5 + g.ri(40).to_i32()
+            let h = 5 + g.ri(30).to_i32()
+            be.raster.Rect { min_x: x0, min_y: y0, max_x: x0 + w, max_y: y0 + h }
+        } else { viewport().pixel_rect() }
+        let tx0 = setup.bbox.min_x >> 3
+        let ty0 = setup.bbox.min_y >> 3
+        let tx1 = (setup.bbox.max_x + 7) >> 3
+        let ty1 = (setup.bbox.max_y + 7) >> 3
+        for ty in (ty0 - 1)..(ty1 + 1) {
+            for tx in (tx0 - 1)..(tx1 + 1) {
+                let c = be.raster.tile_coverage(setup.edges, r, tx * 8, ty * 8, 128, 128)
+                g.hq(c.exec)
+                g.hq(c.live)
+                let m = be.raster.tile_coverage4(setup.edges, r, tx * 8, ty * 8, mut cov)
+                g.hq(m.exec)
+                g.hq(m.live)
+                g.hu(m.interior.to_u32())
+                for w in 0..16 {
+                    g.hu(cov[w * 4].to_u32() | (cov[w * 4 + 1].to_u32() << 8) | (cov[w * 4 + 2].to_u32() << 16) | (cov[w * 4 + 3].to_u32() << 24))
+                }
+            }
+        }
+        let ox = g.ri(256).to_i32()
+        let oy = g.ri(256).to_i32()
+        for ty in ty0..ty1 {
+            for tx in tx0..tx1 {
+                let c = be.raster.tile_coverage(setup.edges, r, tx * 8, ty * 8, ox, oy)
+                g.hq(c.exec)
+                g.hq(c.live)
+            }
+        }
+        for by in 0..4 {
+            for bx in 0..4 {
+                let x = (bx.to_i32() - 1) * 32
+                let y = (by.to_i32() - 1) * 32
+                g.hu(cover_class(be.raster.block_cover(setup.edges, r, x, y, 32, 1)))
+                g.hu(cover_class(be.raster.block_cover(setup.edges, r, x, y, 32, 4)))
+                g.hu(cover_class(be.raster.block_cover(setup.edges, r, x, y, 32, 0)))
+                g.hu(cover_class(be.raster.block_cover(setup.edges, r, x, y, 64, 4)))
+                g.hu(cover_class(be.raster.block_cover(setup.edges, r, x, y, 64, 0)))
+            }
+        }
+    }
+    g.h
+}
+
+priv fn depth_setup(mut g: G, kind: u32, o: be.raster.Options, nvar: u64) -> Option<be.raster.Setup> {
+    let t = rtri(mut g, kind)
+    build_tri(t, be.raster.Cull.None, be.raster.Front.CounterClockwise, WIDE_RECT, nvar, o)
+}
+
+pub fn raster_depth() -> u64 {
+    let g = G { rng: 0xde97b004 }
+    for i in 0..600 {
+        let t = rtri(mut g, (i % 3).to_u32())
+        let po = ropts(mut g)
+        let .Some(s) = build_tri(t, be.raster.Cull.None, be.raster.Front.CounterClockwise, WIDE_RECT, 0, po.o) else {
+            g.hu(0)
+            continue
+        }
+        for _ in 0..6 {
+            let tx = g.ri(8).to_i32() * 8
+            let ty = g.ri(6).to_i32() * 8
+            let p = s.tile_plane(tx, ty)
+            g.hf(p.org)
+            g.hf(p.dx)
+            g.hf(p.dy)
+            let cx = g.rf(0.0, 8.0)
+            let cy = g.rf(0.0, 8.0)
+            g.hf(p.at(cx, cy))
+            let px = g.rf(-5.0, 70.0)
+            let py = g.rf(-5.0, 50.0)
+            g.hf(s.depth_unclamped(px, py))
+            g.hf(s.depth_at(px, py))
+        }
+        g.hf(s.depth_unclamped(1e7, -3e7))
+        for _ in 0..4 {
+            let x0 = g.ri(50).to_i32()
+            let y0 = g.ri(40).to_i32()
+            let x1 = x0 + 1 + g.ri(12).to_i32()
+            let y1 = y0 + 1 + g.ri(10).to_i32()
+            let k = g.ri(3)
+            let res: f32 = if k == 0 { 0.0 } else { if k == 1 { 1.0 / 16777215.0 } else { 1.0 / 65535.0 } }
+            let a = s.box_bounds(x0, y0, x1, y1, res, false)
+            g.hf(a.0)
+            g.hf(a.1)
+            let b = s.box_bounds(x0, y0, x1, y1, res, true)
+            g.hf(b.0)
+            g.hf(b.1)
+        }
+    }
+    g.h
+}
+
+pub fn raster_interp() -> u64 {
+    let g = G { rng: 0x1a7e0005 }
+    for i in 0..500 {
+        let t = rtri(mut g, (i % 2).to_u32())
+        let .Some(s) = build_tri(t.clone(), be.raster.Cull.None, be.raster.Front.CounterClockwise, WIDE_RECT, 4, be.raster.Options {}) else {
+            g.hu(0)
+            continue
+        }
+        if i % 5 == 0 {
+            let w = t[0].w
+            let a: Vec<be.raster.ClipVertex> = []
+            for v in t {
+                a.push(be.raster.ClipVertex { x: v.x / v.w * w, y: v.y / v.w * w, z: v.z / v.w * w, w, var: v.var.clone() })
+            }
+            match build_tri(a, be.raster.Cull.None, be.raster.Front.CounterClockwise, WIDE_RECT, 4, be.raster.Options {}) {
+                .Some(x) => { s = x }
+                .None => {}
+            }
+        }
+        for n in 0..2 {
+            let slots = 3 + n
+            let tx = g.ri(8).to_i32() * 8
+            let ty = g.ri(6).to_i32() * 8
+            let rm = g.ri(65536)
+            let m = g.ri(4)
+            let qmask: u32 = if m == 0 { 0xffff } else { if m == 1 { 0x5555 } else { if m == 2 { 0x0f0f } else { rm } } }
+            g.hu(qmask)
+            let ti = s.tile_interp(tx, ty)
+            for lane in 0..64 {
+                if ((qmask >> (lane / 4).to_u32()) & 1) != 0 {
+                    let b = s.bary(ti, lane)
+                    for k in 0..slots { g.hf(s.value(k, b)) }
+                }
+            }
+        }
+    }
+    g.h
+}
+
+priv fn hiz_code(r: be.raster.HiZResult) -> u32 {
+    match r {
+        be.raster.HiZResult.Reject => 0
+        be.raster.HiZResult.Accept => 1
+        be.raster.HiZResult.Unknown => 2
+    }
+}
+
+priv fn compare_of(i: u32) -> be.raster.Compare {
+    match i {
+        0 => be.raster.Compare.Never
+        1 => be.raster.Compare.Less
+        2 => be.raster.Compare.Equal
+        3 => be.raster.Compare.LessOrEqual
+        4 => be.raster.Compare.Greater
+        5 => be.raster.Compare.NotEqual
+        6 => be.raster.Compare.GreaterOrEqual
+        _ => be.raster.Compare.Always
+    }
+}
+
+pub fn raster_hiz() -> u64 {
+    let g = G { rng: 0x41b20006 }
+    let h = be.raster.HiZ.new(256, 192)
+    for _ in 0..40 {
+        let x0 = g.ri(100).to_i32()
+        let y0 = g.ri(100).to_i32()
+        let w = 1 + g.ri(150).to_i32()
+        let hh = 1 + g.ri(90).to_i32()
+        let area = be.raster.Rect { min_x: x0, min_y: y0, max_x: x0 + w, max_y: y0 + hh }
+        let k = g.ri(8)
+        let lo: f32 = if k == 0 { std.f32.NAN } else { if k == 1 { -std.f32.INFINITY } else { g.rf(0.0, 0.5) } }
+        let hi = g.rf(0.5, 1.0)
+        h.reset(area, lo, hi)
+        for _ in 0..60 {
+            let tx = g.ri(32).to_i32()
+            let ty = g.ri(24).to_i32()
+            let op = compare_of(g.ri(8))
+            let zmin = g.rf(-0.1, 1.1)
+            let zmax: f32 = zmin + g.rf(0.0, 0.4)
+            if g.ri(16) == 0 { zmax = std.f32.NAN }
+            let bx = g.ri(4).to_i32()
+            let by = g.ri(3).to_i32()
+            g.hu(hiz_code(h.test_tile(tx, ty, op, zmin, zmax)))
+            g.hu(hiz_code(h.test_block(bx, by, op, zmin, zmax)))
+            if g.ri(2) == 0 {
+                let wmin = g.rf(0.0, 1.0)
+                let wmax: f32 = if g.ri(20) == 0 { std.f32.INFINITY } else { wmin + g.rf(0.0, 0.3) }
+                h.update_tile(tx, ty, wmin, wmax, g.ri(3) == 0)
+            }
+            if g.ri(2) == 0 {
+                let wmin = g.rf(0.0, 1.0)
+                let wmax = wmin + g.rf(0.0, 0.3)
+                h.update_block(bx, by, wmin, wmax, g.ri(3) == 0)
+            }
+        }
+    }
+    g.h
+}

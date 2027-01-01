@@ -1,0 +1,104 @@
+/// The hashes machines compare worlds by.
+/// Ported from PurrNet Cheetah, engine/src/net.c and engine/include/purr/{net,nan}.h (MIT).
+///
+/// CPUs disagree on the bits of 0/0 (ARM 0x7fc00000, x86 0xffc00000), so every 4 bytes that hold
+/// ARM's NaN, or the high half of its f64 NaN, are read as x86's.
+namespace be.core
+
+/// Where a chained hash starts: `hash_end(hash_more(HASH_START, piece))`.
+pub const HASH_START: u64 = 0x9e3779b97f4a7c15
+
+priv const STRIPE: u64 = 64
+priv const STRIPES_A_BLOCK: u64 = 16
+priv const SCRAMBLE: u64 = 0x9e3779b1
+
+priv const WIDE_KEY: [u64; 24] = [
+    0xf1d471bf300d2aca, 0xb98d6eedd4dbcb43, 0xe41ee98106e4c3fc, 0x9c8a5940ddcaf100,
+    0x11b96d3559621c0f, 0x2f6492f64c4825c7, 0x4f68dff234bd3f70, 0x5117ae9ab1a42248,
+    0xad0c1209d1d3db34, 0xac457600abab1f16, 0x4b606d258a0fa763, 0x043784baa9e95f59,
+    0x0ae390d1ef5642b1, 0x9d695d2fab53c13b, 0x532e68dca3e90347, 0xf8e6e506a1500e40,
+    0x47cdfc62d58f7bf2, 0x296bdd3ee2449306, 0x1f8513f3b10d4892, 0xdb64df13ce0e619f,
+    0xabef04b0b493cf32, 0x5ecc859d5bdacece, 0x8d192b91aad61bcd, 0xc15e687d2404f4aa,
+]
+
+priv const WIDE_START: [u64; 8] = [
+    0xad7d5c3025a25336, 0x2f00da7797f2515a, 0x1934e91f08d7208c, 0xf312f6ed745ef31a,
+    0x0662c9d801defbce, 0xa776b25c6399975a, 0x7821036870d8d6c0, 0x0373291aabc48b14,
+]
+
+@inline
+priv fn one_nan_half(half: u64) -> u64 {
+    if half == 0x7fc00000 || half == 0x7ff80000 { half | 0x80000000 } else { half }
+}
+
+@inline
+priv fn one_nan(word: u64) -> u64 { one_nan_half(word & 0xffffffff) | (one_nan_half(word >> 32) << 32) }
+
+/// Adds one word to a chain, as it is.
+@inline @overflow(wrap)
+pub fn hash_word(h: u64, word: u64) -> u64 {
+    (h ^ (word * 0xbf58476d1ce4e5b9)).rotate_left(27) * 0x94d049bb133111eb
+}
+
+/// Ends a chain.
+@inline @overflow(wrap)
+pub fn hash_end(h: u64) -> u64 {
+    let x = h ^ (h >> 33)
+    x = x * 0xff51afd7ed558ccd
+    x = x ^ (x >> 33)
+    x = x * 0xc4ceb9fe1a85ec53
+    x ^ (x >> 33)
+}
+
+/// The word at `at`, little-endian, with zeros for what is past the end.
+priv fn word_at(data: [u8], at: u64) -> u64 {
+    if at + 8 <= data.len() { return std.bytes.load_u64_le(data, at) }
+    let word: u64 = 0
+    let shift: u64 = 0
+    for i in at..data.len() {
+        word = word | (data[i].to_u64() << shift)
+        shift += 8
+    }
+    word
+}
+
+/// Adds a piece to a chain: its size, then its bytes.
+pub fn hash_more(h: u64, data: [u8]) -> u64 {
+    let out = hash_word(h, data.len())
+    let at: u64 = 0
+    while at < data.len() {
+        out = hash_word(out, one_nan(word_at(data, at)))
+        at += 8
+    }
+    out
+}
+
+/// The hash of a run of bytes, the same on every machine.
+pub fn hash(data: [u8]) -> u64 { hash_end(hash_more(HASH_START, data)) }
+
+/// Another hash, for long runs such as a world's pages. Its numbers are not `hash`'s.
+/// Plain words for now: Cheetah's SIMD paths give these same bits.
+@overflow(wrap)
+pub fn hash_wide(data: [u8]) -> u64 {
+    let acc: [u64; 8] = WIDE_START
+    let stripes = (data.len() + STRIPE - 1) / STRIPE
+    for n in 0..stripes {
+        let step = n % STRIPES_A_BLOCK
+        for j in 0..8u64 {
+            let at = n * STRIPE + j * 8
+            let word: u64 = if at < data.len() { one_nan(word_at(data, at)) } else { 0 }
+            let keyed = word ^ WIDE_KEY[step + j]
+            acc[j] = acc[j] + (keyed & 0xffffffff) * (keyed >> 32)
+            acc[j ^ 1] = acc[j ^ 1] + word
+        }
+        if step == STRIPES_A_BLOCK - 1 {
+            for j in 0..8u64 {
+                let a = acc[j]
+                acc[j] = ((a ^ (a >> 47)) ^ WIDE_KEY[16 + j]) * SCRAMBLE
+            }
+        }
+    }
+    let h = hash_word(HASH_START, data.len())
+    for j in 0..8u64 { h = hash_word(h, acc[j]) }
+    hash_end(h)
+}

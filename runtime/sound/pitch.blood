@@ -1,0 +1,86 @@
+namespace forest.host
+
+// A sample played faster or slower: its values between two frames.
+
+const WHOLE_FRAME:f64 = 4294967296.0
+
+/// Values at `frac`, `frac+step` ... between the frames, by a Hermite curve through the four around each. The first frame
+/// of `src` is the one before the last that was passed. The place counts in parts of 2^32.
+@overflow(wrap)
+fn resample_voice(src:[f32],stereo:bool,frac:f32,step:f32,mut left:[f32],mut right:[f32]) {
+    if step == 1.0 && frac == 0.0 {
+        if !stereo { for i in 0..MIX_BLOCK { left[i] = src[i+1] } } else { for i in 0..MIX_BLOCK {
+            left[i] = src[i*2+2]
+            right[i] = src[i*2+3]
+        } }
+        return
+    }
+    let t = (frac.to_f64()*WHOLE_FRAME).to_u64()
+    let inc = (step.to_f64()*WHOLE_FRAME).to_u64()
+    let i:u64 = 0
+    // Eight values at once: what lies around each is picked out first.
+    while i < MIX_BLOCK {
+        let (a,b,c,e,x):([f32;8],[f32;8],[f32;8],[f32;8],[f32;8]) = ([0.0;8],[0.0;8],[0.0;8],[0.0;8],[0.0;8])
+        if stereo {
+            let (a2,b2,c2,e2):([f32;8],[f32;8],[f32;8],[f32;8]) = ([0.0;8],[0.0;8],[0.0;8],[0.0;8])
+            for q in 0..8 {
+                let w = src[(t >> 32)*2..(t >> 32)*2+8]
+                a[q] = w[0]
+                a2[q] = w[1]
+                b[q] = w[2]
+                b2[q] = w[3]
+                c[q] = w[4]
+                c2[q] = w[5]
+                e[q] = w[6]
+                e2[q] = w[7]
+                x[q] = frame_part(t)
+                t += inc
+            }
+            std.simd.f32x8.store_slice(hermite(a2,b2,c2,e2,x),mut right,i)
+        } else { for q in 0..8 {
+            let w = src[t >> 32..(t >> 32)+4]
+            a[q] = w[0]
+            b[q] = w[1]
+            c[q] = w[2]
+            e[q] = w[3]
+            x[q] = frame_part(t)
+            t += inc
+        } }
+        std.simd.f32x8.store_slice(hermite(a,b,c,e,x),mut left,i)
+        i += 8
+    }
+}
+
+@inline
+fn frame_part(t:u64) -> f32 { ((t >> 8) & 16777215).to_u32().cast_signed().to_f32()*(1.0/16777216.0) }
+
+@inline
+fn hermite(a:[f32;8],b:[f32;8],c:[f32;8],e:[f32;8],x:[f32;8]) -> simd<f32,8> {
+    let va = std.simd.f32x8.from_array(a)
+    let vb = std.simd.f32x8.from_array(b)
+    let vc = std.simd.f32x8.from_array(c)
+    let vx = std.simd.f32x8.from_array(x)
+    let half = std.simd.f32x8.splat(0.5)
+    let c3 = half*(std.simd.f32x8.from_array(e)-va)+std.simd.f32x8.splat(1.5)*(vb-vc)
+    let c2 = va-vb+vc-vb-c3
+    ((c3*vx+c2)*vx+half*(vc-va))*vx+vb
+}
+
+test "between the frames a straight line stays straight, and both channels keep their own" {
+    let src:Vec<f32> = []
+    for i in 0..MIX_BLOCK*2+8 {
+        src.push(i.to_f32()-1.0)
+        src.push(5.0-i.to_f32())
+    }
+    let left:Vec<f32> = Vec.filled<f32>(MIX_BLOCK,0.0)
+    let right:Vec<f32> = Vec.filled<f32>(MIX_BLOCK,0.0)
+    for step in [1.0f32,0.5,1.75] {
+        resample_voice(src[0..src.len()],true,0.25,step,mut left,mut right)
+        for i in 0..MIX_BLOCK {
+            let at = 0.25+step*i.to_f32()
+            assert be.core.abs(left[i]-at) < 0.001 && be.core.abs(right[i]-4.0+at) < 0.001
+        }
+    }
+    resample_voice(src[0..src.len()],true,0.0,1.0,mut left,mut right)
+    assert left[7] == 7.0 && right[7] == -3.0
+}

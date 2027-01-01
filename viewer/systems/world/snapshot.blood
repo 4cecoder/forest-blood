@@ -1,0 +1,72 @@
+namespace viewer
+
+// Pictures of the world from any place, for scripts and tests of looks. No window is shown and no game started.
+
+/// A place to look from. Below zero, `y` is a height over the ground. From 9000 up it is the wreck's place number and the
+/// rest counts from where the player wakes.
+struct Snapshot { spot:[f32;5], w:i32, h:i32, path:str, time:f32 }
+
+/// "x,y,z,yaw,pitch,width,height,FILE.ppm" and maybe ",TIME" in degrees after it; several with ";" between them.
+fn snapshots(text:str) -> Vec<Snapshot> fails { std.Malformed,std.Overflow } {
+    let out:Vec<Snapshot> = []
+    for one in text.split(";") {
+        let all = one.split(",")
+        if all.len() != 8 && all.len() != 9 { return [] }
+        let spot:[f32;5] = [0.0;5]
+        for i in 0..5 { spot[i] = std.num.parse_f64(all[i])?.to_f32() }
+        out.push(Snapshot { spot,w:std.num.parse_u64(all[5])?.to_u32().cast_signed(),h:std.num.parse_u64(all[6])?.to_u32().cast_signed(),path:all[7].clone(),
+            time:if all.len() == 9 { std.num.parse_f64(all[8])?.to_f32() } else { forest.host.FIRST_TIME } })
+    }
+    out
+}
+
+fn eye_for(mut out:forest.host.Outdoors,one:Snapshot) -> (be.core.Vec3,f32) needs { std.sys.Stdio } {
+    let (x,y,z,yaw) = (one.spot[0],one.spot[1],one.spot[2],one.spot[3])
+    let wake:Option<(be.core.Vec3,f32)> = if y >= 9000.0 { forest.host.crash(mut out,(y-9000.0).to_u64()) } else { .None }
+    if wake is .Some(w) { x += w.0.x; y = w.0.y+4.281+(y-be.core.floor(y))*100.0; z += w.0.z; yaw += w.1; std.sys.Stdio.eprintln("wake $x $y $z $yaw ground ${forest.host.ground_height(out.land,x,z) ?? 0.0}") }
+    (be.core.Vec3.new(x,if y < 0.0 { (forest.host.ground_height(out.land,x,z) ?? 0.0)-y } else { y },z),yaw)
+}
+
+fn world_pictures(data:str,text:str) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let wanted:Option<Vec<Snapshot>> = try snapshots(text)
+    let wanted = wanted ?? []
+    if wanted.is_empty() { std.sys.Stdio.eprintln("FOREST_PICTURE takes one or many places: x,y,z,yaw,pitch,width,height,FILE.ppm[,TIME];..."); return false }
+    let began = std.sys.Clock.now()
+    let display = Display.open(.None)
+    if display == 0 { std.sys.Stdio.eprintln("No X display"); return false }
+    defer { let _ = Display.close(display) }
+    let screen = Display.screen(display)
+    let window = Display.window(display,Display.root(display,screen),0,0,64,64,0,0,0)
+    if !open_gl(display,window,screen) { std.sys.Stdio.eprintln("No OpenGL 4.3"); return false }
+    let .Ok(out) = (try forest.host.open_outdoors(data)) else { std.sys.Stdio.eprintln("Can't read the world"); return false }
+    let read = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("read ${(read-began)/1000000} ms: ${out.things.len()} things, ${out.models.len()} models, ${out.covers.len()} covers, ${out.sheets.len()} sheets, ${out.corners.len()/forest.host.SHAPE} corners, ${out.sites.len()} sites")
+    for i in 0..out.covers.len() {
+        let k = out.covers[i]
+        if k.albedo >= 0 && out.sheets[k.albedo.cast_unsigned()].mips == 0 { std.sys.Stdio.eprintln("no picture for cover $i") }
+        if k.bump >= 0 && out.sheets[k.bump.cast_unsigned()].mips == 0 { std.sys.Stdio.eprintln("no bumps for cover $i") }
+    }
+    let .Some(card) = make_card(move out) else { return false }
+    std.sys.Stdio.eprintln("upload ${(std.sys.Clock.now()-read)/1000000} ms")
+    for one in wanted {
+        let (eye,yaw) = eye_for(mut card.out,one)
+        let t = be.raster.Target.new(one.w,one.h,1)
+        let s = sight(eye,yaw,one.spot[4],75.0,one.w.to_f32()/one.h.to_f32())
+        // The eye starts afresh, used to the light here.
+        card.open = 0.0
+        draw_outdoors(mut card,s,one.time,0.0,mut t)
+        let ready = std.sys.Clock.now()
+        for i in 0..10 { draw_outdoors(mut card,s,one.time,i.to_f32()*0.1,mut t) }
+        std.sys.Stdio.eprintln("${one.path}: frame ${(std.sys.Clock.now()-ready)/10000} us, ${card.drawn} things in ${card.calls} calls, GL error ${Gl.error()}")
+        let bytes = std.bytes.of_str("P6\n${one.w} ${one.h}\n255\n")
+        for c in t.color { for k in 0..3 { bytes.push(((c >> (8*k).to_u32()) & 255).to_u8()) } }
+        if (try std.sys.Fs.write(one.path,bytes)).is_err() { return false }
+    }
+    true
+}
+
+test "places to look from are read whole or not at all" {
+    let all = snapshots("1,-2,3,0.5,0,640,360,a.ppm;1,9004,0,0,0,64,36,b.ppm,180")?
+    assert all.len() == 2 && all[0].time == forest.host.FIRST_TIME && all[1].time == 180.0 && all[1].spot[1] == 9004.0 && all[0].w == 640
+    assert snapshots("1,2,3")?.is_empty() && snapshots("")?.is_empty()
+}

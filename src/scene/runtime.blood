@@ -1,0 +1,33 @@
+namespace forest.unity
+
+// Unity 5.6 player layout. Decode activation separately so the generic
+// scene inspector can still read incomplete diagnostic fixtures.
+pub struct Activation {
+    pub objects: Map<str,bool>
+    pub enabled: Vec<Link>
+}
+
+pub fn activation(b:[u8]) -> Activation fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at:8 } }
+    let objects = Map.new<str,bool>()
+    let enabled: Vec<Link> = []
+    for i in 0..dir.entries.len() {
+        let item = dir.entries[i]
+        if item.class_id == 1 {
+            let c = object_reader(b,dir,i,1)?
+            let count = number(b,mut c,4)?
+            advance(mut c,count*12+4)?
+            aligned_text(b,mut c)?
+            advance(mut c,2)?
+            let flag = number(b,mut c,1)?
+            if flag > 1 || objects.contains(item.name) { fail std.Malformed { at:i } }
+            objects.insert(item.name.clone(),flag == 1)
+        } else if item.class_id == 114 {
+            let c = object_reader(b,dir,i,114)?
+            let owner = link(b,mut c)?
+            if number(b,mut c,1)? != 0 { enabled.push(owner) }
+        }
+    }
+    Activation { objects,enabled }
+}

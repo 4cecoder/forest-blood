@@ -1,0 +1,154 @@
+namespace forest.rules
+
+// A foundation with its floor, drawn from corner to corner: the original's FoundationArchitect and the FloorArchitect that
+// lies on it. Posts go down to the ground, beams join them level, and half logs make the floor.
+
+pub const FOUNDATION_POINTS:u64 = 10
+pub const FOUNDATION_ANGLE:f32 = 45.0
+// _maxLogScale of 2 over _maxScaleLogCost of 1: one log of the player's makes two lengths of the model's.
+const LOG_MAKES:f32 = 2.0
+// _maxHeightPercentWithoutDiagonal.
+const LEANS_FROM:f32 = 0.65
+
+/// A piece, and how many of the model's lengths it takes.
+@derive(Copy)
+pub struct Timber { pub at:be.core.Float4x4, pub long:f32 }
+
+/// The longest stretch between two posts.
+pub fn post_gap(log:be.core.Vec3) -> f32 { log.z*2.0 }
+
+/// Posts, beams and slanted logs of one stretch from `a` to `b`, which are level. `low` are the heights of the ground under
+/// both. `first` adds the post at `a`; `last` leaves out the one at `b`, where the ring closes.
+pub fn foundation_stretch(a:be.core.Vec3,b:be.core.Vec3,low:[f32;2],first:bool,last:bool,log:be.core.Vec3) -> Vec<Timber> {
+    let out:Vec<Timber> = []
+    let way = b.sub(a)
+    let share = way.length()/log.z
+    let deep = be.core.max(be.core.max(a.y-low[0],b.y-low[1]),0.01)
+    let tiers = be.core.max(be.core.ceil(deep/log.z),1.0).to_u64()
+    for k in 0..tiers {
+        let drop = log.z*k.to_f32()
+        let tall = if k+1 == tiers { deep-drop } else { log.z }
+        let middle = drop+log.z*0.5
+        if first { out.push(Timber { at:post(a,middle),long:1.0 }) }
+        if !last { out.push(Timber { at:post(b,middle),long:1.0 }) }
+        let on = a.add(way.scale(0.5)).sub(up(drop))
+        out.push(Timber { at:faced(on,way,be.core.Vec3.new(1.0,1.0,share)),long:share })
+        if tall > LEANS_FROM*log.z {
+            let slant = std.f32.sqrt(1.0+share*share)
+            out.push(Timber { at:faced(on.sub(up(log.z*0.5)),way.scale(0.5).sub(up(log.z*0.5)),be.core.Vec3.new(1.0,1.0,slant)),long:slant })
+        }
+    }
+    out
+}
+
+// The model's middle is its own zero, so a post hangs half above and half below its place.
+fn post(at:be.core.Vec3,down:f32) -> be.core.Float4x4 {
+    be.core.Float4x4 { c0:be.core.Float4 { x:1.0,y:0.0,z:0.0,w:0.0 },c1:be.core.Float4 { x:0.0,y:0.0,z:1.0,w:0.0 },
+        c2:be.core.Float4 { x:0.0,y:-1.0,z:0.0,w:0.0 },c3:be.core.Float4 { x:at.x,y:at.y-down,z:at.z,w:1.0 } }
+}
+
+/// How many of the player's logs the pieces take: each log is used up before the next is begun (StackLogsByScale).
+pub fn logs_for(all:Vec<Timber>) -> u64 {
+    let left:f32 = 0.0
+    let n:u64 = 0
+    for t in all {
+        if left <= 0.0 { n += 1; left = LOG_MAKES }
+        left -= t.long
+    }
+    n
+}
+
+/// The floor inside a ring of corners (the first isn't repeated): rows of half logs along lines square to the first edge.
+/// `log` is the floor log's box; its model begins at zero and runs along z.
+pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> {
+    let out:Vec<Timber> = []
+    if ring.len() < 3 { return out }
+    let first = ring[1].sub(ring[0])
+    let (right,_,ahead) = axes_along(be.core.Vec3.new(first.x,0.0,first.z))
+    let wide = log.x*1.025
+    let lo = be.core.Vec3.new(1.0e9,0.0,1.0e9)
+    let hi = be.core.Vec3.new(-1.0e9,0.0,-1.0e9)
+    let flat:Vec<be.core.Vec3> = []
+    for p in ring {
+        let d = p.sub(ring[0])
+        let q = be.core.Vec3.new(d.dot(right),0.0,d.dot(ahead))
+        flat.push(q)
+        lo = lo.min(q)
+        hi = hi.max(q)
+    }
+    // Corners on the outside go out a little further, so that the floor covers the beams.
+    let over = 0.65*wide
+    for k in 0..flat.len() {
+        let p = flat[k]
+        if p.z-lo.z < wide { flat[k].z = p.z-over } else if hi.z-p.z < wide { flat[k].z = p.z+over }
+        if p.x-lo.x < wide { flat[k].x = p.x-over } else if hi.x-p.x < wide { flat[k].x = p.x+over }
+    }
+    let from = lo.z-over
+    let rows = be.core.ceil((hi.z-lo.z+2.0*over)/wide).to_u64()
+    for r in 0..rows {
+        let z = from+r.to_f32()*wide
+        for (x0,x1) in chords(flat,z+0.001) {
+            let long = x1-x0
+            let n = be.core.max(be.core.ceil(long/(log.z*2.0)),1.0).to_u64()
+            let each = long/n.to_f32()
+            for i in 0..n {
+                let at = ring[0].add(right.scale(x0+each*i.to_f32())).add(ahead.scale(z))
+                out.push(Timber { at:faced(be.core.Vec3.new(at.x,y,at.z),right,be.core.Vec3.new(1.0,1.0,each/log.z)),long:each/log.z })
+            }
+        }
+    }
+    out
+}
+
+// Where a line at `z` is inside the polygon.
+fn chords(p:Vec<be.core.Vec3>,z:f32) -> Vec<(f32,f32)> {
+    let cuts:Vec<f32> = []
+    for i in 0..p.len() {
+        let (a,b) = (p[i],p[(i+1)%p.len()])
+        if (a.z <= z) == (b.z <= z) { continue }
+        cuts.push(a.x+(b.x-a.x)*(z-a.z)/(b.z-a.z))
+    }
+    for i in 1..cuts.len() {
+        let k = i
+        while k > 0 && cuts[k-1] > cuts[k] { let t = cuts[k]; cuts[k] = cuts[k-1]; cuts[k-1] = t; k -= 1 }
+    }
+    let out:Vec<(f32,f32)> = []
+    for i in 0..cuts.len()/2 { if cuts[i*2+1]-cuts[i*2] > 0.05 { out.push((cuts[i*2],cuts[i*2+1])) } }
+    out
+}
+
+const BEAM:be.core.Vec3 = be.core.Vec3 { x:0.811,y:0.857,z:4.885 }
+
+test "a stretch has posts down to the ground, a beam, and slanted logs where it's high" {
+    let a = be.core.Vec3.new(0.0,10.0,0.0)
+    let b = be.core.Vec3.new(9.77,10.0,0.0)
+    let low = foundation_stretch(a,b,[8.0,9.0],true,false,BEAM)
+    assert low.len() == 3 && low[0].long == 1.0 && be.core.abs(low[2].long-2.0) < 0.001
+    // The post's top is at the corner and its foot one length below.
+    assert be.core.abs(low[0].at.transform(be.core.Vec3.new(0.0,0.0,-2.4425)).y-10.0) < 0.001
+    assert foundation_stretch(a,b,[6.0,9.0],true,false,BEAM).len() == 4
+    assert foundation_stretch(a,b,[6.0,9.0],false,true,BEAM).len() == 2
+    // Seven metres down takes two tiers, the lower one without a slant.
+    assert foundation_stretch(a,b,[3.0,9.0],true,false,BEAM).len() == 7
+    for t in low { assert t.at.determinant() > 0.0 }
+}
+
+test "two posts share a log, and a long beam takes a whole one" {
+    let one = Timber { at:be.core.Float4x4.IDENTITY,long:1.0 }
+    let two = Timber { at:be.core.Float4x4.IDENTITY,long:2.0 }
+    assert logs_for([one,one]) == 1 && logs_for([one,one,two]) == 2 && logs_for([one,two,one]) == 2 && logs_for([]) == 0
+}
+
+test "the floor covers a square and stays inside an L" {
+    let log = be.core.Vec3.new(1.0,0.68,12.68)
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,0.0)]
+    let f = floor_rows(ring,5.0,log)
+    let covered:f32 = 0.0
+    for t in f { covered += t.long*12.68*1.025; assert t.at.c3.y == 5.0 && t.at.c3.x < 0.0 }
+    assert covered > 115.0 && covered < 145.0
+    let bent:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(5.0,0.0,10.0),be.core.Vec3.new(5.0,0.0,5.0),be.core.Vec3.new(10.0,0.0,5.0),be.core.Vec3.new(10.0,0.0,0.0)]
+    let part:f32 = 0.0
+    for t in floor_rows(bent,0.0,log) { part += t.long*12.68*1.025 }
+    assert part < covered*0.85 && part > covered*0.6
+    assert floor_rows([be.core.Vec3.ZERO],0.0,log).is_empty()
+}

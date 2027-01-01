@@ -1,0 +1,160 @@
+/// The pixel loop that ties the parts together: triangle setup, tile coverage, Hi-Z, depth test, shading with perspective-correct
+/// values, blending, 1 or 4 samples per pixel. VROOOM's driver loop for this is in a Linux-only crate, so this file is written for
+/// Blood Engine; it only calls the ported parts. The shader is a plain function of the interpolated values.
+namespace be.raster
+
+/// How much work a draw did, so a test can see that Hi-Z saves work without changing the picture.
+@derive(Copy)
+pub struct Stats {
+    pub tiles: u64
+    pub tiles_hiz_rejected: u64
+    pub blocks_hiz_rejected: u64
+    pub pixels_shaded: u64
+}
+
+pub struct Target {
+    pub w: i32
+    pub h: i32
+    pub ns: u64
+    pub color: Vec<u32>
+    pub depth: Vec<f32>
+    pub hiz: HiZ
+    pub stats: Stats
+}
+
+/// `ns` is 1 or 4 samples per pixel. Sample `s` of pixel `(x, y)` is at `s * w * h + y * w + x`.
+pub fn Target.new(w: i32, h: i32, ns: u64) -> Target {
+    let n = ns * (w * h).to_u64()
+    Target { w, h, ns, color: Vec.filled(n, 0), depth: Vec.filled(n, 1.0), hiz: HiZ.new(w.to_u32(), h.to_u32()), stats: Stats { tiles: 0, tiles_hiz_rejected: 0, blocks_hiz_rejected: 0, pixels_shaded: 0 } }
+}
+
+pub fn Target.clear(mut t: Target, color: u32, depth: f32) {
+    for i in 0..t.color.len() {
+        t.color[i] = color
+        t.depth[i] = depth
+    }
+    t.hiz.reset(Rect { min_x: 0, min_y: 0, max_x: t.w, max_y: t.h }, depth, depth)
+    t.stats = Stats { tiles: 0, tiles_hiz_rejected: 0, blocks_hiz_rejected: 0, pixels_shaded: 0 }
+}
+
+/// What a draw does with the depth buffer and the colour buffer.
+@derive(Copy)
+pub struct State {
+    pub depth_test: bool = true
+    pub depth_write: bool = true
+    pub compare: Compare = Compare.Less
+    pub blend: Blend = Blend.Opaque
+    pub srgb: bool = false
+    pub cull: Cull = Cull.None
+    pub front: Front = Front.CounterClockwise
+    pub hiz: bool = true
+    pub options: Options = Options {}
+}
+
+/// The final pixel of a sample resolved to colours for a picture: samples averaged.
+pub fn Target.resolved(t: Target, x: i32, y: i32, srgb: bool) -> u32 {
+    let i = (y * t.w + x).to_u64()
+    if t.ns == 1 { return t.color[i] }
+    let st = (t.w * t.h).to_u64()
+    resolve4(srgb, t.color[i], t.color[i + st], t.color[i + 2 * st], t.color[i + 3 * st])
+}
+
+priv fn pass(st: State, src: f32, dst: f32) -> bool { !st.depth_test || depth_compare(st.compare, src, dst) }
+
+/// Draw one triangle that is already clipped (`v` has three vertices).
+priv fn draw_clipped(mut t: Target, v0: ClipVertex, v1: ClipVertex, v2: ClipVertex, st: State, nvar: u64, shade: fn(Vec<f32>, Vec<f32>) -> Rgba, uni: Vec<f32>) {
+    let vp = Viewport.new(t.w.to_u32(), t.h.to_u32())
+    let screen = vp.pixel_rect()
+    let .Some(s) = build(v0, v1, v2, vp, screen, st.cull, st.front, nvar, st.options) else { return }
+    let ns = t.ns
+    let plane = (t.w * t.h).to_u64()
+    let b = s.bbox
+    let cov: [u8; 64] = [0; 64]
+    let vals: Vec<f32> = Vec.filled(nvar, 0.0)
+    let res = st.options.depth_res_r
+    let use_hiz = st.hiz && st.depth_test
+    for ty in (b.min_y >> 3)..((b.max_y + 7) >> 3) {
+        for tx in (b.min_x >> 3)..((b.max_x + 7) >> 3) {
+            let x0 = tx * 8
+            let y0 = ty * 8
+            let tile = Rect { min_x: x0, min_y: y0, max_x: imin(x0 + 8, t.w), max_y: imin(y0 + 8, t.h) }
+            let area = tile.intersect(b)
+            if area.is_empty() { continue }
+            let tix = tx
+            let tiy = ty
+            let bounds = s.box_bounds(area.min_x, area.min_y, area.max_x, area.max_y, res, ns == 4)
+            if use_hiz {
+                let bk = t.hiz.test_block(tix >> 3, tiy >> 3, st.compare, bounds.0, bounds.1)
+                if bk == HiZResult.Reject {
+                    t.stats.blocks_hiz_rejected += 1
+                    continue
+                }
+                if t.hiz.test_tile(tix, tiy, st.compare, bounds.0, bounds.1) == HiZResult.Reject {
+                    t.stats.tiles_hiz_rejected += 1
+                    continue
+                }
+            }
+            let live: u64 = 0
+            if ns == 1 {
+                live = tile_coverage(s.edges, area, x0, y0, 128, 128).live
+            } else {
+                live = tile_coverage4(s.edges, area, x0, y0, mut cov).live
+            }
+            if live == 0 { continue }
+            t.stats.tiles += 1
+            let p = s.tile_plane(x0, y0)
+            let ti = s.tile_interp(x0, y0)
+            let zmin = std.f32.INFINITY
+            let zmax = -std.f32.INFINITY
+            let written: u64 = 0
+            for lane in 0..64 {
+                if ((live >> lane.to_u32()) & 1) == 0 { continue }
+                let lx = lane_x(lane)
+                let ly = lane_y(lane)
+                let px = x0 + lx
+                let py = y0 + ly
+                let pi = (py * t.w + px).to_u64()
+                let mask: u8 = if ns == 1 { 1 } else { cov[lane] }
+                let shaded = false
+                let src = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+                for k in 0..ns {
+                    if ((mask >> k.to_u8()) & 1) == 0 { continue }
+                    let cx = lx.to_f32() + (if ns == 1 { 0.5 } else { SAMPLES_X[k].to_f32() * 0.00390625 })
+                    let cy = ly.to_f32() + (if ns == 1 { 0.5 } else { SAMPLES_Y[k].to_f32() * 0.00390625 })
+                    let z = fclamp(p.at(cx, cy), s.z_lo, s.z_hi)
+                    let i = k * plane + pi
+                    if !pass(st, z, t.depth[i]) { continue }
+                    if !shaded {
+                        let bary = s.bary(ti, lane)
+                        for c in 0..nvar { vals[c] = s.value(c, bary) }
+                        src = shade(vals, uni)
+                        shaded = true
+                        t.stats.pixels_shaded += 1
+                    }
+                    t.color[i] = if st.srgb || (st.blend != Blend.Opaque && st.blend != Blend.Over) { blend_px(st.blend, st.srgb, src, t.color[i]) } else { blend_px_fused(st.blend, src, t.color[i]) }
+                    if st.depth_write {
+                        t.depth[i] = z
+                        zmin = be.core.min(zmin, z)
+                        zmax = be.core.max(zmax, z)
+                        written += 1
+                    }
+                }
+            }
+            if st.depth_write && zmin <= zmax {
+                // every sample of every pixel of the tile written: the range is replaced, otherwise it grows
+                let full = x0 + 8 <= t.w && y0 + 8 <= t.h && written == 64 * ns
+                t.hiz.update_tile(tix, tiy, zmin, zmax, full)
+                t.hiz.update_block(tix >> 3, tiy >> 3, zmin, zmax, false)
+            }
+        }
+    }
+}
+
+/// Draw a triangle: clip it (at most a few pieces) and draw the pieces.
+pub fn draw_triangle(mut t: Target, v0: ClipVertex, v1: ClipVertex, v2: ClipVertex, st: State, nvar: u64, shade: fn(Vec<f32>, Vec<f32>) -> Rgba, uni: Vec<f32>) {
+    let poly = clip_triangle(v0, v1, v2, nvar, st.options.depth_clamp)
+    if poly.len() < 3 { return }
+    for i in 1..(poly.len() - 1) {
+        draw_clipped(mut t, poly[0], poly[i], poly[i + 1], st, nvar, shade, uni)
+    }
+}

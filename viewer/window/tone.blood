@@ -1,0 +1,78 @@
+namespace viewer
+
+// Bringing the drawn world to the window: its size, brightness and contrast.
+
+fn gamma_at(percent:u64) -> f32 { 1.5+0.008*percent.to_f32() }
+
+/// Gamma and contrast as the original's sliders set them, as one table for all channels. Their defaults change nothing.
+fn tone_table(set:forest.host.Settings) -> [u8;256] {
+    let out:[u8;256] = [0;256]
+    let power = gamma_at(forest.host.NEUTRAL_BRIGHT)/gamma_at(set.bright)
+    let contrast = 1.0+0.0025*(set.contrast.to_f32()-forest.host.NEUTRAL_CONTRAST.to_f32())
+    for i in 0..256 {
+        let v = be.core.clamp((i.to_f32()/255.0-0.5)*contrast+0.5,0.0,1.0)
+        out[i] = (be.core.clamp(be.core.pow(v,power),0.0,1.0)*255.0+0.5).to_u32().to_u8()
+    }
+    out
+}
+
+// Scale the drawn world to the window, smoothly, through the tone table.
+fn stretch(from:be.raster.Target,mut to:be.raster.Target,set:forest.host.Settings) needs { std.tasks.Tasks } {
+    let tone = tone_table(set)
+    let sw = from.w.to_u64()
+    let sh = from.h.to_u64()
+    let w = to.w.to_u64()
+    let h = to.h.to_u64()
+    let same = sw == w && sh == h
+    let cols = Vec.with_capacity<(u64,u32)>(w)
+    for x in 0..w {
+        let f = x*(sw-1)*256/std.num.max(w-1,1)
+        cols.push((f/256,(f%256).to_u32()))
+    }
+    std.tasks.par_for_chunks_mut(mut to.color,w*32,{ strip,mut out =>
+        for k in 0..out.len() {
+            let x = k%w
+            let y = strip*32+k/w
+            let c = if same { from.color[y*w+x] } else {
+                let (x0,ax) = cols[x]
+                let fy = y*(sh-1)*256/std.num.max(h-1,1)
+                let a = fy/256*sw+x0
+                let down = if fy/256+1 < sh { sw } else { 0 }
+                let right:u64 = if x0+1 < sw { 1 } else { 0 }
+                let top = half_mix(from.color[a],from.color[a+right],ax)
+                half_mix(top,half_mix(from.color[a+down],from.color[a+down+right],ax),(fy%256).to_u32())
+            }
+            out[k] = 0xff000000 | tone[(c & 255).to_u64()].to_u32() | (tone[((c >> 8) & 255).to_u64()].to_u32() << 8) | (tone[((c >> 16) & 255).to_u64()].to_u32() << 16)
+        }
+    })
+}
+
+fn half_mix(a:u32,b:u32,k:u32) -> u32 {
+    (((a & 0xff00ff)*(256-k)+(b & 0xff00ff)*k) >> 8) & 0xff00ff | ((((a >> 8) & 255)*(256-k)+((b >> 8) & 255)*k) & 0xff00)
+}
+
+// The world keeps the window's shape at the chosen height.
+fn world_target(ui:Ui) -> be.raster.Target {
+    let tall = forest.host.RENDER_HEIGHTS[ui.set.size]
+    be.raster.Target.new(std.num.max(ui.w*tall/ui.h,64).to_i32(),tall.to_i32(),1)
+}
+
+test "neutral tone changes nothing; ends clamp" {
+    let t = tone_table(forest.host.Settings {})
+    for i in 0..256 { assert t[i].to_u64() == i }
+    let b = tone_table(forest.host.Settings { bright:100,contrast:100 })
+    assert b[255] == 255 && b[0] == 0 && b[128] > 135
+}
+
+test "stretching a flat picture keeps its colour at any size" {
+    provide { std.tasks.PoolTasks } {
+        let a = be.raster.Target.new(40,30,1)
+        for i in 0..a.color.len() { a.color[i] = 0xff405060 }
+        let sizes:[(i32,i32);3] = [(40,30),(97,61),(20,11)]
+        for (w,h) in sizes {
+            let b = be.raster.Target.new(w,h,1)
+            stretch(a,mut b,forest.host.Settings {})
+            for c in b.color { assert c == 0xff405060 }
+        }
+    }
+}

@@ -1,0 +1,108 @@
+namespace forest.rules
+
+// How FMOD Studio turns curves, maps, envelopes and chance into numbers. Its manual names the parts; where it doesn't say how
+// a number is reached, the rule here says that it's a guess.
+
+/// A curve's height at x: flat before its first point and after its last. Between two points `bend` bows the line: FMOD
+/// doesn't publish the shape, so a power curve through the same ends is a guess.
+pub fn curve_at(points:[forest.unity.CurvePoint],x:f32) -> f32 {
+    if points.len() == 0 { return 0.0 }
+    if x <= points[0].x { return points[0].y }
+    for i in 1..points.len() {
+        let b = points[i]
+        if x > b.x { continue }
+        let a = points[i-1]
+        let t = if b.x > a.x { (x-a.x)/(b.x-a.x) } else { 1.0 }
+        return a.y+(b.y-a.y)*bowed(t,a.bend)
+    }
+    points[points.len()-1].y
+}
+
+fn bowed(t:f32,bend:f32) -> f32 {
+    if bend > 0.0 { std.f32.pow(t,1.0+3.0*bend) } else if bend < 0.0 { 1.0-std.f32.pow(1.0-t,1.0-3.0*bend) } else { t }
+}
+
+/// A value read through pairs of (from, to), straight between them and flat outside. Without pairs it stays as it is.
+pub fn mapped(pairs:[(f32,f32)],x:f32) -> f32 {
+    if pairs.len() == 0 { return x }
+    if x <= pairs[0].0 { return pairs[0].1 }
+    for i in 1..pairs.len() {
+        if x > pairs[i].0 { continue }
+        let (ax,ay) = pairs[i-1]
+        let (bx,by) = pairs[i]
+        return if bx > ax { ay+(by-ay)*(x-ax)/(bx-ax) } else { by }
+    }
+    pairs[pairs.len()-1].1
+}
+
+/// An envelope's value `age` seconds after the start, and `since` seconds after it was told to stop (below 0: it wasn't).
+/// `v` is start, peak, held, attack, hold, decay, release.
+pub fn envelope(v:[f32],age:f32,since:f32) -> f32 {
+    if v.len() < 7 { return 0.0 }
+    let held = if age < v[3] { v[0]+(v[1]-v[0])*age/v[3] }
+        else if age < v[3]+v[4] { v[1] }
+        else if age < v[3]+v[4]+v[5] { v[1]+(v[2]-v[1])*(age-v[3]-v[4])/v[5] }
+        else { v[2] }
+    if since < 0.0 { return held }
+    if since >= v[6] { return v[0] }
+    held+(v[0]-held)*since/v[6]
+}
+
+/// A number from 0 to 1 that only depends on what it's for.
+pub fn chance(seed:u64,what:u64) -> f32 { (be.core.hash_end(be.core.hash_word(be.core.hash_word(seed,what),0x736f756e64)) >> 40).to_f32()/16777216.0 }
+
+/// Which of a choice plays next. `way` 0 takes them in turn, 1 by chance, 2 by chance but not the same twice. `last` is the
+/// place played before, or how many there are at first.
+pub fn next_part(way:u64,weights:[f32],last:u64,roll:f32) -> u64 {
+    let n = weights.len()
+    if n < 2 { return 0 }
+    if way == 0 { return if last >= n { 0 } else { (last+1)%n } }
+    let whole:f32 = 0.0
+    for i in 0..n { if way != 2 || i != last { whole += std.f32.max(weights[i],0.0) } }
+    let left = roll*whole
+    let best:u64 = if last == 0 { 1 } else { 0 }
+    for i in 0..n {
+        if (way == 2 && i == last) || weights[i] <= 0.0 { continue }
+        best = i
+        left -= weights[i]
+        if left < 0.0 { return i }
+    }
+    best
+}
+
+fn curve_of(all:Vec<[f32;3]>) -> Vec<forest.unity.CurvePoint> {
+    let out:Vec<forest.unity.CurvePoint> = []
+    for p in all { out.push(forest.unity.CurvePoint { x:p[0],y:p[1],bend:p[2],kind:0 }) }
+    out
+}
+
+test "curves pass through their points, bent or not" {
+    let c = curve_of([[0.0,2.0,0.0],[1.0,4.0,0.5],[3.0,0.0,0.0]])
+    assert curve_at(c,-5.0) == 2.0 && curve_at(c,0.5) == 3.0 && curve_at(c,1.0) == 4.0 && curve_at(c,3.0) == 0.0 && curve_at(c,9.0) == 0.0
+    // A positive bend leaves slowly.
+    assert curve_at(c,2.0) > 2.0 && curve_at(c,2.0) < 4.0
+    let d = curve_of([[0.0,0.0,-0.5],[1.0,1.0,0.0]])
+    assert curve_at(d,0.5) > 0.5 && curve_at(curve_of([]),1.0) == 0.0
+}
+
+test "maps, envelopes" {
+    let dB:Vec<(f32,f32)> = [(-42.0,-80.0),(-39.0,-60.0),(0.0,0.0),(10.0,10.0)]
+    assert mapped(dB,-50.0) == -80.0 && mapped(dB,-40.5) == -70.0 && mapped(dB,5.0) == 5.0 && mapped(dB,11.0) == 10.0 && mapped([],3.0) == 3.0
+    let v:[f32;7] = [-40.0,0.0,-10.0, 2.0,1.0,1.0,4.0]
+    assert envelope(v,0.0,-1.0) == -40.0 && envelope(v,1.0,-1.0) == -20.0 && envelope(v,2.5,-1.0) == 0.0 && envelope(v,3.5,-1.0) == -5.0 && envelope(v,9.0,-1.0) == -10.0
+    assert envelope(v,9.0,2.0) == -25.0 && envelope(v,9.0,4.0) == -40.0
+}
+
+test "choices: in turn, by weight, and never the same twice" {
+    assert next_part(0,[1.0,1.0,1.0],3,0.9) == 0 && next_part(0,[1.0,1.0,1.0],2,0.9) == 0 && next_part(0,[1.0,1.0,1.0],0,0.9) == 1
+    assert next_part(1,[1.0,3.0],9,0.2) == 0 && next_part(1,[1.0,3.0],9,0.3) == 1 && next_part(1,[1.0,0.0],9,1.0) == 0
+    for i in 0..50 {
+        let last = i%3
+        let n = next_part(2,[1.0,1.0,1.0],last,chance(7,i))
+        assert n != last && n < 3
+    }
+    assert next_part(2,[1.0],0,0.5) == 0
+    let sum:f32 = 0.0
+    for i in 0..1000 { sum += chance(3,i) }
+    assert sum > 470.0 && sum < 530.0 && chance(3,4) == chance(3,4) && chance(3,4) != chance(4,4)
+}

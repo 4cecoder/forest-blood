@@ -1,0 +1,146 @@
+/// exp, exp2, log, log2, log10 and pow for f32: computed in f64 with nothing but + - * / and sqrt,
+/// in a fixed order. Good to about 1 ulp of f32. A NaN result is always the same NaN.
+/// Ported from PurrNet Cheetah, engine/src/math.c (MIT). Don't reorder the arithmetic.
+namespace be.core
+
+/// The first 32 bits of ln 2, then the rest of it, then all of it.
+priv const LN2_HI: u64 = 0x3fe62e42ff000000
+priv const LN2_LO: u64 = 0xbdc718432a1b0e26
+priv const LN2: u64 = 0x3fe62e42fefa39ef
+priv const INV_LN2: u64 = 0x3ff71547652b82fe
+priv const INV_LN10: u64 = 0x3fdbcb7b1526e50e
+priv const SQRT2: u64 = 0x3ff6a09e667f3bcd
+
+/// The nearest whole number, ties to even. Good for |x| under 2^51.
+priv fn round_nearest(x: f64) -> f64 {
+    let magic: f64 = 6755399441055744.0
+    (x + magic) - magic
+}
+
+/// 2^k for k from -1022 to 1023.
+priv fn pow2i(k: i32) -> f64 { std.f64.from_bits((k + 1023).to_u64() << 52) }
+
+/// e^r for |r| up to ln(2)/2: a Taylor series whose first omitted term is under 1e-17.
+priv fn exp_kernel(r: f64) -> f64 {
+    1.0 + r * (1.0 + r * (1.0 / 2.0 + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0
+        + r * (1.0 / 720.0 + r * (1.0 / 5040.0 + r * (1.0 / 40320.0 + r * (1.0 / 362880.0
+        + r * (1.0 / 3628800.0 + r * (1.0 / 39916800.0 + r * (1.0 / 479001600.0
+        + r * (1.0 / 6227020800.0)))))))))))))
+}
+
+/// e^t for the range f32 results need; outside it the result over- or underflows.
+priv fn exp_narrow(t: f64) -> f64 {
+    if t != t { return t }
+    if t > 100.0 { return std.f64.INFINITY }
+    if t < -110.0 { return 0.0 }
+    let k = round_nearest(t * std.f64.from_bits(INV_LN2))
+    let r = (t - k * std.f64.from_bits(LN2_HI)) - k * std.f64.from_bits(LN2_LO)
+    exp_kernel(r) * pow2i(k.to_i32())
+}
+
+/// ln(x) for positive finite x as e * ln 2 + p, with p = ln(m) and m from sqrt(1/2) to sqrt(2).
+@derive(Copy)
+priv struct LogParts { e: i32, p: f64 }
+
+priv fn log_parts(x: f64) -> LogParts {
+    let u = x.to_bits()
+    let e = (u >> 52).to_i32() - 1023
+    let m = std.f64.from_bits((u & 0x000fffffffffffff) | 0x3ff0000000000000)
+    if m > std.f64.from_bits(SQRT2) {
+        m *= 0.5
+        e += 1
+    }
+    // ln(m) = 2 atanh(s), with |s| under 0.172.
+    let s = (m - 1.0) / (m + 1.0)
+    let s2 = s * s
+    let q: f64 = 2.0 / 21.0
+    q = 2.0 / 19.0 + s2 * q
+    q = 2.0 / 17.0 + s2 * q
+    q = 2.0 / 15.0 + s2 * q
+    q = 2.0 / 13.0 + s2 * q
+    q = 2.0 / 11.0 + s2 * q
+    q = 2.0 / 9.0 + s2 * q
+    q = 2.0 / 7.0 + s2 * q
+    q = 2.0 / 5.0 + s2 * q
+    q = 2.0 / 3.0 + s2 * q
+    q = 2.0 + s2 * q
+    LogParts { e, p: s * q }
+}
+
+priv fn log_narrow(x: f64) -> f64 {
+    let parts = log_parts(x)
+    parts.e.to_f64() * std.f64.from_bits(LN2) + parts.p
+}
+
+/// What log, log2 and log10 answer for NaN, negative numbers, zero and infinity; None otherwise.
+priv fn log_special(x: f32) -> Option<f32> {
+    if x != x { return .Some(x) }
+    if x < 0.0 { return .Some(std.f32.NAN) }
+    if x == 0.0 { return .Some(std.f32.NEG_INFINITY) }
+    if x > std.f32.MAX { return .Some(x) }
+    .None
+}
+
+pub fn exp(x: f32) -> f32 { exp_narrow(x.to_f64()).to_f32() }
+
+pub fn exp2(x: f32) -> f32 {
+    if x != x { return x }
+    if x > 130.0 { return std.f32.INFINITY }
+    if x < -160.0 { return 0.0 }
+    let k = round_nearest(x.to_f64())
+    let r = x.to_f64() - k
+    (exp_kernel(r * std.f64.from_bits(LN2)) * pow2i(k.to_i32())).to_f32()
+}
+
+/// The natural logarithm.
+pub fn log(x: f32) -> f32 {
+    if log_special(x) is .Some(s) { return s }
+    log_narrow(x.to_f64()).to_f32()
+}
+
+pub fn log2(x: f32) -> f32 {
+    if log_special(x) is .Some(s) { return s }
+    let parts = log_parts(x.to_f64())
+    (parts.e.to_f64() + parts.p * std.f64.from_bits(INV_LN2)).to_f32()
+}
+
+pub fn log10(x: f32) -> f32 {
+    if log_special(x) is .Some(s) { return s }
+    (log_narrow(x.to_f64()) * std.f64.from_bits(INV_LN10)).to_f32()
+}
+
+/// Is y a whole number, and an odd one?
+@derive(Copy)
+priv struct Whole { whole: bool, odd: bool }
+
+priv fn whole_number(y: f32) -> Whole {
+    if trunc(y) != y { return Whole { whole: false, odd: false } }
+    // Every f32 from 2^24 up is an even whole number.
+    Whole { whole: true, odd: abs(y) < 16777216.0 && (y.to_i32() & 1) != 0 }
+}
+
+/// x to the power y, with C99's answers for zeros, infinities and NaN.
+pub fn pow(x: f32, y: f32) -> f32 {
+    if y == 0.0 { return 1.0 }
+    if x == 1.0 { return 1.0 }
+    if x != x || y != y { return x + y }
+
+    let w = whole_number(y)
+    let ax = abs(x)
+    if abs(y) > std.f32.MAX {
+        if ax == 1.0 { return 1.0 }
+        return if (ax < 1.0) == (y < 0.0) { std.f32.INFINITY } else { 0.0 }
+    }
+    if x == 0.0 {
+        let magnitude: f32 = if y < 0.0 { std.f32.INFINITY } else { 0.0 }
+        return if w.odd { copysign(magnitude, x) } else { magnitude }
+    }
+    if ax > std.f32.MAX {
+        let magnitude: f32 = if y < 0.0 { 0.0 } else { std.f32.INFINITY }
+        return if x < 0.0 && w.odd { -magnitude } else { magnitude }
+    }
+    if x < 0.0 && !w.whole { return std.f32.NAN }
+
+    let r = exp_narrow(y.to_f64() * log_narrow(ax.to_f64()))
+    (if x < 0.0 && w.odd { -r } else { r }).to_f32()
+}

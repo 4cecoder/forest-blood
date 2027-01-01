@@ -1,0 +1,204 @@
+namespace forest.host
+
+// Meshes joined into models, all in one list of corners and one of faces.
+
+@derive(Copy)
+pub struct Part { pub first:u64, pub count:u64, pub cover:u64 }
+
+/// Corners `base` and on, as SHAPE floats each: place, normal, tangent with its side, and texture place.
+pub struct Model { pub base:u64, pub parts:Vec<Part>, pub reach:f32, pub low:f32, pub high:f32, pub wide:f32, pub card:bool }
+
+pub const SHAPE:u64 = 12
+
+fn add_corner(mut out:Outdoors,g:forest.unity.Geometry,k:u64,m:be.core.Float4x4,inv:be.core.Float4x4,side:f32) {
+    let p = m.transform(xyz(g.positions[k]))
+    let n = if k < g.normals.len() { unit(inv.rotate(xyz(g.normals[k]))) } else { be.core.Vec3.new(0.0,1.0,0.0) }
+    let (t,s) = if k < g.tangents.len() { (unit(m.rotate(xyz(g.tangents[k]))),g.tangents[k][3].to_f32()*side) } else { (be.core.Vec3.new(1.0,0.0,0.0),side) }
+    let (u,v) = if k < g.uv0.len() { (g.uv0[k][0].to_f32(),g.uv0[k][1].to_f32()) } else { (0.0f32,0.0f32) }
+    let all:[f32;12] = [p.x,p.y,p.z,n.x,n.y,n.z,t.x,t.y,t.z,s,u,v]
+    for x in all { out.corners.push(x) }
+    if k < g.colors.len() { out.tints.push(packed_tint(g.colors[k])) } else { out.tints.push(0xffffffff) }
+}
+
+fn packed_tint(c:[f64]) -> u32 {
+    let all:u32 = 0
+    for i in 0..4 { all |= (be.core.clamp(if i < c.len() { c[i].to_f32() } else { 1.0 },0.0,1.0)*255.0+0.5).to_u32() << (8*i).to_u32() }
+    all
+}
+
+// Corners that were added without colours get white ones.
+fn level_tints(mut out:Outdoors) { while out.tints.len() < out.corners.len()/SHAPE { out.tints.push(0xffffffff) } }
+
+/// One mesh with its materials as a model, or several joined, each moved by its matrix.
+fn add_model(s:Stock,mut w:Work,from:u64,c:Cast,pieces:Vec<(str,be.core.Float4x4)>) -> i32 { add_dressed(s,mut w,from,c,pieces,[]) }
+
+/// The same in other materials than their own, unless `dress` is empty.
+fn add_dressed(s:Stock,mut w:Work,from:u64,c:Cast,pieces:Vec<(str,be.core.Float4x4)>,dress:Vec<forest.unity.Link>) -> i32 {
+    let base = w.out.corners.len()/SHAPE
+    level_tints(mut w.out)
+    let model = Model { base,parts:[],reach:0.0,low:0.0,high:0.0,wide:0.0,card:false }
+    for (owner,m) in pieces {
+        let .Some(link) = c.meshes.get_view(owner) else { continue }
+        let .Some(k) = follow(s,from,link) else { continue }
+        let .Some(g) = w.shapes.get_view("$k/${link.path}") else { continue }
+        let own = c.slots.lookup(owner) ?? []
+        let refs:[forest.unity.Link] = if dress.is_empty() { own } else { dress }
+        if refs.is_empty() || g.positions.is_empty() { continue }
+        let shift = (w.out.corners.len()/SHAPE-base).to_u32()
+        let mirrored = m.determinant() < 0.0
+        let inv = m.inverse().transpose()
+        for i in 0..g.positions.len() {
+            add_corner(mut w.out,g,i,m,inv,if mirrored { -1.0 } else { 1.0 })
+            let p = m.transform(xyz(g.positions[i]))
+            model.reach = be.core.max(model.reach,p.length())
+            model.low = be.core.min(model.low,p.y)
+            model.high = be.core.max(model.high,p.y)
+            model.wide = be.core.max(model.wide,be.core.max(be.core.max(p.x,-p.x),be.core.max(p.z,-p.z)))
+        }
+        for i in 0..g.sections.len() {
+            let part = g.sections[i]
+            if part.topology != 0 { continue }
+            let .Some(skin) = cover(s,mut w,from,refs[std.num.min(i,refs.len()-1)]) else { continue }
+            let first = w.out.faces.len()
+            for t in 0..part.count/3 {
+                let at = part.first+t*3
+                if at+2 >= g.indices.len() { break }
+                let a = g.indices[at].to_u32()+shift
+                let b = g.indices[at+1].to_u32()+shift
+                let d = g.indices[at+2].to_u32()+shift
+                w.out.faces.push(a)
+                w.out.faces.push(if mirrored { d } else { b })
+                w.out.faces.push(if mirrored { b } else { d })
+            }
+            model.parts.push(Part { first,count:w.out.faces.len()-first,cover:skin })
+        }
+    }
+    if model.parts.is_empty() { w.out.corners.truncate(base*SHAPE); w.out.tints.truncate(base); return -1 }
+    w.out.models.push(model)
+    (w.out.models.len()-1).to_u32().cast_signed()
+}
+
+fn shown(c:Cast,i:u64) -> bool {
+    let owner = c.scene.transforms[i].owner.path
+    c.meshes.contains(owner) && (c.flags.lookup(owner) ?? false)
+}
+
+// A prefab's drawn pieces, placed from its root. The game spawns prefabs at their own scale, whatever the level's object has.
+fn prefab_pieces(c:Cast,root:u64) -> Vec<(str,be.core.Float4x4)> {
+    let t = c.scene.transforms[root]
+    let back = be.core.Float4x4.scaling(xyz(t.scale)).mul(c.matrices[root].inverse()) // the root's scale, kept in its children
+    let out:Vec<(str,be.core.Float4x4)> = []
+    let left:Vec<u64> = [root]
+    while !left.is_empty() {
+        let i = left[left.len()-1]
+        left.truncate(left.len()-1)
+        if !c.live[i] && i != root { continue }
+        if shown(c,i) { out.push((c.scene.transforms[i].owner.path.clone(),back.mul(c.matrices[i]))) }
+        for k in c.children.lookup(c.scene.transforms[i].id) ?? [] { left.push(k) }
+    }
+    out
+}
+
+fn prefab_model(s:Stock,mut w:Work,level:u64,casts:Vec<Option<Cast>>,l:forest.unity.Link) -> i32 {
+    let .Some(k) = follow(s,level,l) else { return -1 }
+    let key = "prefab $k/${l.path}"
+    let .Some(have) = w.models.lookup(key) else {
+        let .Some(c) = casts[k] else { return -1 }
+        let .Some(root) = c.ids.lookup(l.path) else { return -1 }
+        let n = add_model(s,mut w,k,c,prefab_pieces(c,root))
+        w.models.insert(key,n)
+        return n
+    }
+    have
+}
+
+/// A flat picture that turns to the eye, as wide and as tall as the model it stands in for.
+fn card_model(s:Stock,mut w:Work,level:u64,c:Cast,l:forest.unity.Link,like:i32) -> i32 {
+    if l.path == "0" || like < 0 { return -1 }
+    let key = "card ${l.path} $like"
+    let .Some(have) = w.models.lookup(key) else {
+        let refs = c.slots.lookup(l.path) ?? []
+        let out:i32 = -1
+        if !refs.is_empty() {
+            if cover(s,mut w,level,refs[0]) is .Some(skin) {
+                let m = w.out.models[like.cast_unsigned().to_u64()]
+                let (low,high,wide,reach) = (m.low,m.high,m.wide,m.reach)
+                let base = w.out.corners.len()/SHAPE
+                for k in 0..4 {
+                    let u:f32 = if k == 1 || k == 2 { 1.0 } else { 0.0 }
+                    let v:f32 = if k >= 2 { 1.0 } else { 0.0 }
+                    let all:[f32;12] = [(u*2.0-1.0)*wide,low+(high-low)*v,0.0,0.0,0.0,1.0,1.0,0.0,0.0,1.0,u,v]
+                    for x in all { w.out.corners.push(x) }
+                }
+                let first = w.out.faces.len()
+                for i in [0u32,1u32,2u32,0u32,2u32,3u32] { w.out.faces.push(i) }
+                w.out.models.push(Model { base,parts:[Part { first,count:6,cover:skin }],reach,low,high,wide,card:true })
+                out = (w.out.models.len()-1).to_u32().cast_signed()
+            }
+        }
+        w.models.insert(key,out)
+        return out
+    }
+    have
+}
+
+// Colliders' meshes by the names of `Work.shapes`, "crate/object", instead of links that only their own archive can follow.
+fn name_surfaces(s:Stock,move casts:Vec<Option<Cast>>) -> Vec<Option<Cast>> {
+    let out:Vec<Option<Cast>> = []
+    for one in move casts {
+        let .Some(c) = move one else { out.push(.None); continue }
+        let named = Map.new<str,Vec<forest.unity.Link>>()
+        for owner in c.stops.surfaces.keys_view() {
+            let all:Vec<forest.unity.Link> = []
+            for l in c.stops.surfaces.lookup(owner) ?? [] { if follow(s,out.len(),l) is .Some(k) { all.push(forest.unity.Link { file:0,path:"$k/${l.path}" }) } }
+            if !all.is_empty() { named.insert(owner.clone(),all) }
+        }
+        c.stops.surfaces = named
+        out.push(.Some(c))
+    }
+    out
+}
+
+fn mesh_name(name:str) -> Option<(u64,str)> {
+    let all = name.split("/")
+    if all.len() != 2 { return .None }
+    let .Some(k) = (try std.num.parse_u64(all[0])).ok() else { return .None }
+    .Some((k,all[1].clone()))
+}
+
+// Every mesh the world shows or stops the player with, decoded side by side: the slowest part of loading.
+fn read_shapes(s:Stock,casts:Vec<Option<Cast>>) -> Map<str,forest.unity.Geometry> needs { std.tasks.Tasks } {
+    let seen = Set.new<str>()
+    let jobs:Vec<(u64,u64,str)> = []
+    for from in 0..casts.len() {
+        let .Some(c) = casts[from] else { continue }
+        for f in c.scene.filters {
+            let .Some(k) = follow(s,from,f.mesh) else { continue }
+            let key = "$k/${f.mesh.path}"
+            if !seen.insert(key.clone()) { continue }
+            if s.crates[k].at.lookup(f.mesh.path) is .Some(i) { jobs.push((k,i,key)) }
+        }
+        for list in c.stops.surfaces.values_view() { for l in list {
+            let .Some((k,path)) = mesh_name(l.path) else { continue }
+            if !seen.insert(l.path.clone()) { continue }
+            if s.crates[k].at.lookup(path) is .Some(i) { jobs.push((k,i,l.path.clone())) }
+        } }
+    }
+    let out = Map.new<str,forest.unity.Geometry>()
+    let done = std.tasks.par_map(jobs,|j| (try forest.unity.mesh_at(s.crates[j.0].bytes,s.crates[j.0].dir.entries[j.1])).ok())
+    let i:u64 = 0
+    for one in move done {
+        if move one is .Some(g) { out.insert(jobs[i].2.clone(),g) }
+        i += 1
+    }
+    out
+}
+
+test "corners' colours are packed with red lowest, and those without any are white" {
+    assert packed_tint([1.0,0.0,0.5,0.0]) == 0x008000ff && packed_tint([0.0,0.0,0.0]) == 0xff000000
+    let o = no_outdoors()
+    for i in 0..SHAPE*3 { o.corners.push(0.0) }
+    o.tints.push(7)
+    level_tints(mut o)
+    assert o.tints == [7,0xffffffff,0xffffffff]
+}

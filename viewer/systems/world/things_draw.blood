@@ -1,0 +1,70 @@
+namespace viewer
+
+// Everything that stands: each thing's model by its distance, drawn model by model.
+
+fn thing_places(id:u32) -> [i32;4] needs { Gl } { [Gl.uniform(id,c"card"),Gl.uniform(id,c"tile"),Gl.uniform(id,c"color"),Gl.uniform(id,c"kind")] }
+
+fn model_at(t:forest.host.Thing,away:f32) -> i32 {
+    for k in 0..4 { if away < t.until[k] { return t.models[k] } }
+    -1
+}
+
+struct Crowd { counts:Vec<u32>, starts:Vec<u32>, picks:Vec<(u32,u32)>, rows:Vec<f32> }
+
+// Choose each thing's model, then line up their matrices model by model.
+fn gather(o:forest.host.Outdoors,eye:be.core.Vec3,s:Sight) -> Crowd {
+    let c = Crowd { counts:Vec.filled<u32>(o.models.len(),0),starts:Vec.filled<u32>(o.models.len(),0),picks:[],rows:[] }
+    for i in 0..o.things.len() {
+        let t = o.things[i]
+        let d = t.middle.sub(eye)
+        let m = model_at(t,root(d.x*d.x+d.z*d.z))
+        if m < 0 || !in_sight(s,t.middle,t.reach) { continue }
+        c.counts[m.cast_unsigned().to_u64()] += 1
+        c.picks.push((i.to_u32(),m.cast_unsigned()))
+    }
+    let n:u32 = 0
+    let next = Vec.filled<u32>(o.models.len(),0)
+    for k in 0..o.models.len() { c.starts[k] = n; next[k] = n; n += c.counts[k] }
+    c.rows = Vec.filled<f32>(std.num.max(c.picks.len(),1)*12,0.0)
+    for (i,m) in c.picks {
+        let a = o.things[i.to_u64()].at
+        let at = next[m.to_u64()].to_u64()*12
+        next[m.to_u64()] += 1
+        let all:[f32;12] = [a.c0.x,a.c1.x,a.c2.x,a.c3.x,a.c0.y,a.c1.y,a.c2.y,a.c3.y,a.c0.z,a.c1.z,a.c2.z,a.c3.z]
+        for k in 0..12 { c.rows[at+k] = all[k] }
+    }
+    c
+}
+
+fn show_things(mut c:Card,eye:be.core.Vec3,s:Sight,shade:Shade,at:[i32;4],frame:[f32;80]) needs { Gl } {
+    let crowd = gather(c.out,eye,s)
+    c.drawn += crowd.picks.len()
+    if crowd.picks.is_empty() { return }
+    let dark = s.half > 0.0
+    Gl.use_program(shade.id)
+    Gl.set_four(shade.frame,20,frame)
+    Gl.bind_array(c.shape)
+    Gl.bind_buffer(ARRAY,c.movers)
+    Gl.floats(ARRAY,(crowd.rows.len()*4).to_i64(),crowd.rows,0x88e0)
+    let coated = false
+    for i in 0..c.out.models.len() {
+        if crowd.counts[i] == 0 { continue }
+        let m = c.out.models[i]
+        Gl.set_int(at[0],if m.card { 1 } else { 0 })
+        for p in m.parts {
+            let k = c.out.covers[p.cover]
+            if k.paint >= 0 && !dark { coated = true; continue }
+            if k.holed || dark { Gl.off(0x0b44) } else { Gl.on(0x0b44) }
+            if k.albedo >= 0 && (k.holed || !dark) { show_picture(0,c.pictures[k.albedo.cast_unsigned()]) }
+            if k.bump >= 0 && !dark { show_picture(1,c.pictures[k.bump.cast_unsigned()]) }
+            Gl.set_four(at[1],1,k.tile)
+            if !dark { Gl.set_four(at[2],1,k.color) }
+            let kind:[f32;4] = [if k.holed { k.cutoff } else { -1.0 },if k.leafy { 1.0 } else { 0.0 },if k.bump >= 0 && !m.card { 1.0 } else { 0.0 },if k.albedo >= 0 { 1.0 } else { 0.0 }]
+            Gl.set_four(at[3],1,kind)
+            Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,crowd.counts[i].cast_signed(),m.base.to_u32().cast_signed(),crowd.starts[i])
+            c.calls += 1
+        }
+    }
+    if coated { show_coated(mut c,crowd,frame) }
+    Gl.off(0x0b44)
+}

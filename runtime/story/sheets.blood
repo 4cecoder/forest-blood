@@ -1,0 +1,113 @@
+namespace forest.host
+
+// Papers read in the hand: the list of passengers, photographs, letters and pages. Each is a leaf of its own beside the
+// book's, drawn by the book's painter from straight ahead. The original holds them with the player's arms, which aren't
+// drawn yet, so how near they're held and how they're lit are guesses.
+
+/// Walk what the hand shows of each paper. Nothing in the book leads to these leaves.
+fn open_sheets(mut b:BookScene,mut w:BookWalk) needs { std.sys.Fs } {
+    for (item,thing) in b.story.held.clone() {
+        let .Ok(t) = (try forest.unity.thing(grab(b.m.store,thing))) else { continue }
+        if t.parts.is_empty() || b.story.sheets.contains(item) { continue }
+        let leaf = b.leaves.len().to_u32()
+        b.leaves.push(Leaf { thing,name:"Sheet $item",open:true,hand:true })
+        b.story.sheets.insert(item,leaf)
+        book_node(mut b,mut w,t.parts[0].id,be.core.Float4x4.IDENTITY,Branch { leaf })
+    }
+}
+
+/// How the book is looked at, put aside while a paper is drawn.
+pub struct Reading { pub leaf:u32, pub wide:f32, aim:MatAim, sun:be.core.Vec3, lamps:Vec<MatGlow> }
+
+const SHEET_ANGLE:f64 = 40.0
+/// The paper's share of its picture's height.
+const SHEET_FILLS:f32 = 0.96
+
+/// Look at a paper. None if there is none for the item. `wide` is its picture's width for a height of 1.
+pub fn face_sheet(mut b:BookScene,item:u64) -> Option<Reading> needs { std.sys.Fs } {
+    let .Some(leaf) = b.story.sheets.lookup(item) else { return .None }
+    let at:Option<(be.core.Float4x4,u64)> = .None
+    for p in b.m.pieces { if p.view == leaf && at.is_none() { at = .Some((p.place,p.mesh)) } }
+    for s in b.sheets { if s.leaf == leaf && s.part == NOWHERE && at.is_none() { at = .Some((s.place,s.mesh)) } }
+    let .Some((place,mesh)) = at else { return .None }
+    if !b.m.shapes.contains(mesh) {
+        let .Ok(g) = (try forest.unity.one_mesh(grab(b.m.store,mesh))) else { return .None }
+        b.m.shapes.insert(mesh,g)
+    }
+    let .Some(g) = b.m.shapes.get_view(mesh) else { return .None }
+    let .Some((right,up)) = front_of(g) else { return .None }
+    let r = mat_unit(place.rotate(right))
+    let u = mat_unit(place.rotate(up))
+    let ahead = mat_unit(r.cross(u))
+    let low = be.core.Vec3.splat(1.0e9)
+    let high = be.core.Vec3.splat(-1.0e9)
+    for p in g.positions {
+        let q = place.transform(xyz(p))
+        let d = be.core.Vec3.new(q.dot(r),q.dot(u),q.dot(ahead))
+        low = be.core.Vec3.new(be.core.min(low.x,d.x),be.core.min(low.y,d.y),be.core.min(low.z,d.z))
+        high = be.core.Vec3.new(be.core.max(high.x,d.x),be.core.max(high.y,d.y),be.core.max(high.z,d.z))
+    }
+    let tall = high.y-low.y
+    if !(tall > 1.0e-5) { return .None }
+    let aim = mat_aim(be.core.Float4x4.IDENTITY,SHEET_ANGLE)
+    let back = tall*0.5/SHEET_FILLS/aim.tangent
+    let eye = r.scale((low.x+high.x)*0.5).add(u.scale((low.y+high.y)*0.5)).add(ahead.scale(low.z-back))
+    let out = Reading { leaf,wide:(high.x-low.x)/tall+0.02,aim:b.m.wide,sun:b.m.sun,lamps:b.m.lamps.clone() }
+    b.m.wide = MatAim { eye,right:r,up:u,ahead,tangent:aim.tangent }
+    b.m.sun = ahead
+    b.m.lamps = []
+    .Some(out)
+}
+
+/// Go back to looking at the book.
+pub fn leave_sheet(mut b:BookScene,r:Reading) { b.m.wide = r.aim; b.m.sun = r.sun; b.m.lamps = r.lamps.clone() }
+
+// Which ways a paper's picture runs on its front, to the right and up, along the axes that they're nearest to. The front
+// is the side with the most of the picture that isn't mirrored.
+fn front_of(g:forest.unity.Geometry) -> Option<(be.core.Vec3,be.core.Vec3)> {
+    let found:Vec<(be.core.Vec3,be.core.Vec3,f32)> = []
+    for i in 0..g.indices.len()/3 {
+        let a = g.indices[i*3]
+        let p = g.indices[i*3+1]
+        let q = g.indices[i*3+2]
+        if a >= g.uv0.len() || p >= g.uv0.len() || q >= g.uv0.len() { return .None }
+        let e = xyz(g.positions[p]).sub(xyz(g.positions[a]))
+        let f = xyz(g.positions[q]).sub(xyz(g.positions[a]))
+        let eu = (g.uv0[p][0]-g.uv0[a][0]).to_f32()
+        let ev = (g.uv0[p][1]-g.uv0[a][1]).to_f32()
+        let fu = (g.uv0[q][0]-g.uv0[a][0]).to_f32()
+        let fv = (g.uv0[q][1]-g.uv0[a][1]).to_f32()
+        let turn = eu*fv-ev*fu
+        let face = e.cross(f)
+        if be.core.abs(turn) < 1.0e-9 || face.length() < 1.0e-12 { continue }
+        let right = along_axis(e.scale(fv/turn).sub(f.scale(ev/turn)))
+        let up = along_axis(f.scale(eu/turn).sub(e.scale(fu/turn)))
+        // Seen from its front, right and up turn against the way the face looks.
+        if right.cross(up).dot(face) >= 0.0 { continue }
+        let known = false
+        for k in 0..found.len() { if found[k].0 == right && found[k].1 == up { found[k].2 += face.length(); known = true } }
+        if !known { found.push((right,up,face.length())) }
+    }
+    let best:Option<(be.core.Vec3,be.core.Vec3)> = .None
+    let most:f32 = 0.0
+    for (right,up,size) in found { if size > most { most = size; best = .Some((right,up)) } }
+    best
+}
+
+fn along_axis(v:be.core.Vec3) -> be.core.Vec3 {
+    let x = be.core.abs(v.x)
+    let y = be.core.abs(v.y)
+    let z = be.core.abs(v.z)
+    if x >= y && x >= z { be.core.Vec3.new(be.core.sign(v.x),0.0,0.0) } else if y >= z { be.core.Vec3.new(0.0,be.core.sign(v.y),0.0) } else { be.core.Vec3.new(0.0,0.0,be.core.sign(v.z)) }
+}
+
+test "a paper is read from the side whose picture isn't mirrored" {
+    // Unity's square faces -z with its picture upright; the flat one faces up.
+    let .Some((r,u)) = front_of(quad()) else { assert false; return }
+    assert r == be.core.Vec3.new(1.0,0.0,0.0) && u == be.core.Vec3.new(0.0,1.0,0.0)
+    let back = quad()
+    back.indices = [2,1,0,3,0,1]
+    assert front_of(back).is_none()
+    back.uv0 = []
+    assert front_of(back).is_none()
+}

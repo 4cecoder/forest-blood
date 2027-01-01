@@ -1,0 +1,148 @@
+namespace inspector
+
+// Unity 5.6 serialized class identifiers. Keep unrecognized IDs distinct.
+// https://docs.unity3d.com/560/Documentation/Manual/ClassIDReference.html
+fn class_info(id:u64) -> (str,str) {
+    match id {
+        1 => ("GameObject","scene"),
+        4 => ("Transform","scene"),
+        12 => ("ParticleAnimator","particles"),
+        15 => ("EllipsoidParticleEmitter","particles"),
+        20 => ("Camera","rendering"),
+        21 => ("Material","rendering"),
+        23 => ("MeshRenderer","rendering"),
+        26 => ("ParticleRenderer","particles"),
+        28 => ("Texture2D","rendering"),
+        33 => ("MeshFilter","rendering"),
+        43 => ("Mesh","rendering"),
+        45 => ("Skybox","rendering"),
+        48 => ("Shader","rendering"),
+        49 => ("TextAsset","data"),
+        50 => ("Rigidbody2D","physics"),
+        54 => ("Rigidbody","physics"),
+        59 => ("HingeJoint","physics"),
+        64 => ("MeshCollider","physics"),
+        65 => ("BoxCollider","physics"),
+        74 => ("AnimationClip","animation"),
+        81 => ("AudioListener","audio"),
+        82 => ("AudioSource","audio"),
+        83 => ("AudioClip","audio"),
+        84 => ("RenderTexture","rendering"),
+        89 => ("Cubemap","rendering"),
+        90 => ("Avatar","animation"),
+        91 => ("AnimatorController","animation"),
+        92 => ("GUILayer","ui"),
+        95 => ("Animator","animation"),
+        96 => ("TrailRenderer","rendering"),
+        102 => ("TextMesh","ui"),
+        104 => ("RenderSettings","rendering"),
+        108 => ("Light","rendering"),
+        111 => ("Animation","animation"),
+        114 => ("MonoBehaviour","scripts"),
+        115 => ("MonoScript","scripts"),
+        120 => ("LineRenderer","rendering"),
+        124 => ("FlareLayer","rendering"),
+        131 => ("GUITexture","ui"),
+        135 => ("SphereCollider","physics"),
+        136 => ("CapsuleCollider","physics"),
+        137 => ("SkinnedMeshRenderer","rendering"),
+        138 => ("FixedJoint","physics"),
+        143 => ("CharacterController","physics"),
+        144 => ("CharacterJoint","physics"),
+        145 => ("SpringJoint","physics"),
+        146 => ("WheelCollider","physics"),
+        153 => ("ConfigurableJoint","physics"),
+        154 => ("TerrainCollider","physics"),
+        156 => ("TerrainData","terrain"),
+        157 => ("LightmapSettings","rendering"),
+        182 => ("WindZone","environment"),
+        191 => ("OffMeshLink","navigation"),
+        195 => ("NavMeshAgent","navigation"),
+        196 => ("NavMeshSettings","navigation"),
+        198 => ("ParticleSystem","particles"),
+        199 => ("ParticleSystemRenderer","particles"),
+        205 => ("LODGroup","rendering"),
+        208 => ("NavMeshObstacle","navigation"),
+        215 => ("ReflectionProbe","rendering"),
+        218 => ("Terrain","terrain"),
+        222 => ("CanvasRenderer","ui"),
+        223 => ("Canvas","ui"),
+        224 => ("RectTransform","ui"),
+        225 => ("CanvasGroup","ui"),
+        238 => ("NavMeshData","navigation"),
+        258 => ("LightProbes","rendering"),
+        _ => ("Unknown","other")
+    }
+}
+
+// A command that can inspect this class. Counts include disabled objects,
+// and do not imply that payloads decoded or that the engine executes them.
+fn reader_hint(id:u64) -> str {
+    match id {
+        1 | 33 => "scene",
+        4 | 224 => "world",
+        28 => "texture",
+        43 => "mesh",
+        65 | 135 | 136 => "physics",
+        23 | 64 => "navigate",
+        114 | 115 => "components",
+        _ => "inspect"
+    }
+}
+
+@derive(std.Json)
+struct ClassCount { class_id:u64,name:str,domain:str,count:u64,reader:str }
+
+@derive(std.Json)
+struct InventoryReport { objects:u64,unknown_objects:u64,classes:Vec<ClassCount> }
+
+fn class_counts(entries:Vec<forest.unity.Entry>) -> InventoryReport {
+    let counts = Map.new<u64,u64>()
+    let ids:Vec<u64> = []
+    for e in entries {
+        let count = counts.lookup(e.class_id) ?? 0
+        if count == 0 { ids.push(e.class_id) }
+        counts.insert(e.class_id,count+1)
+    }
+    std.slice.sort_u64(mut ids)
+    let classes:Vec<ClassCount> = []
+    let unknown_objects:u64 = 0
+    for id in ids {
+        let (name,domain) = class_info(id)
+        let count = counts.lookup(id) ?? 0
+        if domain == "other" { unknown_objects += count }
+        classes.push(ClassCount { class_id:id,name,domain,count,reader:reader_hint(id) })
+    }
+    InventoryReport { objects:entries.len(),unknown_objects,classes }
+}
+
+fn coverage(b:[u8]) -> str fails { std.Malformed } {
+    let dir = forest.unity.serialized(b)?
+    std.json.encode(class_counts(dir.entries))
+}
+
+test "coverage groups all records by numeric class including unknown IDs" {
+    let entries:Vec<forest.unity.Entry> = []
+    let ids:Vec<u64> = [9999,114,65,114,95,9999,23,9998]
+    for id in ids {
+        entries.push(forest.unity.Entry { class_id:id,name:"",offset:0,size:0,flags:0 })
+    }
+    let result = class_counts(entries)
+    assert result.objects == 8 && result.unknown_objects == 3
+    assert result.classes.len() == 6 && result.classes[0].name == "MeshRenderer"
+    assert result.classes[1].domain == "physics" && result.classes[2].domain == "animation"
+    assert result.classes[3].count == 2 && result.classes[3].reader == "components"
+    assert result.classes[4].class_id == 9998 && result.classes[5].count == 2
+}
+
+test "coverage reads an empty serialized directory and rejects truncation" {
+    let bytes:[u8;40] = [0;40]
+    bytes[3] = 14
+    bytes[7] = 40
+    bytes[11] = 17
+    bytes[15] = 40
+    let report = std.json.decode<InventoryReport>(coverage(bytes)?)?
+    assert report.objects == 0 && report.classes.is_empty()
+    let bad = try coverage(bytes[0..39])
+    assert bad.is_err()
+}

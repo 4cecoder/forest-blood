@@ -1,0 +1,48 @@
+namespace forest.host
+
+fn clock_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+@derive(std.Json)
+struct FrameStats {
+    frames:u64, mean_ms:f64, p50_ms:f64, p95_ms:f64,
+    worst_ms:f64, fps:f64, within_60hz:u64
+}
+
+// Nearest-rank quantiles. Compute throughput from total duration, never
+// by averaging instantaneous FPS. An empty or unmeasurable run has zero FPS.
+fn timing(samples:Vec<u64>) -> str {
+    let frames = samples.len()
+    let total:f64 = 0.0
+    let within_60hz:u64 = 0
+    for ns in samples {
+        total += ns.to_f64()
+        if ns <= 16666666 { within_60hz += 1 }
+    }
+    let ordered = samples.clone()
+    std.slice.sort_u64(mut ordered)
+    let mean_ms = if frames == 0 { 0.0 } else { total / frames.to_f64() / 1000000.0 }
+    let fps = if total == 0.0 { 0.0 } else { frames.to_f64() * 1000000000.0 / total }
+    let p50_ms = if frames == 0 { 0.0 } else { ordered[(frames-1)/2].to_f64()/1000000.0 }
+    let p95_ms = if frames == 0 { 0.0 } else { ordered[frames-1-frames/20].to_f64()/1000000.0 }
+    let worst_ms = if frames == 0 { 0.0 } else { ordered[frames-1].to_f64()/1000000.0 }
+    std.json.encode(FrameStats { frames,mean_ms,p50_ms,p95_ms,worst_ms,fps,within_60hz })
+}
+
+test "frame timings measure throughput and nearest-rank tails" {
+    let samples:Vec<u64> = [30000000,10000000,10000000,30000000]
+    let s = std.json.decode<FrameStats>(timing(samples))?
+    assert s.frames == 4 && s.mean_ms == 20.0 && s.fps == 50.0
+    assert s.p50_ms == 10.0 && s.p95_ms == 30.0 && s.worst_ms == 30.0
+    assert s.within_60hz == 2 && samples[0] == 30000000
+    let tail = Vec.filled<u64>(19,16666666)
+    tail.push(16666667)
+    let t = std.json.decode<FrameStats>(timing(tail))?
+    assert t.within_60hz == 19 && t.p95_ms < t.worst_ms
+}
+
+test "zero duration and empty frame measurements emit finite JSON" {
+    let empty = std.json.decode<FrameStats>(timing([]))?
+    assert empty.frames == 0 && empty.fps == 0.0 && empty.mean_ms == 0.0
+    let flat = std.json.decode<FrameStats>(timing([0]))?
+    assert flat.frames == 1 && flat.fps == 0.0
+}

@@ -1,0 +1,107 @@
+namespace viewer
+
+// Where the mix goes: the desktop's sound server, the card itself, or a file. The libraries are opened by name while the
+// game runs, so that it starts without them.
+
+/// FOREST_SOUND=off mixes for nobody, so that a test can still see what would be heard; file:PATH.wav writes the mix down.
+enum SoundWay { Off, File { path:str }, Out }
+
+fn sound_way(asked:str) -> SoundWay {
+    if asked == "off" { return .Off }
+    if asked.starts_with("file:") && asked.len() > 5 { return .File { path:asked[5..asked.len()].clone() } }
+    .Out
+}
+
+/// An open stream: the addresses of the library's own functions. `write` is 0 when there is none.
+@derive(Copy)
+struct SoundOut { pulse:bool = false, handle:u64 = 0, write:u64 = 0, close:u64 = 0, mend:u64 = 0 }
+
+// Only the mixer's thread has the stream, and both libraries may be used from any thread.
+shareable extern service SoundCall {
+    fn library(name:std.ffi.CStr,flags:i32) -> u64 = "dlopen"
+    fn symbol(library:u64,name:std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn pulse_open(at:u64,server:u64,name:std.ffi.CStr,direction:i32,device:u64,stream:std.ffi.CStr,@ptr kind:[u32],map:u64,@ptr sizes:[u32],mut error:i32) -> u64
+    @indirect fn pulse_write(at:u64,handle:u64,@ptr data:[u8],bytes:u64,mut error:i32) -> i32
+    @indirect fn close(at:u64,handle:u64) -> i32
+    @indirect fn alsa_open(at:u64,mut handle:u64,name:std.ffi.CStr,stream:i32,mode:i32) -> i32
+    @indirect fn alsa_setup(at:u64,handle:u64,format:i32,access:i32,channels:u32,rate:u32,resample:i32,latency:u32) -> i32
+    @indirect fn alsa_block(at:u64,handle:u64,nonblock:i32) -> i32
+    @indirect fn alsa_write(at:u64,handle:u64,@ptr data:[u8],frames:u64) -> i64
+    @indirect fn alsa_mend(at:u64,handle:u64,error:i32,silent:i32) -> i32
+}
+
+const LAZY:i32 = 1
+/// Sound on its way to the ear: enough for a slow stretch to be decoded meanwhile, too little to notice.
+const SOUND_AHEAD_MS:u64 = 50
+
+fn open_out() -> Option<SoundOut> needs { SoundCall } {
+    if open_pulse() is .Some(o) { return .Some(o) }
+    open_alsa()
+}
+
+// PulseAudio's simple interface; PipeWire answers to it as well.
+fn open_pulse() -> Option<SoundOut> needs { SoundCall } {
+    let lib = SoundCall.library(c"libpulse-simple.so.0",LAZY)
+    if lib == 0 { return .None }
+    let open = SoundCall.symbol(lib,c"pa_simple_new")
+    let write = SoundCall.symbol(lib,c"pa_simple_write")
+    let close = SoundCall.symbol(lib,c"pa_simple_free")
+    if open == 0 || write == 0 || close == 0 { return .None }
+    let bytes = (forest.host.MIX_RATE*4*SOUND_AHEAD_MS/1000).to_u32()
+    // 16 bits with the low byte first, 48 kHz, 2 channels. Then the sizes: the server chooses where all bits are set.
+    let kind:[u32;3] = [3,forest.host.MIX_RATE.to_u32(),2]
+    let sizes:[u32;5] = [0xffffffff,bytes,0xffffffff,0xffffffff,0xffffffff]
+    let error:i32 = 0
+    let handle = SoundCall.pulse_open(open,0,c"Forest Blood",1,0,c"Game",kind,0,sizes,mut error)
+    if handle == 0 { return .None }
+    .Some(SoundOut { pulse:true,handle,write,close })
+}
+
+fn open_alsa() -> Option<SoundOut> needs { SoundCall } {
+    let lib = SoundCall.library(c"libasound.so.2",LAZY)
+    if lib == 0 { return .None }
+    let open = SoundCall.symbol(lib,c"snd_pcm_open")
+    let setup = SoundCall.symbol(lib,c"snd_pcm_set_params")
+    let block = SoundCall.symbol(lib,c"snd_pcm_nonblock")
+    let write = SoundCall.symbol(lib,c"snd_pcm_writei")
+    let mend = SoundCall.symbol(lib,c"snd_pcm_recover")
+    let close = SoundCall.symbol(lib,c"snd_pcm_close")
+    for f in [open,setup,block,write,mend,close] { if f == 0 { return .None } }
+    let handle:u64 = 0
+    // Opened without waiting for whoever holds the device; written to with waiting, which sets the mixer's pace.
+    if SoundCall.alsa_open(open,mut handle,c"default",0,1) < 0 || handle == 0 { return .None }
+    let latency = (SOUND_AHEAD_MS*1000).to_u32()
+    if SoundCall.alsa_block(block,handle,0) < 0 || SoundCall.alsa_setup(setup,handle,2,3,2,forest.host.MIX_RATE.to_u32(),1,latency) < 0 {
+        let _ = SoundCall.close(close,handle)
+        return .None
+    }
+    .Some(SoundOut { handle,write,close,mend })
+}
+
+/// Hand a block over, waiting until there is room. False when the device is gone.
+fn write_out(o:SoundOut,data:[u8]) -> bool needs { SoundCall } {
+    if o.pulse {
+        let error:i32 = 0
+        return SoundCall.pulse_write(o.write,o.handle,data,data.len(),mut error) >= 0
+    }
+    let sent:u64 = 0
+    let tries:u64 = 0
+    while sent < data.len() {
+        let n = SoundCall.alsa_write(o.write,o.handle,data[sent..data.len()],(data.len()-sent)/4)
+        if n > 0 && n.to_u64()*4 <= data.len()-sent {
+            sent += n.to_u64()*4
+            continue
+        }
+        // It ran dry, or the computer slept: start it again, but not for ever.
+        tries += 1
+        if tries > 4 || SoundCall.alsa_mend(o.mend,o.handle,n.to_i32(),1) < 0 { return false }
+    }
+    true
+}
+
+fn close_out(o:SoundOut) needs { SoundCall } { if o.close != 0 { let _ = SoundCall.close(o.close,o.handle) } }
+
+test "where the mix goes" {
+    assert sound_way("off") is .Off && sound_way("") is .Out && sound_way("file:") is .Out
+    assert sound_way("file:/a/b.wav") is .File { path } && path == "/a/b.wav"
+}

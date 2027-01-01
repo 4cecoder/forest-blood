@@ -1,0 +1,165 @@
+namespace forest.unity
+
+// Readers for the scripts that say what can be built: the level's list of blueprints (Constructions) and the script of an
+// unfinished building that says what it takes (Craft_Structure). Fields follow the order of the game's own type trees.
+
+/// One thing the survival book can build.
+pub struct Blueprint {
+    pub kind:u64,
+    /// How far ahead of the player it is placed: near, middling or far.
+    pub away:u64,
+    pub ghost:Link, pub built:Link,
+    /// How far from the middle to the box's corners the ground is felt, from 0 to 1.
+    pub corners:f64,
+    /// May stand in the way of others, or on a wall, or hang in the air: see the names in BLUEPRINT_FLAGS.
+    pub flags:u64,
+    pub group:u64
+}
+
+/// What each bit of a blueprint's flags is called in the original, in the order they are kept in.
+pub const BLUEPRINT_FLAGS:[str;21] = ["IgnoreLookAtCollision","IgnoreBlock","PreventHoleCutting","UseFlatMeshMaterial","AllowInTree",
+    "AllowInTreeAtFloorLevel","IsPlateform","IsWallPiece","IsStairPiece","AllowFoundation","AirBorne","ShowAnchors","ShowSupportAnchor",
+    "IsDynamic","AllowParentingToDynamic","SkipParentingToDynamicChecks","IsSmall","SkipSmallStructureChecks","Waterborne",
+    "WaterborneExclusive","Hydrophobic"]
+
+const BLUEPRINT_SIZE:u64 = 136
+
+fn script_reader(b:[u8],entry:Entry) -> Cursor fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 || b.len() < 20 || b[16] != 0 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:false }
+    // Owner, enabled, script, name.
+    advance(mut c,28)?
+    aligned_text(b,mut c)?
+    c
+}
+
+fn flag_word(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let v = number(b,mut c,4)?
+    if v > 1 { fail std.Malformed { at:c.pos-4 } }
+    v
+}
+
+/// The list in a Constructions script.
+pub fn blueprints(b:[u8],entry:Entry) -> Vec<Blueprint> fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    let out:Vec<Blueprint> = []
+    for _ in 0..long_list(b,mut c,BLUEPRINT_SIZE)? {
+        let kind = number(b,mut c,4)?
+        let away = number(b,mut c,4)?
+        if away > 2 { fail std.Malformed { at:c.pos-4 } }
+        let ghost = link(b,mut c)?
+        advance(mut c,12)? // the ghost for games with others
+        let built = link(b,mut c)?
+        let corners = vector(b,mut c,1)?
+        let flags:u64 = 0
+        for k in 0..16u32 { flags = flags | (flag_word(b,mut c)? << k) }
+        let group = number(b,mut c,4)?
+        for k in 16..21u32 { flags = flags | (flag_word(b,mut c)? << k) }
+        out.push(Blueprint { kind,away,ghost,built,corners:corners[0],flags,group })
+    }
+    out
+}
+
+/// Whether a blueprint has a flag, by the original's name.
+pub fn Blueprint.has(p:Blueprint,name:str) -> bool {
+    for k in 0..21 { if BLUEPRINT_FLAGS[k] == name { return p.flags & (1 << k) != 0 } }
+    false
+}
+
+/// Pieces that appear together as an ingredient is brought, and the material they get.
+pub struct Batch { pub things:Vec<Link>, pub skin:Link }
+
+pub struct Ingredient {
+    pub item:u64, pub amount:u64, pub batches:Vec<Batch>,
+    /// What its count says: 0 present and needed, 1 present, 2 needed.
+    pub count:u64
+}
+
+/// What an unfinished building needs and becomes.
+pub struct Unfinished {
+    pub kind:u64, pub built:Link, pub needs:Vec<Ingredient>,
+    /// The last piece can't be added while the player stands inside.
+    pub room:bool,
+    /// The plan that the rotate key changes it into, if any.
+    pub swap:Link
+}
+
+fn batch(b:[u8],mut c:Cursor) -> Batch fails { std.Malformed } {
+    let things:Vec<Link> = []
+    for _ in 0..long_list(b,mut c,12)? { things.push(link(b,mut c)?) }
+    Batch { things,skin:link(b,mut c)? }
+}
+
+pub fn unfinished(b:[u8],entry:Entry) -> Unfinished fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    flag_word(b,mut c)?
+    advance(mut c,32)? // the icons' two colours
+    let built = link(b,mut c)?
+    let kind = number(b,mut c,4)?
+    let needs:Vec<Ingredient> = []
+    for _ in 0..long_list(b,mut c,36)? {
+        let item = number(b,mut c,4)?
+        let amount = number(b,mut c,4)?
+        let batches:Vec<Batch> = []
+        for _ in 0..long_list(b,mut c,16)? { batches.push(batch(b,mut c)?) }
+        // An older way to say the same.
+        let old = batch(b,mut c)?
+        if !old.things.is_empty() { batches.push(old) }
+        let count = number(b,mut c,4)?
+        advance(mut c,4)?
+        needs.push(Ingredient { item,amount,batches,count })
+    }
+    flag_word(b,mut c)?
+    let room = flag_word(b,mut c)? == 1
+    Unfinished { kind,built,needs,room,swap:link(b,mut c)? }
+}
+
+test "a blueprint's ghost, finished thing and flags are read, and a bad list is refused" {
+    let b = Vec.filled<u8>(20+32+4+136,0)
+    put32(mut b,52,1)
+    put32(mut b,56,60)
+    put32(mut b,60,2)
+    put32(mut b,64,4)
+    put32(mut b,68,3762)
+    put32(mut b,88,4)
+    put32(mut b,92,3409)
+    put32(mut b,100,0x3f400000)
+    put32(mut b,104+4,1) // IgnoreBlock
+    put32(mut b,104+64,7)
+    put32(mut b,104+64+4+16,1) // Hydrophobic
+    let e = Entry { name:"1",offset:20,size:172,flags:0,class_id:114 }
+    let all = blueprints(b,e)?
+    assert all.len() == 1 && all[0].kind == 60 && all[0].away == 2 && all[0].group == 7 && all[0].corners == 0.75
+    assert all[0].ghost.file == 4 && all[0].ghost.path == "3762" && all[0].built.path == "3409"
+    assert all[0].has("IgnoreBlock") && all[0].has("Hydrophobic") && !all[0].has("Waterborne") && !all[0].has("AllowFoundation")
+    put32(mut b,52,2)
+    assert (try blueprints(b,e)).is_err()
+}
+
+test "an unfinished building's ingredients come in order with the pieces of each" {
+    let b = Vec.filled<u8>(20+32+36+12+4+4+(8+4+4+24+12+4+12+8)+8+12,0)
+    let at:u64 = 52+36
+    put32(mut b,at+4,6137)
+    put32(mut b,at+12,190)
+    put32(mut b,at+16,1)
+    at += 20
+    put32(mut b,at,78)
+    put32(mut b,at+4,7)
+    put32(mut b,at+8,1)
+    put32(mut b,at+12,2)
+    put32(mut b,at+20,11082)
+    put32(mut b,at+32,13298)
+    put32(mut b,at+40,1)
+    put32(mut b,at+44,376)
+    put32(mut b,at+68,2)
+    put32(mut b,at+80,1)
+    let e = Entry { name:"1",offset:20,size:b.len()-20,flags:0,class_id:114 }
+    let a = unfinished(b,e)?
+    assert a.kind == 190 && a.built.path == "6137" && a.room && a.swap.path == "0" && a.needs.len() == 1
+    let n = a.needs[0]
+    assert n.item == 78 && n.amount == 7 && n.count == 2 && n.batches.len() == 1
+    assert n.batches[0].things.len() == 2 && n.batches[0].things[1].path == "13298" && n.batches[0].skin.path == "376"
+    put32(mut b,at+12,900)
+    assert (try unfinished(b,e)).is_err()
+}

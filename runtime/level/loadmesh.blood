@@ -1,0 +1,116 @@
+namespace forest.host
+
+// External references are untrusted. Accept a single known asset basename
+// from the installation root, never a path supplied by the serialized file.
+fn mesh_archive(name: str) -> bool {
+    if name == "resources.assets" { return true }
+    let prefix = "sharedassets"
+    let suffix = ".assets"
+    if !name.starts_with(prefix) || !name.ends_with(suffix) { return false }
+    if name.len() <= prefix.len()+suffix.len() || name.len() > prefix.len()+suffix.len()+10 { return false }
+    for i in prefix.len()..(name.len()-suffix.len()) {
+        if name.byte(i) < 48 || name.byte(i) > 57 { return false }
+    }
+    true
+}
+
+fn load_meshes(data: str, b: [u8], scene: forest.unity.Scene) -> Map<str,forest.unity.Geometry> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    load_references(data,b,scene,[])?
+}
+
+// Resolve virtual names to known installation-relative paths. Never follow a
+// serialized directory component, nor a symlink in either listing.
+fn resource_dir(root:Vec<std.sys.DirEntry>) -> bool {
+    for entry in root {
+        if entry.kind == .Dir && entry.name == "Resources" { return true }
+    }
+    false
+}
+
+fn mesh_sources(root:Vec<std.sys.DirEntry>,resources:Vec<std.sys.DirEntry>) -> Map<str,str> {
+    let files = Map.new<str,str>()
+    for entry in root {
+        if entry.kind == .File && (mesh_archive(entry.name) || entry.name == "globalgamemanagers.assets") {
+            files.insert(entry.name.clone(),entry.name.clone())
+        }
+    }
+    if resource_dir(root) {
+        for entry in resources {
+            if entry.kind == .File && entry.name == "unity default resources" {
+                files.insert("library/unity default resources","Resources/unity default resources")
+            }
+        }
+    }
+    files
+}
+
+fn load_references(data:str,b:[u8],scene:forest.unity.Scene,surfaces:Vec<forest.unity.MeshFilter>) -> Map<str,forest.unity.Geometry> needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let cache = Map.new<str,forest.unity.Geometry>()
+    let wanted = Set.new<str>()
+    let sources = Set.new<u64>()
+    for filter in scene.filters {
+        let link = filter.mesh
+        if link.path == "0" { continue }
+        let _ = wanted.insert("${link.file}/${link.path}")
+        let _ = sources.insert(link.file)
+    }
+    for surface in surfaces {
+        let link = surface.mesh
+        let _ = wanted.insert("${link.file}/${link.path}")
+        let _ = sources.insert(link.file)
+    }
+    let externals = forest.unity.collect_meshes(b,0,wanted,mut cache)?
+    if externals.is_empty() || wanted.is_empty() { return cache }
+    let root = std.sys.Fs.list(data)?
+    let resources:Vec<std.sys.DirEntry> = []
+    for external in externals {
+        if external.path == "library/unity default resources" && sources.contains(external.file) && resource_dir(root) {
+            resources = std.sys.Fs.list("$data/Resources")?
+            break
+        }
+    }
+    let files = mesh_sources(root,resources)
+    for external in externals {
+        if !sources.contains(external.file) { continue }
+        let .Some(name) = files.get_view(external.path) else { continue }
+        let source = std.sys.Fs.read("$data/$name")?
+        let _ = forest.unity.collect_meshes(source,external.file,wanted,mut cache)?
+    }
+    cache
+}
+
+test "mesh aliases require regular files and a real Resources directory" {
+    let root:Vec<std.sys.DirEntry> = [
+        std.sys.DirEntry { name:"Resources",kind:.Dir },
+        std.sys.DirEntry { name:"globalgamemanagers.assets",kind:.File },
+        std.sys.DirEntry { name:"sharedassets12.assets",kind:.File },
+        std.sys.DirEntry { name:"resources.assets",kind:.Symlink }
+    ]
+    let nested:Vec<std.sys.DirEntry> = [std.sys.DirEntry { name:"unity default resources",kind:.File }]
+    let files = mesh_sources(root,nested)
+    assert files.len() == 3
+    assert files.lookup("library/unity default resources") == .Some("Resources/unity default resources")
+    assert files.lookup("globalgamemanagers.assets") == .Some("globalgamemanagers.assets")
+    assert files.contains("sharedassets12.assets") && !files.contains("resources.assets")
+    assert !mesh_archive("globalgamemanagers.assets")
+    assert !files.contains("library/../unity default resources")
+    assert !files.contains("Resources/unity default resources")
+    root[0].kind = .Symlink
+    root[1].kind = .Symlink
+    assert mesh_sources(root,nested).len() == 1
+    root[0].kind = .Dir
+    nested[0].kind = .Symlink
+    assert mesh_sources(root,nested).len() == 1
+}
+
+test "mesh sources only accept supported sibling asset names" {
+    assert mesh_archive("resources.assets")
+    assert mesh_archive("sharedassets0.assets")
+    assert mesh_archive("sharedassets123.assets")
+    assert !mesh_archive("sharedassets.assets")
+    assert !mesh_archive("sharedassets1.assets.resS")
+    assert !mesh_archive("../resources.assets")
+    assert !mesh_archive("sharedassets/../3.assets")
+    assert !mesh_archive("sharedassets2\\3.assets")
+    assert !mesh_archive("Library/unity default resources")
+}

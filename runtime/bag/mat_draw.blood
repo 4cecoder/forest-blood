@@ -1,0 +1,599 @@
+namespace forest.host
+
+// Drawing the inventory: mat_nearest surfaces first, in strips side by side, then light, then the original camera's own
+// mat_exposure, mat_film curve, colour table and darkened corners.
+
+/// One item's copy to draw. Things that pile up on the mat say how many lie there.
+@derive(Copy, Eq)
+pub struct Showing { pub view:u32, pub copies:u64 = 1 }
+
+pub struct MatFrame { pub w:u64, pub h:u64, pub px:Vec<u32>, pub who:Vec<u32> }
+
+@derive(Copy)
+struct Nail { p:be.core.Vec3, n:be.core.Vec3, t:be.core.Vec3, side:f32, u:f32, v:f32 }
+@derive(Copy)
+struct Tile { a:u32, b:u32, c:u32, sheen:u32, view:u32 }
+// A triangle on the screen: its corners, how near each is, what perspective weighs it by, and its shares.
+@derive(Copy)
+struct Flat { x:[f32;3], y:[f32;3], near:[f32;3], weight:[f32;3], s:[f32;3], t:[f32;3], top:f32, low:f32, id:u32, sheen:u32 }
+@derive(Copy)
+struct MatHit { near:f32, id:u32, s:f32, t:f32 }
+@derive(std.Default)
+struct MatWorld { nails:Vec<Nail> = [], tiles:Vec<Tile> = [], sheens:Vec<Sheen> = [], spans:Vec<Span> = [] }
+// One piece's nails, so that a fan can move them alone.
+@derive(Copy)
+struct Span { piece:u32, copy:u32, base:u32 }
+
+// What was last gathered, and the sun's mat_picture of it: turning a fan reuses both.
+@derive(std.Default)
+struct Kept { world:MatWorld = MatWorld {}, show:Vec<Showing> = [], dark:Vec<MatHit> = [], fan:u32 = 0xffffffff, open:f32 = 0.0 }
+
+const NOTHING:MatHit = MatHit { near:0.0,id:0xffffffff,s:0.0,t:0.0 }
+const BLANK:u32 = 0xffffffff
+const SUN_SIDE:u64 = 1024
+const SUN_REACH:f32 = 3.5
+
+fn chance(h:u64,n:u32) -> f32 { ((h >> (n*16)) & 1023).to_f32()/1023.0*2.0-1.0 }
+
+// The copies that pile up keep near the first one. The original strews them at random; these always fall alike.
+fn strewn(v:MatView,k:u64) -> be.core.Float4x4 {
+    if k == 0 { return be.core.Float4x4.IDENTITY }
+    let h = be.core.hash_word(be.core.hash_word(be.core.HASH_START,v.item),k)
+    let at = v.root.transform(be.core.Vec3.ZERO)
+    let turn = chance(h,2)*0.7
+    let c = be.core.cos(turn)
+    let s = be.core.sin(turn)
+    let spin = be.core.Float4x4 { c0:be.core.Float4 { x:c,y:0.0,z:-s,w:0.0 },c1:be.core.Float4 { x:0.0,y:1.0,z:0.0,w:0.0 },
+        c2:be.core.Float4 { x:s,y:0.0,z:c,w:0.0 },c3:be.core.Float4 { x:0.0,y:0.0,z:0.0,w:1.0 } }
+    be.core.Float4x4.translate(at.add(be.core.Vec3.new(chance(h,0)*0.06,(k%4).to_f32()*0.006,chance(h,1)*0.06))).mul(spin).mul(be.core.Float4x4.translate(at.neg()))
+}
+
+fn ease(a:be.core.Float4x4,b:be.core.Float4x4,k:f32) -> be.core.Float4x4 { a.scale(1.0-k).add(b.scale(k)) }
+
+fn place_of(m:MatScene,p:Piece,fan:u32,open:f32) -> be.core.Float4x4 {
+    let out = p.place
+    if open <= 0.0 { return out }
+    for k in 0..p.movers.len() {
+        let v = m.movers[p.movers[p.movers.len()-1-k].to_u64()]
+        if v.fan != fan { continue }
+        out = v.home.mul(ease(v.start,v.goal,open)).mul(v.start.inverse()).mul(v.home.inverse()).mul(out)
+    }
+    out
+}
+
+// The winding is settled when a piece is gathered, and a fan never mirrors it.
+fn nail(g:forest.unity.Geometry,k:u64,place:be.core.Float4x4,mirrored:bool) -> Nail {
+    let n = if k < g.normals.len() { xyz(g.normals[k]) } else { be.core.Vec3.new(0.0,1.0,0.0) }
+    let (t,side) = if k < g.tangents.len() { (mat_unit(place.rotate(xyz(g.tangents[k]))),g.tangents[k][3].to_f32()) } else { (be.core.Vec3.ZERO,1.0f32) }
+    let (u,v) = if k < g.uv0.len() { (g.uv0[k][0].to_f32(),g.uv0[k][1].to_f32()) } else { (0.0f32,0.0f32) }
+    // The cofactor matrix turns normals rightly under uneven scale, mirrored ones included.
+    let x = xyz3(place.c0)
+    let y = xyz3(place.c1)
+    let z = xyz3(place.c2)
+    let turned = y.cross(z).scale(n.x).add(z.cross(x).scale(n.y)).add(x.cross(y).scale(n.z))
+    Nail { p:place.transform(xyz(g.positions[k])),n:mat_unit(if mirrored { turned.neg() } else { turned }),t,side:if mirrored { -side } else { side },u,v }
+}
+fn xyz3(c:be.core.Float4) -> be.core.Vec3 { be.core.Vec3.new(c.x,c.y,c.z) }
+
+// Move the pieces of two groups: the one that closes and the one that opens.
+fn turn_fan(m:MatScene,mut world:MatWorld,was:u32,fan:u32,open:f32) {
+    for s in world.spans {
+        let p = m.pieces[s.piece.to_u64()]
+        let mine = false
+        for k in p.movers { let f = m.movers[k.to_u64()].fan; mine = mine || f == was || f == fan }
+        if !mine { continue }
+        let .Some(g) = m.shapes.get_view(p.mesh) else { continue }
+        let place = place_of(m,p,fan,open)
+        if s.copy > 0 { place = strewn(m.views[p.view.to_u64()],s.copy.to_u64()).mul(place) }
+        let mirrored = place.determinant() < 0.0
+        for k in 0..g.positions.len() { world.nails[s.base.to_u64()+k] = nail(g,k,place,mirrored) }
+    }
+}
+
+struct MatRaw { id:u64, w:u64, h:u64, px:Vec<u32>, t:forest.unity.Texture, bytes:Vec<u8>, done:Option<MatPicture> }
+
+// Read each mat_picture that isn't here yet, one after another, then unpack them side by side.
+fn load_pictures(mut m:MatScene,wanted:Vec<u64>) needs { std.sys.Fs,std.tasks.Tasks } {
+    let raws:Vec<MatRaw> = []
+    for id in wanted {
+        if id == 0 || m.picture_of.contains(id) { continue }
+        m.picture_of.insert(id,BLANK)
+        let b = grab(m.store,id)
+        let .Ok(t) = (try forest.unity.one_texture(b)) else { continue }
+        if (t.width & (t.width-1)) != 0 || (t.height & (t.height-1)) != 0 { continue }
+        if !t.stream.is_empty() {
+            if !t.stream.ends_with(".resS") || t.stream.contains("/") || t.stream.contains("\\") { continue }
+            let .Some(part) = read_piece(m.store.data,t.stream,t.offset,t.size,0) else { continue }
+            b = part
+            t.offset = 0
+        }
+        raws.push(MatRaw { id,w:t.width,h:t.height,px:[],t,bytes:b,done:.None })
+    }
+    std.tasks.par_for_chunks_mut(mut raws,1,{ _,mut out =>
+        let r = out[0]
+        if (try forest.unity.texels(r.t,r.bytes)) is .Ok(px) { out[0].done = .Some(with_smaller(px,r.w,r.h)) }
+    })
+    for r in mut raws {
+        if std.mem.take(mut r.done) is .Some(p) { m.picture_of.insert(r.id,m.pictures.len().to_u32()); m.pictures.push(p) }
+    }
+}
+
+fn with_smaller(px:Vec<u32>,wide:u64,high:u64) -> MatPicture {
+    let w = wide
+    let h = high
+    let p = MatPicture { w,h,levels:[px.clone()] }
+    while w > 1 || h > 1 {
+        let next = half_size(p.levels[p.levels.len()-1],w,h)
+        w = std.num.max(w/2,1)
+        h = std.num.max(h/2,1)
+        p.levels.push(next)
+    }
+    p
+}
+
+fn color3(c:Map<str,Vec<f64>>,key:str,other:f32) -> be.core.Vec3 { if c.get_view(key) is .Some(v) { be.core.Vec3.new(v[0].to_f32(),v[1].to_f32(),v[2].to_f32()) } else { be.core.Vec3.splat(other) } }
+
+fn picture_named(m:MatScene,c:forest.unity.Coat,key:str) -> u32 { if c.textures.get_view(key) is .Some(r) { m.picture_of.lookup(r.id) ?? BLANK } else { BLANK } }
+
+// Materials of the pieces in sight, with their pictures.
+fn load_sheens(mut m:MatScene,ids:Vec<u64>) needs { std.sys.Fs,std.tasks.Tasks } {
+    let coats:Vec<(u64,forest.unity.Coat)> = []
+    let wanted:Vec<u64> = []
+    for id in ids {
+        if m.sheens.contains(id) { continue }
+        let .Ok(c) = (try forest.unity.coat(grab(m.store,id))) else { continue }
+        for key in ["_MainTex","_BumpMap","_BumpTransSpecMap","_SpecGlossMap","_MetallicGlossMap"] {
+            if c.textures.get_view(key) is .Some(r) { if r.file == 0 { wanted.push(r.id) } }
+        }
+        m.sheens.insert(id,Sheen { albedo:BLANK,bump:BLANK,gloss:BLANK,metal:false,color:be.core.Vec3.splat(0.5),spec:be.core.Vec3.ZERO,smooth:0.0,bend:1.0,su:1.0,sv:1.0,ou:0.0,ov:0.0,cut:0.0 })
+        coats.push((id,c))
+    }
+    load_pictures(mut m,wanted)
+    for (id,c) in coats {
+        let leaf = c.textures.contains("_BumpTransSpecMap")
+        let bump = picture_named(m,c,"_BumpMap")
+        if bump == BLANK { bump = picture_named(m,c,"_BumpTransSpecMap") }
+        let mat_tone = color3(c.colors,"_Color",1.0)
+        let s = Sheen { albedo:picture_named(m,c,"_MainTex"),bump,gloss:BLANK,metal:false,color:be.core.Vec3.new(linear(mat_tone.x),linear(mat_tone.y),linear(mat_tone.z)),
+            spec:be.core.Vec3.splat(0.04),smooth:(c.scalars.lookup("_Glossiness") ?? 0.0).to_f32(),bend:(c.scalars.lookup("_BumpScale") ?? 1.0).to_f32(),
+            su:c.tiling[0].to_f32(),sv:c.tiling[1].to_f32(),ou:c.tiling[2].to_f32(),ov:c.tiling[3].to_f32(),cut:0.0 }
+        if c.keywords.contains("_SPECGLOSSMAP") { s.gloss = picture_named(m,c,"_SpecGlossMap") }
+        if s.gloss == BLANK && c.keywords.contains("_METALLICGLOSSMAP") { s.gloss = picture_named(m,c,"_MetallicGlossMap"); s.metal = s.gloss != BLANK }
+        if s.gloss != BLANK { s.smooth = (c.scalars.lookup("_GlossMapScale") ?? 1.0).to_f32() }
+        else if c.textures.contains("_SpecTex") {
+            // MatSkin shaders: their white colour only scales a map that this doesn't read, so use skin's known 2.8 %.
+            s.spec = be.core.Vec3.splat(0.028)
+            s.smooth = 0.45
+        } else if leaf { s.smooth = 0.3 }
+        else if c.colors.contains("_SpecColor") {
+            let v = color3(c.colors,"_SpecColor",0.04)
+            s.spec = be.core.Vec3.new(linear(v.x),linear(v.y),linear(v.z))
+        }
+        // Foliage shaders always cut their leaves out, whatever mode is kept.
+        s.leaf = leaf
+        if leaf || c.scalars.lookup("_Mode") == .Some(1.0) { s.cut = (c.scalars.lookup("_Cutoff") ?? 0.5).to_f32() }
+        m.sheens.insert(id,s)
+    }
+}
+
+fn mat_gather(mut m:MatScene,showing:Vec<Showing>) -> MatWorld needs { std.sys.Fs,std.tasks.Tasks } {
+    let copies = Map.new<u32,u64>()
+    for s in showing { copies.insert(s.view,s.copies) }
+    copies.insert(SCENERY,1)
+    let ids:Vec<u64> = []
+    for p in m.pieces {
+        if !copies.contains(p.view) { continue }
+        for c in p.coats { ids.push(c) }
+        if p.lit != 0 { ids.push(p.lit) }
+    }
+    load_sheens(mut m,ids)
+    let out = MatWorld {}
+    let known = Map.new<u64,u32>()
+    for i in 0..m.pieces.len() {
+        let .Some(count) = copies.lookup(m.pieces[i].view) else { continue }
+        let mesh = m.pieces[i].mesh
+        if !m.shapes.contains(mesh) {
+            let .Ok(g) = (try forest.unity.one_mesh(grab(m.store,mesh))) else { continue }
+            m.shapes.insert(mesh,g)
+        }
+        let .Some(g) = m.shapes.get_view(mesh) else { continue }
+        let p = m.pieces[i]
+        if p.coats.is_empty() { continue }
+        for copy in 0..count {
+            let base = out.nails.len()
+            out.spans.push(Span { piece:i.to_u32(),copy:copy.to_u32(),base:base.to_u32() })
+            let place = p.place
+            if copy > 0 { place = strewn(m.views[p.view.to_u64()],copy).mul(place) }
+            let mirrored = place.determinant() < 0.0
+            for k in 0..g.positions.len() { out.nails.push(nail(g,k,place,mirrored)) }
+            for k in 0..g.sections.len() {
+                let part = g.sections[k]
+                if part.topology != 0 { continue }
+                let coat = p.coats[std.num.min(k,p.coats.len()-1)]
+                let .Some(s) = m.sheens.lookup(coat) else { continue }
+                if !known.contains(coat) { known.insert(coat,out.sheens.len().to_u32()); out.sheens.push(s) }
+                let sheen = known.lookup(coat) ?? 0
+                for tri in 0..part.count/3 {
+                    let at = part.first+tri*3
+                    let a = (base+g.indices[at]).to_u32()
+                    let b = (base+g.indices[at+1]).to_u32()
+                    let c = (base+g.indices[at+2]).to_u32()
+                    out.tiles.push(Tile { a,b:if mirrored { c } else { b },c:if mirrored { b } else { c },sheen,view:p.view })
+                }
+            }
+        }
+    }
+    out
+}
+
+fn flat(a:MatSeen,b:MatSeen,c:MatSeen,w:f32,h:f32,zoom:f32,id:u32,sheen:u32) -> Flat {
+    let v:[MatSeen;3] = [a,b,c]
+    let f = Flat { x:[0.0;3],y:[0.0;3],near:[0.0;3],weight:[0.0;3],s:[0.0;3],t:[0.0;3],top:0.0,low:0.0,id,sheen }
+    for k in 0..3 {
+        let i = 1.0/v[k].z
+        f.near[k] = i
+        f.weight[k] = i
+        f.x[k] = w*0.5+v[k].x*i*zoom
+        f.y[k] = h*0.5-v[k].y*i*zoom
+        f.s[k] = v[k].s
+        f.t[k] = v[k].t
+    }
+    bounded(f)
+}
+
+fn bounded(f:Flat) -> Flat {
+    let g = f
+    g.top = be.core.min(f.y[0],be.core.min(f.y[1],f.y[2]))
+    g.low = be.core.max(f.y[0],be.core.max(f.y[1],f.y[2]))
+    g
+}
+
+const BATCH:u64 = 4096
+
+// Work through the triangles in batches side by side, and keep them in order.
+fn joined(world:MatWorld,from:MatAim,w:u64,h:u64,sun:bool) -> Vec<Flat> needs { std.tasks.Tasks } {
+    let parts:Vec<Vec<Flat>> = []
+    for k in 0..(world.tiles.len()+BATCH-1)/BATCH { parts.push([]) }
+    std.tasks.par_for_chunks_mut(mut parts,1,{ k,mut out =>
+        let last = std.num.min((k+1)*BATCH,world.tiles.len())
+        out[0] = if sun { sun_flats(world,from,k*BATCH,last) } else { seen_flats(world,from,w,h,k*BATCH,last) }
+    })
+    let all:Vec<Flat> = []
+    for p in parts { all.append_copy(p) }
+    all
+}
+
+fn seen_flats(world:MatWorld,from:MatAim,w:u64,h:u64,first:u64,last:u64) -> Vec<Flat> {
+    let out:Vec<Flat> = []
+    let zoom = h.to_f32()*0.5/from.tangent
+    let near:f32 = 0.2
+    for i in first..last {
+        let f = world.tiles[i]
+        let pa = world.nails[f.a.to_u64()].p.sub(from.eye)
+        let pb = world.nails[f.b.to_u64()].p.sub(from.eye)
+        let pc = world.nails[f.c.to_u64()].p.sub(from.eye)
+        if world.sheens[f.sheen.to_u64()].cut == 0.0 && pb.sub(pa).cross(pc.sub(pa)).dot(pa) >= 0.0 { continue }
+        let v:[MatSeen;3] = [
+            MatSeen { x:pa.dot(from.right),y:pa.dot(from.up),z:pa.dot(from.ahead),s:0.0,t:0.0 },
+            MatSeen { x:pb.dot(from.right),y:pb.dot(from.up),z:pb.dot(from.ahead),s:1.0,t:0.0 },
+            MatSeen { x:pc.dot(from.right),y:pc.dot(from.up),z:pc.dot(from.ahead),s:0.0,t:1.0 }]
+        let kept:[MatSeen;4] = [v[0];4]
+        let count:u64 = 0
+        for k in 0..3 {
+            let p = v[k]
+            let q = v[(k+1)%3]
+            if p.z >= near { kept[count] = p; count += 1 }
+            if (p.z >= near) != (q.z >= near) { kept[count] = mat_cut(p,q,near); count += 1 }
+        }
+        if count < 3 { continue }
+        for k in 2..count { out.push(flat(kept[0],kept[k-1],kept[k],w.to_f32(),h.to_f32(),zoom,i.to_u32(),f.sheen)) }
+    }
+    out
+}
+
+// The sun sees everything side on, without perspective. Both faces throw a shadow.
+fn sun_flats(world:MatWorld,from:MatAim,first:u64,last:u64) -> Vec<Flat> {
+    let out = Vec.with_capacity<Flat>(last-first)
+    let side = SUN_SIDE.to_f32()
+    for i in first..last {
+        let t = world.tiles[i]
+        let ids:[u32;3] = [t.a,t.b,t.c]
+        let f = Flat { x:[0.0;3],y:[0.0;3],near:[0.0;3],weight:[1.0;3],s:[0.0,1.0,0.0],t:[0.0,0.0,1.0],top:0.0,low:0.0,id:i.to_u32(),sheen:t.sheen }
+        for k in 0..3 {
+            let p = world.nails[ids[k].to_u64()].p.sub(from.eye)
+            f.x[k] = (p.dot(from.right)/SUN_REACH+1.0)*0.5*side
+            f.y[k] = (p.dot(from.up)/SUN_REACH+1.0)*0.5*side
+            f.near[k] = 100.0-p.dot(from.ahead)
+        }
+        out.push(bounded(f))
+    }
+    out
+}
+
+fn opacity(m:MatScene,world:MatWorld,f:Flat,s:f32,t:f32) -> f32 {
+    let skin = world.sheens[f.sheen.to_u64()]
+    if skin.albedo == BLANK { return 1.0 }
+    let tile = world.tiles[f.id.to_u64()]
+    let a = world.nails[tile.a.to_u64()]
+    let b = world.nails[tile.b.to_u64()]
+    let c = world.nails[tile.c.to_u64()]
+    let r = 1.0-s-t
+    mat_sample(m.pictures[skin.albedo.to_u64()],(a.u*r+b.u*s+c.u*t)*skin.su+skin.ou,(a.v*r+b.v*s+c.v*t)*skin.sv+skin.ov,1).w
+}
+
+const STRIP:u64 = 16
+
+fn nearest_hits(m:MatScene,world:MatWorld,flats:Vec<Flat>,w:u64,h:u64) -> Vec<MatHit> needs { std.tasks.Tasks } {
+    let strips = (h+STRIP-1)/STRIP
+    let sorted:Vec<Vec<u32>> = []
+    for k in 0..strips { sorted.push([]) }
+    for i in 0..flats.len() {
+        let f = flats[i]
+        if f.low <= 0.0 || f.top >= h.to_f32() { continue }
+        let from = be.core.max(f.top,0.0).to_u64()/STRIP
+        let to = std.num.min(f.low.to_u64(),h-1)/STRIP
+        for k in from..to+1 { sorted[k].push(i.to_u32()) }
+    }
+    let hits = Vec.filled<MatHit>(w*h,NOTHING)
+    std.tasks.par_for_chunks_mut(mut hits,w*STRIP,{ strip,mut out =>
+        let first = strip*STRIP
+        let rows = out.len()/w
+        for at in sorted[strip] {
+            let f = flats[at.to_u64()]
+            let bx = f.x[1]-f.x[0]
+            let by = f.y[1]-f.y[0]
+            let cx = f.x[2]-f.x[0]
+            let cy = f.y[2]-f.y[0]
+            let area = bx*cy-cx*by
+            if be.core.abs(area) < 1.0e-7 { continue }
+            let x0 = be.core.max(be.core.min(f.x[0],be.core.min(f.x[1],f.x[2])),0.0)
+            let x1 = be.core.min(be.core.max(f.x[0],be.core.max(f.x[1],f.x[2])),w.to_f32())
+            if x0 >= x1 { continue }
+            let inv = 1.0/area
+            let y0 = std.num.max(be.core.max(f.top,0.0).to_u64(),first)
+            let y1 = std.num.min(be.core.ceil(be.core.max(f.low,0.0)).to_u64(),first+rows)
+            let cutting = world.sheens[f.sheen.to_u64()].cut
+            for y in y0..y1 {
+                let fy = y.to_f32()+0.5-f.y[0]
+                for x in x0.to_u64()..std.num.min(be.core.ceil(x1).to_u64(),w) {
+                    let fx = x.to_f32()+0.5-f.x[0]
+                    let wb = (fx*cy-fy*cx)*inv
+                    let wc = (fy*bx-fx*by)*inv
+                    let wa = 1.0-wb-wc
+                    if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue }
+                    let near = wa*f.near[0]+wb*f.near[1]+wc*f.near[2]
+                    let k = (y-first)*w+x
+                    if near <= out[k].near { continue }
+                    let weight = 1.0/(wa*f.weight[0]+wb*f.weight[1]+wc*f.weight[2])
+                    let s = (wa*f.weight[0]*f.s[0]+wb*f.weight[1]*f.s[1]+wc*f.weight[2]*f.s[2])*weight
+                    let t = (wa*f.weight[0]*f.t[0]+wb*f.weight[1]*f.t[1]+wc*f.weight[2]*f.t[2])*weight
+                    if cutting > 0.0 { if opacity(m,world,f,s,t) < cutting { continue } }
+                    out[k] = MatHit { near,id:f.id,s,t }
+                }
+            }
+        }
+    })
+    hits
+}
+
+fn sun_aim(m:MatScene) -> MatAim {
+    let middle = m.wide.eye.add(be.core.Vec3.new(0.25,-2.7,1.1))
+    let side = mat_unit(m.sun.cross(if be.core.abs(m.sun.y) > 0.9 { be.core.Vec3.new(0.0,0.0,1.0) } else { be.core.Vec3.new(0.0,1.0,0.0) }))
+    MatAim { eye:middle.sub(m.sun.scale(50.0)),right:side,up:side.cross(m.sun),ahead:m.sun,tangent:1.0 }
+}
+
+// How much of the sun reaches a point, from sixteen taps round it.
+fn sunlit(map:Vec<MatHit>,from:MatAim,p:be.core.Vec3) -> f32 {
+    let d = p.sub(from.eye)
+    let side = SUN_SIDE.to_f32()
+    let x = (d.dot(from.right)/SUN_REACH+1.0)*0.5*side-1.5
+    let y = (d.dot(from.up)/SUN_REACH+1.0)*0.5*side-1.5
+    if !(x >= 2.0 && y >= 2.0 && x < side-6.0 && y < side-6.0) { return 1.0 }
+    let mine = 100.0-d.dot(from.ahead)+0.012
+    let open:f32 = 0.0
+    for k in 0..16 { if map[(y.to_u64()+k/4)*SUN_SIDE+x.to_u64()+k%4].near < mine { open += 0.0625 } }
+    open
+}
+
+fn finest(world:MatWorld,t:Tile,pic:MatPicture,skin:Sheen,distance:f32,zoom:f32) -> u64 {
+    let a = world.nails[t.a.to_u64()]
+    let b = world.nails[t.b.to_u64()]
+    let c = world.nails[t.c.to_u64()]
+    let solid = b.p.sub(a.p).cross(c.p.sub(a.p)).length()
+    let flat = be.core.abs((b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v))*be.core.abs(skin.su*skin.sv)*(pic.w*pic.h).to_f32()
+    if solid < 1.0e-12 || flat < 1.0e-12 { return 0 }
+    let texels = std.f32.sqrt(flat/solid)*distance/zoom
+    let level:u64 = 0
+    while texels > 1.4 && level < 12 { texels *= 0.5; level += 1 }
+    level
+}
+
+fn squared(c:Lit) -> be.core.Vec3 { be.core.Vec3.new(c.x*(c.x*(c.x*0.305306+0.682171)+0.012523),c.y*(c.y*(c.y*0.305306+0.682171)+0.012523),c.z*(c.z*(c.z*0.305306+0.682171)+0.012523)) }
+
+fn lit_point(m:MatScene,world:MatWorld,hit:MatHit,dark:Vec<MatHit>,from:MatAim,eye:be.core.Vec3,zoom:f32) -> be.core.Vec3 {
+    if hit.id == BLANK { return be.core.Vec3.ZERO }
+    let tile = world.tiles[hit.id.to_u64()]
+    let a = world.nails[tile.a.to_u64()]
+    let b = world.nails[tile.b.to_u64()]
+    let c = world.nails[tile.c.to_u64()]
+    let r = 1.0-hit.s-hit.t
+    let skin = world.sheens[tile.sheen.to_u64()]
+    let p = a.p.scale(r).add(b.p.scale(hit.s)).add(c.p.scale(hit.t))
+    let normal = mat_unit(a.n.scale(r).add(b.n.scale(hit.s)).add(c.n.scale(hit.t)))
+    let u = (a.u*r+b.u*hit.s+c.u*hit.t)*skin.su+skin.ou
+    let v = (a.v*r+b.v*hit.s+c.v*hit.t)*skin.sv+skin.ov
+    let distance = 1.0/hit.near
+    let base = skin.color
+    let see = mat_unit(eye.sub(p))
+    if skin.cut > 0.0 && normal.dot(see) < 0.0 { normal = normal.neg() }
+    if skin.albedo != BLANK {
+        let pic = m.pictures[skin.albedo.to_u64()]
+        base = base.mul(squared(mat_sample(pic,u,v,finest(world,tile,pic,skin,distance,zoom))))
+    }
+    if skin.bump != BLANK {
+        let pic = m.pictures[skin.bump.to_u64()]
+        let q = mat_sample(pic,u,v,finest(world,tile,pic,skin,distance,zoom))
+        // Unity keeps x in alpha and y in green.
+        let nx = (q.w*2.0-1.0)*skin.bend
+        let ny = (q.y*2.0-1.0)*skin.bend
+        let nz = std.f32.sqrt(be.core.max(1.0-nx*nx-ny*ny,0.0))
+        let along = a.t.scale(r).add(b.t.scale(hit.s)).add(c.t.scale(hit.t))
+        along = mat_unit(along.sub(normal.scale(along.dot(normal))))
+        let across = normal.cross(along).scale(a.side)
+        normal = mat_unit(along.scale(nx).add(across.scale(ny)).add(normal.scale(nz)))
+    }
+    let shine = skin.spec
+    let smooth = skin.smooth
+    if skin.gloss != BLANK {
+        let pic = m.pictures[skin.gloss.to_u64()]
+        let q = mat_sample(pic,u,v,finest(world,tile,pic,skin,distance,zoom))
+        smooth = smooth*q.w
+        if skin.metal {
+            shine = be.core.Vec3.splat(0.04*(1.0-q.x)).add(base.scale(q.x))
+            base = base.scale(1.0-q.x)
+        } else { shine = squared(q) }
+    }
+    base = base.scale(1.0-be.core.max(shine.x,be.core.max(shine.y,shine.z)))
+    let rough = (1.0-smooth)*(1.0-smooth)
+    let a2 = be.core.max(rough*rough,0.002)
+    let sum = base.add(shine.scale(smooth*smooth*0.3)).mul(AMBIENT.scale(0.75+normal.y*0.25))
+    for k in 0..m.lamps.len()+1 {
+        let l = m.sun.neg()
+        let color = m.sunlight
+        if k > 0 {
+            let g = m.lamps[k-1]
+            let to = g.at.sub(p)
+            let d2 = to.dot(to)
+            let q = d2/(g.range*g.range)
+            if q >= 1.0 { continue }
+            l = to.scale(1.0/std.f32.sqrt(be.core.max(d2,1.0e-8)))
+            let edge = 1.0-q*q
+            color = g.color.scale(edge*edge/(1.0+25.0*q))
+        }
+        let facing = normal.dot(l)
+        // Light comes through a leaf from behind.
+        if skin.leaf { facing = be.core.max(facing,0.35) }
+        if facing <= 0.0 { continue }
+        if k == 0 { color = color.scale(sunlit(dark,from,p.add(normal.scale(0.004)))) }
+        // Unity's own cheap form of the GGX highlight.
+        let half = mat_unit(l.add(see))
+        let nh = be.core.max(normal.dot(half),0.0)
+        let lh = be.core.max(l.dot(half),0.0)
+        let d = nh*nh*(a2-1.0)+1.00001
+        let spark = be.core.min(a2/(be.core.max(lh*lh,0.1)*(rough+0.5)*d*d*4.0),16.0)
+        sum = sum.add(color.scale(facing).mul(base.add(shine.scale(spark))))
+    }
+    sum
+}
+
+// Day's bounced light in the level's atmosphere settings, halved because it comes from one side only.
+const AMBIENT:be.core.Vec3 = be.core.Vec3 { x:0.059,y:0.070,z:0.073 }
+
+/// Where the camera stands in a window of this shape: the original moves it between two marks.
+fn mat_eye(m:MatScene,w:u64,h:u64) -> MatAim {
+    let k = be.core.clamp((w.to_f32()/h.to_f32()-1.25)/(1.777-1.25),0.0,1.0)
+    let a = m.wide
+    a.eye = m.narrow.add(m.wide.eye.sub(m.narrow).scale(k))
+    a
+}
+
+/// Draw the inventory. The copies of `fan`'s group are `open` (0 to 1) of the way to where they fan out to.
+pub fn draw_mat(mut m:MatScene,showing:Vec<Showing>,w:u64,h:u64,fan:u32,open:f32) -> MatFrame needs { std.sys.Fs,std.tasks.Tasks } {
+    let kept = std.mem.take(mut m.kept)
+    let from = sun_aim(m)
+    let fresh = kept.dark.is_empty() || kept.show != showing
+    if fresh {
+        kept = Kept { world:mat_gather(mut m,showing),show:showing.clone() }
+    }
+    let moved = kept.fan != fan || kept.open != open
+    if moved { turn_fan(m,mut kept.world,kept.fan,fan,open) }
+    kept.fan = fan
+    kept.open = open
+    // While a fan moves its shadow waits: it's drawn again once the fan has settled.
+    if fresh || (moved && (open <= 0.0 || open >= 1.0)) {
+        kept.dark = nearest_hits(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,true),SUN_SIDE,SUN_SIDE)
+    }
+    let eye = mat_eye(m,w,h)
+    let zoom = h.to_f32()*0.5/eye.tangent
+    let hits = nearest_hits(m,kept.world,joined(kept.world,eye,w,h,false),w,h)
+    let light = Vec.filled<be.core.Vec3>(w*h,be.core.Vec3.ZERO)
+    let scene:view MatScene = m
+    std.tasks.par_for_chunks_mut(mut light,w*8,{ strip,mut out =>
+        for k in 0..out.len() { out[k] = lit_point(scene,kept.world,hits[strip*w*8+k],kept.dark,from,eye.eye,zoom) }
+    })
+    if m.gain == 0.0 { m.gain = mat_exposure(light) }
+    let who = Vec.with_capacity<u32>(w*h)
+    for hit in hits { who.push(if hit.id == BLANK { SCENERY } else { kept.world.tiles[hit.id.to_u64()].view }) }
+    m.kept = kept
+    MatFrame { w,h,px:finish_film(light,w,h,m.gain,m.lut),who }
+}
+
+// The numbers of the original's Post_Inventory settings.
+const KEY_VALUE:f32 = 0.25
+const POST_GAIN:f32 = 4.0
+
+/// Average brightness between the 65.7th and the 99th hundredth, kept within the settings' limits.
+fn mat_exposure(light:Vec<be.core.Vec3>) -> f32 {
+    let bins:[u64;64] = [0;64]
+    for c in light {
+        let y = be.core.max(c.x*0.2126+c.y*0.7152+c.z*0.0722,1.0e-6)
+        bins[be.core.clamp((be.core.log2(y)+7.0)/11.0*64.0,0.0,63.0).to_u64()] += 1
+    }
+    let low = light.len().to_f32()*0.657143
+    let high = light.len().to_f32()*0.99
+    let seen:f32 = 0.0
+    let sum:f32 = 0.0
+    let counted:f32 = 0.0
+    for k in 0..64 {
+        let n = bins[k].to_f32()
+        let part = be.core.max(be.core.min(seen+n,high)-be.core.max(seen,low),0.0)
+        seen += n
+        sum += part*be.core.exp2((k.to_f32()+0.5)/64.0*11.0-7.0)
+        counted += part
+    }
+    KEY_VALUE/be.core.clamp(sum/be.core.max(counted,1.0),0.0883883,2.0)
+}
+
+// John Hable's mat_film curve with the settings' black and white points.
+fn mat_film(x:f32) -> f32 { (x*(0.2*x+0.24*0.29)+0.272*0.02)/(x*(0.2*x+0.29)+0.272*0.3)-0.02/0.3 }
+
+fn finish_film(light:Vec<be.core.Vec3>,w:u64,h:u64,gain:f32,lut:Vec<u32>) -> Vec<u32> needs { std.tasks.Tasks } {
+    let white = 1.0/mat_film(5.3)
+    let curve = Vec.with_capacity<f32>(4097)
+    for i in 0..4097 {
+        let x = i.to_f32()/256.0
+        curve.push(be.core.pow(be.core.saturate(mat_film(x*white)*white),0.4545))
+    }
+    let out = Vec.filled<u32>(w*h,0)
+    std.tasks.par_for_chunks_mut(mut out,w*16,{ strip,mut row =>
+        for k in 0..row.len() {
+            let c = light[strip*w*16+k]
+            let dx = ((k%w).to_f32()/w.to_f32()-0.5)*0.951
+            let dy = ((strip*16+k/w).to_f32()/h.to_f32()-0.5)*0.951
+            let g = gain*POST_GAIN*(1.0-dx*dx-dy*dy)*256.0
+            let r:[f32;3] = [curve[be.core.clamp(c.x*g,0.0,4096.0).to_u64()],curve[be.core.clamp(c.y*g,0.0,4096.0).to_u64()],curve[be.core.clamp(c.z*g,0.0,4096.0).to_u64()]]
+            row[k] = graded(r,lut)
+        }
+    })
+    out
+}
+
+// Mix 52 parts in a hundred of the colour table, a strip of 32 squares, into a display colour.
+fn graded(c:[f32;3],lut:Vec<u32>) -> u32 {
+    let out = c
+    if lut.len() == 32768 {
+        let sum:[f32;3] = [0.0;3]
+        let at:[u64;3] = [0;3]
+        let part:[f32;3] = [0.0;3]
+        for k in 0..3 { let v = c[k]*31.0; at[k] = v.to_u64(); part[k] = v-at[k].to_f32() }
+        for k in 0..8 {
+            let weight:f32 = 1.0
+            let i:[u64;3] = at
+            for j in 0..3 { if (k >> j) & 1 == 1 { weight *= part[j]; i[j] = std.num.min(i[j]+1,31) } else { weight *= 1.0-part[j] } }
+            let t = lut[i[1]*1024+i[2]*32+i[0]]
+            for j in 0..3 { sum[j] += ((t >> (j.to_u32()*8)) & 255).to_f32()/255.0*weight }
+        }
+        for k in 0..3 { out[k] = c[k]*0.482+sum[k]*0.518 }
+    }
+    0xff000000 | (out[0]*255.0+0.5).to_u32() | ((out[1]*255.0+0.5).to_u32() << 8) | ((out[2]*255.0+0.5).to_u32() << 16)
+}

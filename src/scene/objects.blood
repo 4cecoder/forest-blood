@@ -1,0 +1,85 @@
+namespace forest.unity
+
+// Player object fields follow AssetStudio. The script table lookup is adapted
+// from AssetsTools.NET AssetHelper. See licenses/AssetsTools.md.
+fn object_reader(b: [u8], dir: Directory, index: u64, expected: u64) -> Cursor fails { std.Malformed } {
+    if index >= dir.entries.len() || dir.entries[index].class_id != expected {
+        fail std.Malformed { at: index }
+    }
+    let entry = dir.entries[index]
+    Cursor { pos: entry.offset, end: entry.offset + entry.size, be: b[16] == 1 }
+}
+
+pub fn textasset(b: [u8], index: u64) -> Vec<u8> fails { std.Malformed } {
+    let dir = serialized(b)?
+    let c = object_reader(b, dir, index, 49)?
+    aligned_text(b, mut c)?
+    let size = number(b, mut c, 4)?
+    let start = advance(mut c, size)?
+    let bytes = Vec.with_capacity<u8>(size)
+    for value in b[start..c.pos] { bytes.push(value) }
+    bytes
+}
+
+@derive(std.Json)
+pub struct MonoScript {
+    pub name: str
+    pub execution_order: i64
+    pub class_name: str
+    pub scope: str
+    pub assembly: str
+}
+
+fn script_info(b: [u8], dir: Directory, index: u64) -> MonoScript fails { std.Malformed } {
+    let c = object_reader(b, dir, index, 115)?
+    let name = aligned_text(b, mut c)?
+    let raw = number(b, mut c, 4)?.to_i64()
+    let execution_order = if raw >= 2147483648 { raw - 4294967296 } else { raw }
+    advance(mut c, 16)?
+    let class_name = aligned_text(b, mut c)?
+    let scope = aligned_text(b, mut c)?
+    let assembly = aligned_text(b, mut c)?
+    MonoScript { name, execution_order, class_name, scope, assembly }
+}
+
+pub fn monoscript(b: [u8], index: u64) -> MonoScript fails { std.Malformed } {
+    let dir = serialized(b)?
+    script_info(b, dir, index)?
+}
+
+@derive(std.Json)
+pub struct ScriptTarget {
+    pub file: u64
+    pub path: str
+    pub script: Option<u64>
+}
+
+@derive(std.Json)
+pub struct ScriptCatalog {
+    pub targets: Vec<ScriptTarget>
+    pub scripts: Vec<MonoScript>
+}
+
+// Preserve the order of the serialized script table. Store each local script
+// once, even when many rows reference it. Embedded paths never trigger I/O.
+pub fn script_refs(b: [u8]) -> ScriptCatalog fails { std.Malformed } {
+    let tables = Tables { scripts: [], externals: [] }
+    let dir = parse_file(b, true, mut tables)?
+    let local = Map.new<str,u64>()
+    let scripts = Vec.new<MonoScript>()
+    let remaining = b.len()
+    for i in 0..dir.entries.len() {
+        let entry = dir.entries[i]
+        if entry.class_id != 115 { continue }
+        if entry.size > remaining || local.contains(entry.name) { fail std.Malformed { at: entry.offset } }
+        remaining -= entry.size
+        local.insert(entry.name.clone(), scripts.len())
+        scripts.push(script_info(b, dir, i)?)
+    }
+    let targets = Vec.new<ScriptTarget>()
+    for row in tables.scripts {
+        let script: Option<u64> = if row.file == 0 && row.path != "0" { local.lookup(row.path) } else { .None }
+        targets.push(ScriptTarget { file: row.file, path: row.path.clone(), script })
+    }
+    ScriptCatalog { targets, scripts }
+}

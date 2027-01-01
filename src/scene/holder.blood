@@ -1,0 +1,26 @@
+namespace forest.unity
+
+// What a finished building's scripts keep that the game needs to know.
+
+/// An ItemHolder: the item it stores, and the objects that show as it fills.
+pub struct Holder { pub item:u64, pub shown:Vec<Link> }
+pub fn holder(b:[u8],entry:Entry) -> Holder fails { std.Malformed } {
+    let c = script_reader(b,entry)?
+    let item = number(b,mut c,4)?
+    let shown:Vec<Link> = []
+    for _ in 0..long_list(b,mut c,12)? { shown.push(link(b,mut c)?) }
+    Holder { item,shown }
+}
+
+test "a holder's item and the things that show it" {
+    let b = Vec.filled<u8>(20+32+8+24,0)
+    put32(mut b,52,78)
+    put32(mut b,56,2)
+    put32(mut b,64,5)
+    put32(mut b,76,6)
+    let e = Entry { name:"1",offset:20,size:64,flags:0,class_id:114 }
+    let h = holder(b,e)?
+    assert h.item == 78 && h.shown.len() == 2 && h.shown[1].path == "6"
+    put32(mut b,56,3)
+    assert (try holder(b,e)).is_err()
+}

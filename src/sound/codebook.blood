@@ -1,0 +1,179 @@
+namespace forest.unity
+
+// A Vorbis codebook: Huffman codes, each standing for a number or for a few values at once (Vorbis I, 3.2).
+struct Codebook { dims:u64, entries:u64, values:Vec<f32>, quick:Vec<u32>, codes:Vec<u32>, sizes:Vec<u8>, numbers:Vec<u32> }
+
+// Codes up to this long are found in one look. Each place of `quick` holds entry*64+length, or 0 for a longer code.
+const QUICK:u64 = 10
+
+/// The codeword of each entry from its length (3.2.1), turned round so that its first bit is the lowest. None when the lengths
+/// make no tree.
+fn plan_codes(sizes:[u8]) -> Option<Vec<u32>> {
+    let free:[u64;33] = [0;33]
+    let out = Vec.filled<u32>(sizes.len(),0)
+    let used:u64 = 0
+    for i in 0..sizes.len() {
+        let n = sizes[i].to_u64()
+        if n == 0 { continue }
+        if n > 32 { return .None }
+        if used == 0 {
+            for k in 1..=n { free[k] = 1 << (32-k) }
+            used = 1
+            continue
+        }
+        let z = n
+        while z > 0 && free[z] == 0 { z -= 1 }
+        if z == 0 { return .None }
+        let code = free[z]
+        free[z] = 0
+        out[i] = std.u32.reverse_bits(code.to_u32())
+        for k in z+1..=n { free[k] = code+(1 << (32-k)) }
+        used += 1
+    }
+    // A single entry of one bit is allowed; any other tree with room left is damaged.
+    if used != 1 { for k in 1..33 { if free[k] != 0 { return .None } } }
+    .Some(out)
+}
+
+/// The largest whole r with r to the power `dims` no more than `entries` (9.2.3).
+fn grid_side(entries:u64,dims:u64) -> u64 {
+    let r:u64 = 1
+    while true {
+        let p:u64 = 1
+        for _ in 0..dims { if p <= entries { p *= r+1 } }
+        if p > entries { return r }
+        r += 1
+    }
+    r
+}
+
+fn vorbis_float(x:u64) -> f32 {
+    let mantissa = (x & 0x1fffff).to_f32()
+    let power = ((x >> 21) & 0x3ff).to_f32()-788.0
+    let v = mantissa*std.f32.exp2(power)
+    if x >> 31 == 1 { -v } else { v }
+}
+
+/// Bits needed to hold `x`.
+fn bits_for(x:u64) -> u64 { 64-x.leading_zeros() }
+
+fn read_codebook(b:[u8],mut r:Bits) -> Codebook fails { std.Malformed } {
+    let at = r.at
+    if take_bits(b,mut r,24) != 0x564342 { fail std.Malformed { at } }
+    let dims = take_bits(b,mut r,16)
+    let entries = take_bits(b,mut r,24)
+    if dims == 0 || entries == 0 || entries > 65536 || dims > 256 { fail std.Malformed { at } }
+    let sizes = Vec.filled<u8>(entries,0)
+    if take_bits(b,mut r,1) == 1 {
+        let size = take_bits(b,mut r,5)+1
+        let i:u64 = 0
+        while i < entries {
+            let run = take_bits(b,mut r,bits_for(entries-i))
+            if run > entries-i || size > 32 || ran_out(r) { fail std.Malformed { at:r.at } }
+            for k in i..i+run { sizes[k] = size.to_u8() }
+            i += run
+            size += 1
+        }
+    } else {
+        let sparse = take_bits(b,mut r,1) == 1
+        for i in 0..entries { if !sparse || take_bits(b,mut r,1) == 1 { sizes[i] = (take_bits(b,mut r,5)+1).to_u8() } }
+    }
+    let .Some(all) = plan_codes(sizes) else { fail std.Malformed { at } }
+    let values:Vec<f32> = []
+    let kind = take_bits(b,mut r,4)
+    if kind > 2 { fail std.Malformed { at:r.at } }
+    if kind > 0 {
+        let low = vorbis_float(take_bits(b,mut r,32))
+        let step = vorbis_float(take_bits(b,mut r,32))
+        let width = take_bits(b,mut r,4)+1
+        let adds = take_bits(b,mut r,1) == 1
+        let side = if kind == 1 { grid_side(entries,dims) } else { entries*dims }
+        if side > 1048576 || entries*dims > 4194304 { fail std.Malformed { at:r.at } }
+        let marks = Vec.with_capacity<f32>(side)
+        for _ in 0..side { marks.push(take_bits(b,mut r,width).to_f32()*step+low) }
+        values = Vec.with_capacity<f32>(entries*dims)
+        for e in 0..entries {
+            let last:f32 = 0.0
+            let over:u64 = 1
+            for d in 0..dims {
+                let k = if kind == 1 { (e/over) % side } else { e*dims+d }
+                let v = marks[k]+last
+                values.push(v)
+                if adds { last = v }
+                over = if over > entries { over } else { over*side }
+            }
+        }
+    }
+    if ran_out(r) { fail std.Malformed { at:r.at } }
+    let quick = Vec.filled<u32>(1 << QUICK,0)
+    let long:Vec<u64> = []
+    for e in 0..entries {
+        let n = sizes[e].to_u64()
+        if n == 0 { continue }
+        if n > QUICK {
+            long.push((std.u32.reverse_bits(all[e]).to_u64() << 32) | e)
+            continue
+        }
+        let k = all[e].to_u64()
+        while k < (1 << QUICK) {
+            quick[k] = (e*64+n).to_u32()
+            k += 1 << n
+        }
+    }
+    long.sort()
+    let out = Codebook { dims,entries,values,quick,codes:[],sizes:[],numbers:[] }
+    for x in long {
+        let e = x & 0xffffffff
+        out.codes.push((x >> 32).to_u32())
+        out.sizes.push(sizes[e])
+        out.numbers.push(e.to_u32())
+    }
+    out
+}
+
+/// The next entry. Past the packet's end, or on a code no entry has, it says so through the bits.
+@inline
+fn next_entry(c:Codebook,b:[u8],mut r:Bits) -> u64 {
+    if r.have < 32 { fill_bits(b,mut r) }
+    let q = c.quick[r.held & ((1 << QUICK)-1)].to_u64()
+    if q != 0 {
+        let n = q & 63
+        r.held = r.held >> n
+        r.have -= n
+        return q >> 6
+    }
+    long_entry(c,mut r)
+}
+
+// The last code that is not above the next 32 bits is the one they start with.
+fn long_entry(c:Codebook,mut r:Bits) -> u64 {
+    let want = std.u32.reverse_bits((r.held & 0xffffffff).to_u32())
+    let lo:u64 = 0
+    let hi = c.codes.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if c.codes[mid] <= want { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 {
+        r.at = r.end+16
+        return 0
+    }
+    let n = c.sizes[lo-1].to_u64()
+    r.held = r.held >> n
+    r.have -= n
+    c.numbers[lo-1].to_u64()
+}
+
+test "codewords are the specification's own example" {
+    // Vorbis I, 3.2.1: lengths 2 4 4 4 4 2 3 3 give 00 0100 0101 0110 0111 10 110 111.
+    let .Some(c) = plan_codes([2,4,4,4,4,2,3,3]) else { assert false }
+    let want:[u32;8] = [0b00,0b0010,0b1010,0b0110,0b1110,0b01,0b011,0b111]
+    for i in 0..8 { assert c[i] == want[i] }
+    assert plan_codes([1,1,1]).is_none() && plan_codes([1,2]).is_none() && plan_codes([1]).is_some()
+}
+
+test "grid sides and packed floats" {
+    assert grid_side(81,4) == 3 && grid_side(80,4) == 2 && grid_side(5,1) == 5
+    assert vorbis_float((788 << 21) | 3) == 3.0 && vorbis_float((1 << 31) | (787 << 21) | 3) == -1.5
+    assert bits_for(0) == 0 && bits_for(1) == 1 && bits_for(7) == 3 && bits_for(8) == 4
+}

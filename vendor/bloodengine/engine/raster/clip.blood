@@ -1,0 +1,89 @@
+/// Clip-space triangle clipping: Sutherland-Hodgman against the six Vulkan planes, with a guard band so that big triangles
+/// that only leave the screen sideways are not cut. Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rast/src/clip.rs
+/// (`clip_triangle_vulkan_guard_band`, `clip_triangle_vulkan_with_interp`) and `clip_outcode_opts` of setup.rs. Changed: Rust to
+/// Blood; no user clip or cull distances, no flat or noperspective masks.
+namespace be.raster
+
+/// Vulkan clip planes `-w <= x <= w`, `-w <= y <= w`, `0 <= z <= w`.
+/// Bits: 1 x < -w, 2 x > w, 4 y < -w, 8 y > w, 16 z < 0, 32 z > w, 64 not finite or w not positive.
+pub fn outcode(v: ClipVertex, depth_clamp: bool) -> u8 {
+    let w = v.w
+    if !(w >= be.core.FLT_MIN_NORMAL) || !be.core.is_finite(v.x) || !be.core.is_finite(v.y) || !be.core.is_finite(v.z) || !be.core.is_finite(w) {
+        return 64
+    }
+    let oc: u8 = 0
+    if v.x < -w { oc |= 1 }
+    if v.x > w { oc |= 2 }
+    if v.y < -w { oc |= 4 }
+    if v.y > w { oc |= 8 }
+    if !depth_clamp {
+        if v.z < 0.0 { oc |= 16 }
+        if v.z > w { oc |= 32 }
+    }
+    oc
+}
+
+priv fn finite4(v: ClipVertex) -> bool { be.core.is_finite(v.x) && be.core.is_finite(v.y) && be.core.is_finite(v.z) && be.core.is_finite(v.w) }
+
+priv fn plane_dist(v: ClipVertex, plane: u64) -> f32 {
+    match plane {
+        0 => v.x + v.w
+        1 => v.w - v.x
+        2 => v.y + v.w
+        3 => v.w - v.y
+        4 => v.z
+        _ => v.w - v.z
+    }
+}
+
+priv fn lerp_vertex(a: ClipVertex, b: ClipVertex, t: f32, nvar: u64) -> ClipVertex {
+    let var: Vec<f32> = []
+    for c in 0..nvar { var.push(a.var[c] + t * (b.var[c] - a.var[c])) }
+    ClipVertex { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), z: a.z + t * (b.z - a.z), w: a.w + t * (b.w - a.w), var }
+}
+
+/// The polygon left of a triangle after clipping (empty when nothing is). With `depth_clamp` the near and far planes are replaced by
+/// `w > 1e-6`; the depth is then clamped by the viewport instead. A triangle inside the guard band (|x|, |y| <= 8w) with no z cut is
+/// returned whole, so that the rasterizer's own clipping to the screen gives the same pixels as a cut would, without the extra edges.
+pub fn clip_triangle(v0: ClipVertex, v1: ClipVertex, v2: ClipVertex, nvar: u64, depth_clamp: bool) -> Vec<ClipVertex> {
+    let none: Vec<ClipVertex> = []
+    let oc0 = outcode(v0, depth_clamp)
+    let oc1 = outcode(v1, depth_clamp)
+    let oc2 = outcode(v2, depth_clamp)
+    if (oc0 & oc1 & oc2) != 0 { return none }
+    let oc_or = oc0 | oc1 | oc2
+    if (oc_or & 64) != 0 && !(finite4(v0) && finite4(v1) && finite4(v2)) { return none }
+    let whole: Vec<ClipVertex> = [v0.clone(), v1.clone(), v2.clone()]
+    if oc_or == 0 { return whole }
+    if (oc_or & 0xf0) == 0 {
+        let in_band = true
+        for v in whole {
+            let lim = 8.0 * v.w
+            if !(be.core.abs(v.x) <= lim && be.core.abs(v.y) <= lim) { in_band = false }
+        }
+        if in_band { return whole }
+    }
+    let poly: Vec<ClipVertex> = [v0.clone(), v1.clone(), v2.clone()]
+    let planes: u64 = if depth_clamp { 5 } else { 6 }
+    for plane in 0..planes {
+        if poly.len() < 3 { return none }
+        let out: Vec<ClipVertex> = []
+        let n = poly.len()
+        for i in 0..n {
+            let cur = poly[i]
+            let nxt = poly[(i + 1) % n]
+            let dc = if depth_clamp && plane == 4 { cur.w - 0.000001 } else { plane_dist(cur, plane) }
+            let dn = if depth_clamp && plane == 4 { nxt.w - 0.000001 } else { plane_dist(nxt, plane) }
+            let cur_in = dc >= 0.0
+            let nxt_in = dn >= 0.0
+            if cur_in { out.push(cur.clone()) }
+            if cur_in != nxt_in {
+                let denom = dc - dn
+                let t = if denom != 0.0 { fclamp(dc / denom, 0.0, 1.0) } else { 0.5 }
+                out.push(lerp_vertex(cur, nxt, t, nvar))
+            }
+        }
+        poly = out
+    }
+    if poly.len() < 3 { none } else { poly }
+}

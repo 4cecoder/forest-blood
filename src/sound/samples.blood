@@ -1,0 +1,148 @@
+namespace forest.unity
+
+// FSB5, the block of samples in an FMOD bank. Layout as read by FModBankParser (Apache-2.0, licenses/FModBankParser-Apache-2.0.txt) and
+// checked on every sample of the game's banks.
+
+/// One sample: where its packets lie in the file, and what they decode to.
+@derive(Copy)
+pub struct Sample { pub at:u64, pub size:u64, pub channels:u64, pub rate:u64, pub frames:u64, pub setup:u32, seeks:u64, hops:u64 }
+
+/// A sample that isn't in any file, for tests of what plays them.
+pub fn plain_sample(frames:u64,channels:u64) -> Sample { Sample { at:0,size:0,channels,rate:48000,frames,setup:0,seeks:0,hops:0 } }
+
+const RATES:[u64;11] = [4000,8000,11000,11025,16000,22050,24000,32000,44100,48000,96000]
+
+/// How much of a block its headers take, from its first 28 bytes.
+pub fn sample_heads(b:[u8]) -> u64 fails { std.Malformed } {
+    let c = Cursor { pos:12,end:b.len(),be:false }
+    60+number(b,mut c,4)?
+}
+
+/// The samples of a block whose headers are `b` and which starts at `base` in its file. Only Vorbis (kind 15), as that is all
+/// there is.
+pub fn read_samples(b:[u8],base:u64) -> Vec<Sample> fails { std.Malformed } {
+    let at:u64 = 0
+    let c = Cursor { pos:at,end:b.len(),be:false }
+    if number(b,mut c,4)? != 0x35425346 || number(b,mut c,4)? != 1 { fail std.Malformed { at } }
+    let count = number(b,mut c,4)?
+    let heads = number(b,mut c,4)?
+    let names = number(b,mut c,4)?
+    let size = number(b,mut c,4)?
+    if number(b,mut c,4)? != 15 || count > 65536 { fail std.Malformed { at } }
+    c.pos = 60
+    if heads > b.len()-std.num.min(b.len(),c.pos) { fail std.Malformed { at } }
+    c.end = 60+heads
+    let data = base+60+heads+names
+    let out:Vec<Sample> = []
+    for _ in 0..count {
+        let w = number(b,mut c,8)?
+        let rate = (w >> 1) & 15
+        let wide = (w >> 5) & 3
+        if rate >= 11 || wide > 1 { fail std.Malformed { at:c.pos } }
+        let s = Sample { at:data+((w >> 7) & 0x7ffffff)*32,size:0,channels:wide+1,rate:RATES[rate],frames:w >> 34,setup:0,seeks:0,hops:0 }
+        let more = w & 1 == 1
+        while more {
+            let k = number(b,mut c,4)?
+            more = k & 1 == 1
+            let n = (k >> 1) & 0xffffff
+            let from = advance(mut c,n)?
+            match k >> 25 {
+                2 if n >= 4 => { s.rate = std.bytes.load_u32_le(b,from).to_u64() }
+                11 if n >= 8 => {
+                    s.setup = std.bytes.load_u32_le(b,from)
+                    s.seeks = from+8
+                    s.hops = (n-8)/8
+                }
+                _ => {}
+            }
+        }
+        if out.len() > 0 { close_sample(mut out,s.at)? }
+        out.push(s)
+    }
+    if out.len() > 0 { close_sample(mut out,data+size)? }
+    out
+}
+
+fn close_sample(mut all:Vec<Sample>,end:u64) fails { std.Malformed } {
+    let last = all.len()-1
+    if end < all[last].at { fail std.Malformed { at:end } }
+    all[last].size = end-all[last].at
+}
+
+/// A stretch of a sample that can be decoded by itself: bytes `from..to` of its packets give frames `first..last`. The
+/// packet at `from` only prepares the one after it, except at the sample's start, where the table has no entry.
+@derive(Copy, Eq)
+pub struct Stretch { pub from:u64, pub to:u64, pub first:u64, pub last:u64 }
+
+pub fn stretches(s:Sample) -> u64 { s.hops+1 }
+
+/// Which stretch holds a frame.
+pub fn stretch_of(heads:[u8],s:Sample,frame:u64) -> u64 {
+    let lo:u64 = 0
+    let hi = s.hops
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if hop(heads,s,mid).0 <= frame { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn sample_stretch(heads:[u8],s:Sample,i:u64) -> Stretch {
+    let (first,from) = if i == 0 { (0u64,0u64) } else { hop(heads,s,i-1) }
+    let (last,next) = if i < s.hops { hop(heads,s,i) } else { (s.frames,s.size) }
+    // The last frames come out of the packet that the next stretch starts with.
+    Stretch { from:std.num.min(from,s.size),to:std.num.min(next+PACKET_MOST,s.size),first:std.num.min(first,s.frames),last:std.num.clamp(last,std.num.min(first,s.frames),s.frames) }
+}
+
+// Longer than any packet of the game's.
+const PACKET_MOST:u64 = 8192
+
+fn hop(heads:[u8],s:Sample,i:u64) -> (u64,u64) {
+    let p = s.seeks+i*8
+    if p+8 > heads.len() { return (s.frames,s.size) }
+    (std.bytes.load_u32_le(heads,p).to_u64(),std.bytes.load_u32_le(heads,p+4).to_u64())
+}
+
+/// The next packet's range in `b`, which starts with one; `pos` moves on. None at the end.
+@inline
+pub fn sample_packet(b:[u8],mut pos:u64) -> Option<(u64,u64)> {
+    if pos+2 > b.len() { return .None }
+    let n = b[pos].to_u64()+b[pos+1].to_u64()*256
+    let from = pos+2
+    if n == 0 || n > b.len()-from { return .None }
+    pos = from+n
+    .Some((from,from+n))
+}
+
+fn add_word(mut b:Vec<u8>,x:u64) { for i in 0..4 { b.push(((x >> (i*8)) & 255).to_u8()) } }
+
+test "samples, their chunks and their packets" {
+    let b:Vec<u8> = []
+    for x in [0x35425346u64,1,2,8+4+16+8,0,64,15] { add_word(mut b,x) }
+    while b.len() < 60 { b.push(0) }
+    // 48 kHz stereo, 1000 frames, at 0, with a Vorbis chunk of one seek point; then 44.1 kHz mono at 32.
+    let first:u64 = 1 | (9 << 1) | (1 << 5) | (1000 << 34)
+    add_word(mut b,first & 0xffffffff)
+    add_word(mut b,first >> 32)
+    add_word(mut b,(11 << 25) | (16 << 1))
+    add_word(mut b,0x1234)
+    add_word(mut b,8)
+    add_word(mut b,500)
+    add_word(mut b,7)
+    let second:u64 = (8 << 1) | (1 << 7) | (77 << 34)
+    add_word(mut b,second & 0xffffffff)
+    add_word(mut b,second >> 32)
+    let data = b.len()
+    for x in [3u8,0,1,2,3,1,0,9,0,0] { b.push(x) }
+    while b.len() < data+64 { b.push(0) }
+    assert (try sample_heads(b)).ok() == .Some(data)
+    let .Ok(all) = (try read_samples(b[0..data],1000)) else { assert false }
+    assert all.len() == 2 && all[0].at == 1000+data && all[0].size == 32 && all[0].channels == 2 && all[0].frames == 1000 && all[0].setup == 0x1234
+    assert all[1].at == 1000+data+32 && all[1].size == 32 && all[1].rate == 44100 && all[1].channels == 1 && all[1].frames == 77
+    assert stretches(all[0]) == 2 && stretch_of(b,all[0],499) == 0 && stretch_of(b,all[0],500) == 1
+    assert sample_stretch(b,all[0],0) == Stretch { from:0,to:32,first:0,last:500 } && sample_stretch(b,all[0],1) == Stretch { from:7,to:32,first:500,last:1000 }
+    let pos:u64 = 0
+    let p = b[data..data+32]
+    assert sample_packet(p,mut pos) == .Some((2,5)) && sample_packet(p,mut pos) == .Some((7,8)) && sample_packet(p,mut pos) == .None
+    assert (try read_samples(b[0..77],0)).is_err() && (try read_samples(b[1..data],0)).is_err()
+}

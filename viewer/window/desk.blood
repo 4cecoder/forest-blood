@@ -1,0 +1,157 @@
+namespace viewer
+
+// The window among others: how it introduces itself, goes full screen and answers whoever manages it.
+
+@derive(Copy, Eq)
+enum FullPlan { Ask, Borderless }
+
+/// Ask a manager that knows full screen. Otherwise cover the monitor ourselves.
+fn full_plan(present:bool,knows:bool) -> FullPlan { if present && knows { .Ask } else { .Borderless } }
+
+/// The monitor to cover: the main one, else the first, else the whole screen.
+fn full_area(list:Vec<Monitor>,w:i32,h:i32) -> [i32;4] {
+    for m in list { if m.main && m.w > 0 && m.h > 0 { return [m.x,m.y,m.w,m.h] } }
+    for m in list { if m.w > 0 && m.h > 0 { return [m.x,m.y,m.w,m.h] } }
+    [0,0,w,h]
+}
+
+/// A window of 1280x720 in the middle of `area`, or as large as fits.
+fn window_area(area:[i32;4]) -> [i32;4] {
+    let w = std.num.min(1280,area[2])
+    let h = std.num.min(720,area[3])
+    [area[0]+(area[2]-w)/2,area[1]+(area[3]-h)/2,w,h]
+}
+
+// Is this message a manager asking whether we still live? GNOME and KDE offer to kill a window that doesn't answer.
+fn is_ping(s:ViewWindow,event:[u64]) -> bool {
+    (event[0] & 0xffffffff) == 33 && s.ping != 0 && event[5] == s.wm && (event[6] & 0xffffffff) == 32 && event[7] == s.ping
+}
+
+// The answer is the same message, sent to the root window.
+fn pong(s:ViewWindow,event:[u64;24]) needs { Display } {
+    let e = event
+    e[4] = s.root
+    let _ = Display.send(s.display,s.root,0,0x180000,e)
+    let _ = Display.flush(s.display)
+}
+
+// Atoms XA_ATOM, XA_CARDINAL, XA_STRING and XA_WM_CLIENT_MACHINE are fixed by the protocol.
+fn set_number(display:u64,window:u64,name:std.ffi.CStr,value:u64) needs { Display } {
+    let one:[u64;1] = [value]
+    let _ = Display.set_words(display,window,Display.atom(display,name,0),6,32,0,one,1)
+}
+
+/// GNOME lets a new window take the focus when it can tell which click started it. Launchers pass that in
+/// DESKTOP_STARTUP_ID, as "..._TIME1234".
+fn launch_time(id:str) -> Option<u64> {
+    let .Ok(at) = (try id.rfind("_TIME")) else { return .None }
+    let n:Option<u64> = try std.num.parse_u64(id[at+5..id.len()])
+    n
+}
+
+// Desktop rules match on the class, and "not responding" dialogs need the process and the machine.
+fn introduce(display:u64,window:u64) needs { Display,std.sys.Env,std.sys.Fs,std.sys.Process } {
+    let class = "forest-view\0Forest Blood\0"
+    let _ = Display.set_text(display,window,67,31,8,0,std.bytes.of_str(class),class.len().to_i32())
+    let host = first_line("/proc/sys/kernel/hostname")
+    if host != "" {
+        let _ = Display.set_text(display,window,36,31,8,0,std.bytes.of_str(host),host.len().to_i32())
+        set_number(display,window,c"_NET_WM_PID",std.sys.Process.pid().to_u64())
+    }
+    let id = std.os.env("DESKTOP_STARTUP_ID") ?? ""
+    if id != "" {
+        let _ = Display.set_text(display,window,Display.atom(display,c"_NET_STARTUP_ID",0),Display.atom(display,c"UTF8_STRING",0),8,0,std.bytes.of_str(id),id.len().to_i32())
+        if launch_time(id) is .Some(t) { set_number(display,window,c"_NET_WM_USER_TIME",t) }
+    }
+}
+
+// Full screen. Compositors then may show our picture without copying it: the first hint is the standard one (GNOME, KDE,
+// Hyprland), the second is for KDE 5 on X11, which slows full-screen windows without it.
+fn fullscreen(s:ViewWindow,on:bool) needs { Display } {
+    set_number(s.display,s.window,c"_NET_WM_BYPASS_COMPOSITOR",if on { 1 } else { 0 })
+    set_number(s.display,s.window,c"_KDE_NET_WM_BLOCK_COMPOSITING",if on { 1 } else { 0 })
+    if s.plan == .Ask {
+        let e:[u64;24] = [0;24]
+        e[0] = 33
+        e[3] = s.display
+        e[4] = s.window
+        e[5] = Display.atom(s.display,c"_NET_WM_STATE",0)
+        e[6] = 32
+        e[7] = if on { 1 } else { 0 }
+        e[8] = Display.atom(s.display,c"_NET_WM_STATE_FULLSCREEN",0)
+        e[10] = 1
+        let _ = Display.send(s.display,s.root,0,0x180000,e)
+    } else {
+        // Flag 2 says that the third number, the decorations, counts.
+        let look:[u64;5] = [2,0,if on { 0 } else { 1 },0,0]
+        let motif = Display.atom(s.display,c"_MOTIF_WM_HINTS",0)
+        let _ = Display.set_words(s.display,s.window,motif,motif,32,0,look,5)
+        let a = if on { s.area } else { window_area(s.area) }
+        let _ = Display.place(s.display,s.window,a[0],a[1],a[2].to_u32(),a[3].to_u32())
+        let _ = Display.lift(s.display,s.window)
+    }
+    let _ = Display.flush(s.display)
+}
+
+extern service Trouble {
+    fn copy(@ptr mut to:[u8],from:u64,n:u64) -> u64 = "memcpy"
+    fn write(fd:i32,@ptr text:[u8],n:u64) -> i64 = "write"
+}
+
+fn x_error_name(code:u8) -> str {
+    match code { 1 => "BadRequest", 2 => "BadValue", 3 => "BadWindow", 4 => "BadPixmap", 5 => "BadAtom", 8 => "BadMatch", 9 => "BadDrawable", 10 => "BadAccess", 11 => "BadAlloc", 13 => "BadGC", 16 => "BadLength", _ => "error $code" }
+}
+
+// Without this, Xlib ends the program at the first refused request, such as drawing to a window that has just gone.
+@c_fn("forest_x_error")
+fn x_error(_display:u64,event:u64) -> i32 needs { Trouble } {
+    let e:[u8;40] = [0;40]
+    let _ = Trouble.copy(mut e,event,40)
+    let line = "X refused a request (${x_error_name(e[32])}, request ${e[33]}.${e[34]}); going on.\n"
+    let _ = Trouble.write(2,std.bytes.of_str(line),line.len())
+    0
+}
+
+// Xlib ends the program when this returns: a lost connection can't be mended.
+@c_fn("forest_x_gone")
+fn x_gone(_display:u64) -> i32 needs { Trouble } {
+    let line = "The X server or the compositor went away, so the game had to stop. Start it again once the desktop is back.\n"
+    let _ = Trouble.write(2,std.bytes.of_str(line),line.len())
+    0
+}
+
+test "full screen is asked for only where it's understood" {
+    assert full_plan(true,true) == .Ask
+    assert full_plan(true,false) == .Borderless && full_plan(false,false) == .Borderless && full_plan(false,true) == .Borderless
+}
+
+test "without help the main monitor is covered, and the window comes back in its middle" {
+    let two:Vec<Monitor> = [Monitor { x:0,y:0,w:1920,h:1080 },Monitor { x:1920,y:0,w:2560,h:1440,main:true }]
+    assert full_area(two,4480,1440) == [1920,0,2560,1440]
+    assert full_area([two[0].clone()],1920,1080) == [0,0,1920,1080]
+    assert full_area([],800,600) == [0,0,800,600]
+    assert window_area([1920,0,2560,1440]) == [2560,360,1280,720]
+    assert window_area([0,0,800,600]) == [0,0,800,600]
+}
+
+test "pings are told from other messages" {
+    let s = ViewWindow { display:0,window:7,visual:0,depth:24,gc:0,wm:5,delete:6,ping:9 }
+    let e:[u64;24] = [0;24]
+    e[0] = 33
+    e[4] = 7
+    e[5] = 5
+    e[6] = 32
+    e[7] = 9
+    assert is_ping(s,e) && wm_key(s,e) == ""
+    e[7] = 6
+    assert !is_ping(s,e) && wm_key(s,e) == "close"
+    e[5] = 4
+    e[7] = 9
+    assert !is_ping(s,e)
+}
+
+test "the launch time is read from a startup id" {
+    assert launch_time("gnome-shell-1234-host-forest-0_TIME98765") == .Some(98765)
+    assert launch_time("kwin_TIME0") == .Some(0)
+    assert launch_time("no time") == .None && launch_time("x_TIMEsoon") == .None && launch_time("") == .None
+}

@@ -1,0 +1,95 @@
+namespace forest.unity
+
+// Unity 5.6 release layout: both settings begin at byte zero of their objects.
+// https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/5.6.5f1.dump
+fn player_setting(b:[u8],kind:u64,count:u64) -> Vec<f64> fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at:8 } }
+    let values:Vec<f64> = []
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != kind { continue }
+        let c = object_reader(b,dir,i,kind)?
+        if !values.is_empty() { fail std.Malformed { at:c.pos } }
+        values = vector(b,mut c,count)?
+    }
+    values
+}
+
+// Acceleration in world metres per second squared. Zero gravity is valid.
+// Absence is distinct from an explicitly configured zero vector.
+pub fn physics_settings(b:[u8]) -> Vec<f64> fails { std.Malformed } {
+    player_setting(b,55,3)?
+}
+
+// Seconds per simulation tick. Return zero only when TimeManager is absent.
+pub fn fixed_step(b:[u8]) -> f64 fails { std.Malformed } {
+    let values = player_setting(b,5,1)?
+    if values.is_empty() { return 0.0 }
+    if values[0] <= 0.0 { fail std.Malformed { at:0 } }
+    values[0]
+}
+
+test "player gravity decodes signed finite components within the manager entry" {
+    let b:[u8;112] = [0;112]
+    b[3] = 64
+    b[7] = 112
+    b[11] = 17
+    b[15] = 96
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[31] = 1
+    b[35] = 55
+    b[58] = 1
+    b[64] = 1
+    b[76] = 16
+    assert physics_settings(b)? == [0.0,0.0,0.0]
+    assert fixed_step(b)? == 0.0
+    b[99] = 64
+    b[102] = 32
+    b[103] = 193
+    b[107] = 63
+    assert physics_settings(b)? == [2.0,-10.0,0.5]
+    b[106] = 128
+    b[107] = 127
+    let invalid = try physics_settings(b)
+    assert invalid.is_err()
+    b[76] = 11
+    let truncated = try physics_settings(b)
+    assert truncated.is_err()
+}
+
+test "time manager uses its first float and rejects nonpositive or nonfinite steps" {
+    let b:[u8;112] = [0;112]
+    b[3] = 64
+    b[7] = 112
+    b[11] = 17
+    b[15] = 96
+    b[16] = 1
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[34] = 1
+    b[38] = 5
+    b[61] = 1
+    b[71] = 1
+    b[79] = 16
+    b[96] = 61
+    b[100] = 63
+    assert physics_settings(b)?.is_empty()
+    assert fixed_step(b)? == 0.03125
+    b[96] = 189
+    let negative = try fixed_step(b)
+    assert negative.is_err()
+    b[96] = 0
+    let zero = try fixed_step(b)
+    assert zero.is_err()
+    b[96] = 127
+    b[97] = 192
+    let nan = try fixed_step(b)
+    assert nan.is_err()
+}

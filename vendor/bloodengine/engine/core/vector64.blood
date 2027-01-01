@@ -1,0 +1,242 @@
+/// Double2, Double3 and Double4: the f64 twins of vector.blood, in the same operation order.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the double vectors (MIT).
+namespace be.core
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Double2 {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+@inline
+pub fn Double2.new(x: f64, y: f64) -> Double2 { Double2 { x, y } }
+
+@inline
+pub fn Double2.splat(s: f64) -> Double2 { Double2 { x: s, y: s } }
+
+pub fn Double2.neg(a: Double2) -> Double2 { Double2 { x: -a.x, y: -a.y } }
+pub fn Double2.abs(a: Double2) -> Double2 { Double2 { x: abs_f64(a.x), y: abs_f64(a.y) } }
+pub fn Double2.sign(a: Double2) -> Double2 { Double2 { x: sign_f64(a.x), y: sign_f64(a.y) } }
+pub fn Double2.saturate(a: Double2) -> Double2 { Double2 { x: saturate_f64(a.x), y: saturate_f64(a.y) } }
+pub fn Double2.trunc(a: Double2) -> Double2 { Double2 { x: trunc_f64(a.x), y: trunc_f64(a.y) } }
+pub fn Double2.floor(a: Double2) -> Double2 { Double2 { x: floor_f64(a.x), y: floor_f64(a.y) } }
+pub fn Double2.ceil(a: Double2) -> Double2 { Double2 { x: ceil_f64(a.x), y: ceil_f64(a.y) } }
+pub fn Double2.round(a: Double2) -> Double2 { Double2 { x: round_f64(a.x), y: round_f64(a.y) } }
+pub fn Double2.frac(a: Double2) -> Double2 { Double2 { x: frac_f64(a.x), y: frac_f64(a.y) } }
+pub fn Double2.sqrt(a: Double2) -> Double2 { Double2 { x: std.f64.sqrt(a.x), y: std.f64.sqrt(a.y) } }
+pub fn Double2.rsqrt(a: Double2) -> Double2 { Double2 { x: rsqrt_f64(a.x), y: rsqrt_f64(a.y) } }
+pub fn Double2.radians(a: Double2) -> Double2 { Double2 { x: radians_f64(a.x), y: radians_f64(a.y) } }
+pub fn Double2.degrees(a: Double2) -> Double2 { Double2 { x: degrees_f64(a.x), y: degrees_f64(a.y) } }
+pub fn Double2.sin(a: Double2) -> Double2 { Double2 { x: sin_f64(a.x), y: sin_f64(a.y) } }
+pub fn Double2.cos(a: Double2) -> Double2 { Double2 { x: cos_f64(a.x), y: cos_f64(a.y) } }
+pub fn Double2.tan(a: Double2) -> Double2 { Double2 { x: tan_f64(a.x), y: tan_f64(a.y) } }
+pub fn Double2.asin(a: Double2) -> Double2 { Double2 { x: asin_f64(a.x), y: asin_f64(a.y) } }
+pub fn Double2.acos(a: Double2) -> Double2 { Double2 { x: acos_f64(a.x), y: acos_f64(a.y) } }
+pub fn Double2.atan(a: Double2) -> Double2 { Double2 { x: atan_f64(a.x), y: atan_f64(a.y) } }
+pub fn Double2.exp(a: Double2) -> Double2 { Double2 { x: exp_f64(a.x), y: exp_f64(a.y) } }
+pub fn Double2.exp2(a: Double2) -> Double2 { Double2 { x: exp2_f64(a.x), y: exp2_f64(a.y) } }
+pub fn Double2.log(a: Double2) -> Double2 { Double2 { x: log_f64(a.x), y: log_f64(a.y) } }
+pub fn Double2.log2(a: Double2) -> Double2 { Double2 { x: log2_f64(a.x), y: log2_f64(a.y) } }
+pub fn Double2.log10(a: Double2) -> Double2 { Double2 { x: log10_f64(a.x), y: log10_f64(a.y) } }
+
+pub fn Double2.add(a: Double2, b: Double2) -> Double2 { Double2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Double2.sub(a: Double2, b: Double2) -> Double2 { Double2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Double2.mul(a: Double2, b: Double2) -> Double2 { Double2 { x: a.x * b.x, y: a.y * b.y } }
+pub fn Double2.div(a: Double2, b: Double2) -> Double2 { Double2 { x: a.x / b.x, y: a.y / b.y } }
+pub fn Double2.min(a: Double2, b: Double2) -> Double2 { Double2 { x: min_f64(a.x, b.x), y: min_f64(a.y, b.y) } }
+pub fn Double2.max(a: Double2, b: Double2) -> Double2 { Double2 { x: max_f64(a.x, b.x), y: max_f64(a.y, b.y) } }
+pub fn Double2.step(a: Double2, b: Double2) -> Double2 { Double2 { x: step_f64(a.x, b.x), y: step_f64(a.y, b.y) } }
+pub fn Double2.atan2(a: Double2, b: Double2) -> Double2 { Double2 { x: atan2_f64(a.x, b.x), y: atan2_f64(a.y, b.y) } }
+pub fn Double2.pow(a: Double2, b: Double2) -> Double2 { Double2 { x: pow_f64(a.x, b.x), y: pow_f64(a.y, b.y) } }
+
+pub fn Double2.clamp(a: Double2, b: Double2, c: Double2) -> Double2 { Double2 { x: clamp_f64(a.x, b.x, c.x), y: clamp_f64(a.y, b.y, c.y) } }
+pub fn Double2.lerp(a: Double2, b: Double2, c: Double2) -> Double2 { Double2 { x: lerp_f64(a.x, b.x, c.x), y: lerp_f64(a.y, b.y, c.y) } }
+pub fn Double2.unlerp(a: Double2, b: Double2, c: Double2) -> Double2 { Double2 { x: unlerp_f64(a.x, b.x, c.x), y: unlerp_f64(a.y, b.y, c.y) } }
+pub fn Double2.smoothstep(a: Double2, b: Double2, c: Double2) -> Double2 { Double2 { x: smoothstep_f64(a.x, b.x, c.x), y: smoothstep_f64(a.y, b.y, c.y) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Double2.equal(a: Double2, b: Double2) -> bool { a.x == b.x && a.y == b.y }
+
+pub fn Double2.dot(a: Double2, b: Double2) -> f64 { a.x * b.x + a.y * b.y }
+pub fn Double2.csum(v: Double2) -> f64 { v.x + v.y }
+pub fn Double2.cmin(v: Double2) -> f64 { min_f64(v.x, v.y) }
+pub fn Double2.cmax(v: Double2) -> f64 { max_f64(v.x, v.y) }
+
+pub fn Double2.lengthsq(v: Double2) -> f64 { v.dot(v) }
+pub fn Double2.length(v: Double2) -> f64 { std.f64.sqrt(v.dot(v)) }
+pub fn Double2.distancesq(a: Double2, b: Double2) -> f64 { b.sub(a).lengthsq() }
+pub fn Double2.distance(a: Double2, b: Double2) -> f64 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f64), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Double2.normalize(v: Double2) -> Double2 {
+    let len = v.dot(v)
+    if !(len > DBL_MIN_NORMAL) { return Double2.splat(0.0) }
+    let r = rsqrt_f64(len)
+    Double2 { x: r * v.x, y: r * v.y }
+}
+pub fn Double2.reflect(i: Double2, n: Double2) -> Double2 {
+    let d = i.dot(n)
+    Double2 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d }
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Double3 {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+}
+
+@inline
+pub fn Double3.new(x: f64, y: f64, z: f64) -> Double3 { Double3 { x, y, z } }
+
+@inline
+pub fn Double3.splat(s: f64) -> Double3 { Double3 { x: s, y: s, z: s } }
+
+pub fn Double3.neg(a: Double3) -> Double3 { Double3 { x: -a.x, y: -a.y, z: -a.z } }
+pub fn Double3.abs(a: Double3) -> Double3 { Double3 { x: abs_f64(a.x), y: abs_f64(a.y), z: abs_f64(a.z) } }
+pub fn Double3.sign(a: Double3) -> Double3 { Double3 { x: sign_f64(a.x), y: sign_f64(a.y), z: sign_f64(a.z) } }
+pub fn Double3.saturate(a: Double3) -> Double3 { Double3 { x: saturate_f64(a.x), y: saturate_f64(a.y), z: saturate_f64(a.z) } }
+pub fn Double3.trunc(a: Double3) -> Double3 { Double3 { x: trunc_f64(a.x), y: trunc_f64(a.y), z: trunc_f64(a.z) } }
+pub fn Double3.floor(a: Double3) -> Double3 { Double3 { x: floor_f64(a.x), y: floor_f64(a.y), z: floor_f64(a.z) } }
+pub fn Double3.ceil(a: Double3) -> Double3 { Double3 { x: ceil_f64(a.x), y: ceil_f64(a.y), z: ceil_f64(a.z) } }
+pub fn Double3.round(a: Double3) -> Double3 { Double3 { x: round_f64(a.x), y: round_f64(a.y), z: round_f64(a.z) } }
+pub fn Double3.frac(a: Double3) -> Double3 { Double3 { x: frac_f64(a.x), y: frac_f64(a.y), z: frac_f64(a.z) } }
+pub fn Double3.sqrt(a: Double3) -> Double3 { Double3 { x: std.f64.sqrt(a.x), y: std.f64.sqrt(a.y), z: std.f64.sqrt(a.z) } }
+pub fn Double3.rsqrt(a: Double3) -> Double3 { Double3 { x: rsqrt_f64(a.x), y: rsqrt_f64(a.y), z: rsqrt_f64(a.z) } }
+pub fn Double3.radians(a: Double3) -> Double3 { Double3 { x: radians_f64(a.x), y: radians_f64(a.y), z: radians_f64(a.z) } }
+pub fn Double3.degrees(a: Double3) -> Double3 { Double3 { x: degrees_f64(a.x), y: degrees_f64(a.y), z: degrees_f64(a.z) } }
+pub fn Double3.sin(a: Double3) -> Double3 { Double3 { x: sin_f64(a.x), y: sin_f64(a.y), z: sin_f64(a.z) } }
+pub fn Double3.cos(a: Double3) -> Double3 { Double3 { x: cos_f64(a.x), y: cos_f64(a.y), z: cos_f64(a.z) } }
+pub fn Double3.tan(a: Double3) -> Double3 { Double3 { x: tan_f64(a.x), y: tan_f64(a.y), z: tan_f64(a.z) } }
+pub fn Double3.asin(a: Double3) -> Double3 { Double3 { x: asin_f64(a.x), y: asin_f64(a.y), z: asin_f64(a.z) } }
+pub fn Double3.acos(a: Double3) -> Double3 { Double3 { x: acos_f64(a.x), y: acos_f64(a.y), z: acos_f64(a.z) } }
+pub fn Double3.atan(a: Double3) -> Double3 { Double3 { x: atan_f64(a.x), y: atan_f64(a.y), z: atan_f64(a.z) } }
+pub fn Double3.exp(a: Double3) -> Double3 { Double3 { x: exp_f64(a.x), y: exp_f64(a.y), z: exp_f64(a.z) } }
+pub fn Double3.exp2(a: Double3) -> Double3 { Double3 { x: exp2_f64(a.x), y: exp2_f64(a.y), z: exp2_f64(a.z) } }
+pub fn Double3.log(a: Double3) -> Double3 { Double3 { x: log_f64(a.x), y: log_f64(a.y), z: log_f64(a.z) } }
+pub fn Double3.log2(a: Double3) -> Double3 { Double3 { x: log2_f64(a.x), y: log2_f64(a.y), z: log2_f64(a.z) } }
+pub fn Double3.log10(a: Double3) -> Double3 { Double3 { x: log10_f64(a.x), y: log10_f64(a.y), z: log10_f64(a.z) } }
+
+pub fn Double3.add(a: Double3, b: Double3) -> Double3 { Double3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Double3.sub(a: Double3, b: Double3) -> Double3 { Double3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Double3.mul(a: Double3, b: Double3) -> Double3 { Double3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+pub fn Double3.div(a: Double3, b: Double3) -> Double3 { Double3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z } }
+pub fn Double3.min(a: Double3, b: Double3) -> Double3 { Double3 { x: min_f64(a.x, b.x), y: min_f64(a.y, b.y), z: min_f64(a.z, b.z) } }
+pub fn Double3.max(a: Double3, b: Double3) -> Double3 { Double3 { x: max_f64(a.x, b.x), y: max_f64(a.y, b.y), z: max_f64(a.z, b.z) } }
+pub fn Double3.step(a: Double3, b: Double3) -> Double3 { Double3 { x: step_f64(a.x, b.x), y: step_f64(a.y, b.y), z: step_f64(a.z, b.z) } }
+pub fn Double3.atan2(a: Double3, b: Double3) -> Double3 { Double3 { x: atan2_f64(a.x, b.x), y: atan2_f64(a.y, b.y), z: atan2_f64(a.z, b.z) } }
+pub fn Double3.pow(a: Double3, b: Double3) -> Double3 { Double3 { x: pow_f64(a.x, b.x), y: pow_f64(a.y, b.y), z: pow_f64(a.z, b.z) } }
+
+pub fn Double3.clamp(a: Double3, b: Double3, c: Double3) -> Double3 { Double3 { x: clamp_f64(a.x, b.x, c.x), y: clamp_f64(a.y, b.y, c.y), z: clamp_f64(a.z, b.z, c.z) } }
+pub fn Double3.lerp(a: Double3, b: Double3, c: Double3) -> Double3 { Double3 { x: lerp_f64(a.x, b.x, c.x), y: lerp_f64(a.y, b.y, c.y), z: lerp_f64(a.z, b.z, c.z) } }
+pub fn Double3.unlerp(a: Double3, b: Double3, c: Double3) -> Double3 { Double3 { x: unlerp_f64(a.x, b.x, c.x), y: unlerp_f64(a.y, b.y, c.y), z: unlerp_f64(a.z, b.z, c.z) } }
+pub fn Double3.smoothstep(a: Double3, b: Double3, c: Double3) -> Double3 { Double3 { x: smoothstep_f64(a.x, b.x, c.x), y: smoothstep_f64(a.y, b.y, c.y), z: smoothstep_f64(a.z, b.z, c.z) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Double3.equal(a: Double3, b: Double3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+pub fn Double3.dot(a: Double3, b: Double3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Double3.csum(v: Double3) -> f64 { v.x + v.y + v.z }
+pub fn Double3.cmin(v: Double3) -> f64 { min_f64(min_f64(v.x, v.y), v.z) }
+pub fn Double3.cmax(v: Double3) -> f64 { max_f64(max_f64(v.x, v.y), v.z) }
+
+pub fn Double3.cross(a: Double3, b: Double3) -> Double3 { Double3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+
+pub fn Double3.lengthsq(v: Double3) -> f64 { v.dot(v) }
+pub fn Double3.length(v: Double3) -> f64 { std.f64.sqrt(v.dot(v)) }
+pub fn Double3.distancesq(a: Double3, b: Double3) -> f64 { b.sub(a).lengthsq() }
+pub fn Double3.distance(a: Double3, b: Double3) -> f64 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f64), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Double3.normalize(v: Double3) -> Double3 {
+    let len = v.dot(v)
+    if !(len > DBL_MIN_NORMAL) { return Double3.splat(0.0) }
+    let r = rsqrt_f64(len)
+    Double3 { x: r * v.x, y: r * v.y, z: r * v.z }
+}
+pub fn Double3.reflect(i: Double3, n: Double3) -> Double3 {
+    let d = i.dot(n)
+    Double3 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d, z: i.z - (2.0 * n.z) * d }
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Double4 {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+    pub w: f64 = 0.0
+}
+
+@inline
+pub fn Double4.new(x: f64, y: f64, z: f64, w: f64) -> Double4 { Double4 { x, y, z, w } }
+
+@inline
+pub fn Double4.splat(s: f64) -> Double4 { Double4 { x: s, y: s, z: s, w: s } }
+
+pub fn Double4.neg(a: Double4) -> Double4 { Double4 { x: -a.x, y: -a.y, z: -a.z, w: -a.w } }
+pub fn Double4.abs(a: Double4) -> Double4 { Double4 { x: abs_f64(a.x), y: abs_f64(a.y), z: abs_f64(a.z), w: abs_f64(a.w) } }
+pub fn Double4.sign(a: Double4) -> Double4 { Double4 { x: sign_f64(a.x), y: sign_f64(a.y), z: sign_f64(a.z), w: sign_f64(a.w) } }
+pub fn Double4.saturate(a: Double4) -> Double4 { Double4 { x: saturate_f64(a.x), y: saturate_f64(a.y), z: saturate_f64(a.z), w: saturate_f64(a.w) } }
+pub fn Double4.trunc(a: Double4) -> Double4 { Double4 { x: trunc_f64(a.x), y: trunc_f64(a.y), z: trunc_f64(a.z), w: trunc_f64(a.w) } }
+pub fn Double4.floor(a: Double4) -> Double4 { Double4 { x: floor_f64(a.x), y: floor_f64(a.y), z: floor_f64(a.z), w: floor_f64(a.w) } }
+pub fn Double4.ceil(a: Double4) -> Double4 { Double4 { x: ceil_f64(a.x), y: ceil_f64(a.y), z: ceil_f64(a.z), w: ceil_f64(a.w) } }
+pub fn Double4.round(a: Double4) -> Double4 { Double4 { x: round_f64(a.x), y: round_f64(a.y), z: round_f64(a.z), w: round_f64(a.w) } }
+pub fn Double4.frac(a: Double4) -> Double4 { Double4 { x: frac_f64(a.x), y: frac_f64(a.y), z: frac_f64(a.z), w: frac_f64(a.w) } }
+pub fn Double4.sqrt(a: Double4) -> Double4 { Double4 { x: std.f64.sqrt(a.x), y: std.f64.sqrt(a.y), z: std.f64.sqrt(a.z), w: std.f64.sqrt(a.w) } }
+pub fn Double4.rsqrt(a: Double4) -> Double4 { Double4 { x: rsqrt_f64(a.x), y: rsqrt_f64(a.y), z: rsqrt_f64(a.z), w: rsqrt_f64(a.w) } }
+pub fn Double4.radians(a: Double4) -> Double4 { Double4 { x: radians_f64(a.x), y: radians_f64(a.y), z: radians_f64(a.z), w: radians_f64(a.w) } }
+pub fn Double4.degrees(a: Double4) -> Double4 { Double4 { x: degrees_f64(a.x), y: degrees_f64(a.y), z: degrees_f64(a.z), w: degrees_f64(a.w) } }
+pub fn Double4.sin(a: Double4) -> Double4 { Double4 { x: sin_f64(a.x), y: sin_f64(a.y), z: sin_f64(a.z), w: sin_f64(a.w) } }
+pub fn Double4.cos(a: Double4) -> Double4 { Double4 { x: cos_f64(a.x), y: cos_f64(a.y), z: cos_f64(a.z), w: cos_f64(a.w) } }
+pub fn Double4.tan(a: Double4) -> Double4 { Double4 { x: tan_f64(a.x), y: tan_f64(a.y), z: tan_f64(a.z), w: tan_f64(a.w) } }
+pub fn Double4.asin(a: Double4) -> Double4 { Double4 { x: asin_f64(a.x), y: asin_f64(a.y), z: asin_f64(a.z), w: asin_f64(a.w) } }
+pub fn Double4.acos(a: Double4) -> Double4 { Double4 { x: acos_f64(a.x), y: acos_f64(a.y), z: acos_f64(a.z), w: acos_f64(a.w) } }
+pub fn Double4.atan(a: Double4) -> Double4 { Double4 { x: atan_f64(a.x), y: atan_f64(a.y), z: atan_f64(a.z), w: atan_f64(a.w) } }
+pub fn Double4.exp(a: Double4) -> Double4 { Double4 { x: exp_f64(a.x), y: exp_f64(a.y), z: exp_f64(a.z), w: exp_f64(a.w) } }
+pub fn Double4.exp2(a: Double4) -> Double4 { Double4 { x: exp2_f64(a.x), y: exp2_f64(a.y), z: exp2_f64(a.z), w: exp2_f64(a.w) } }
+pub fn Double4.log(a: Double4) -> Double4 { Double4 { x: log_f64(a.x), y: log_f64(a.y), z: log_f64(a.z), w: log_f64(a.w) } }
+pub fn Double4.log2(a: Double4) -> Double4 { Double4 { x: log2_f64(a.x), y: log2_f64(a.y), z: log2_f64(a.z), w: log2_f64(a.w) } }
+pub fn Double4.log10(a: Double4) -> Double4 { Double4 { x: log10_f64(a.x), y: log10_f64(a.y), z: log10_f64(a.z), w: log10_f64(a.w) } }
+
+pub fn Double4.add(a: Double4, b: Double4) -> Double4 { Double4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w } }
+pub fn Double4.sub(a: Double4, b: Double4) -> Double4 { Double4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w } }
+pub fn Double4.mul(a: Double4, b: Double4) -> Double4 { Double4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w } }
+pub fn Double4.div(a: Double4, b: Double4) -> Double4 { Double4 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z, w: a.w / b.w } }
+pub fn Double4.min(a: Double4, b: Double4) -> Double4 { Double4 { x: min_f64(a.x, b.x), y: min_f64(a.y, b.y), z: min_f64(a.z, b.z), w: min_f64(a.w, b.w) } }
+pub fn Double4.max(a: Double4, b: Double4) -> Double4 { Double4 { x: max_f64(a.x, b.x), y: max_f64(a.y, b.y), z: max_f64(a.z, b.z), w: max_f64(a.w, b.w) } }
+pub fn Double4.step(a: Double4, b: Double4) -> Double4 { Double4 { x: step_f64(a.x, b.x), y: step_f64(a.y, b.y), z: step_f64(a.z, b.z), w: step_f64(a.w, b.w) } }
+pub fn Double4.atan2(a: Double4, b: Double4) -> Double4 { Double4 { x: atan2_f64(a.x, b.x), y: atan2_f64(a.y, b.y), z: atan2_f64(a.z, b.z), w: atan2_f64(a.w, b.w) } }
+pub fn Double4.pow(a: Double4, b: Double4) -> Double4 { Double4 { x: pow_f64(a.x, b.x), y: pow_f64(a.y, b.y), z: pow_f64(a.z, b.z), w: pow_f64(a.w, b.w) } }
+
+pub fn Double4.clamp(a: Double4, b: Double4, c: Double4) -> Double4 { Double4 { x: clamp_f64(a.x, b.x, c.x), y: clamp_f64(a.y, b.y, c.y), z: clamp_f64(a.z, b.z, c.z), w: clamp_f64(a.w, b.w, c.w) } }
+pub fn Double4.lerp(a: Double4, b: Double4, c: Double4) -> Double4 { Double4 { x: lerp_f64(a.x, b.x, c.x), y: lerp_f64(a.y, b.y, c.y), z: lerp_f64(a.z, b.z, c.z), w: lerp_f64(a.w, b.w, c.w) } }
+pub fn Double4.unlerp(a: Double4, b: Double4, c: Double4) -> Double4 { Double4 { x: unlerp_f64(a.x, b.x, c.x), y: unlerp_f64(a.y, b.y, c.y), z: unlerp_f64(a.z, b.z, c.z), w: unlerp_f64(a.w, b.w, c.w) } }
+pub fn Double4.smoothstep(a: Double4, b: Double4, c: Double4) -> Double4 { Double4 { x: smoothstep_f64(a.x, b.x, c.x), y: smoothstep_f64(a.y, b.y, c.y), z: smoothstep_f64(a.z, b.z, c.z), w: smoothstep_f64(a.w, b.w, c.w) } }
+
+/// Every component equal, as C compares: a NaN equals nothing, -0 equals 0.
+pub fn Double4.equal(a: Double4, b: Double4) -> bool { a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w }
+
+pub fn Double4.dot(a: Double4, b: Double4) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+pub fn Double4.csum(v: Double4) -> f64 { v.x + v.y + v.z + v.w }
+pub fn Double4.cmin(v: Double4) -> f64 { min_f64(min_f64(v.x, v.y), min_f64(v.z, v.w)) }
+pub fn Double4.cmax(v: Double4) -> f64 { max_f64(max_f64(v.x, v.y), max_f64(v.z, v.w)) }
+
+pub fn Double4.lengthsq(v: Double4) -> f64 { v.dot(v) }
+pub fn Double4.length(v: Double4) -> f64 { std.f64.sqrt(v.dot(v)) }
+pub fn Double4.distancesq(a: Double4, b: Double4) -> f64 { b.sub(a).lengthsq() }
+pub fn Double4.distance(a: Double4, b: Double4) -> f64 { b.sub(a).length() }
+/// Zero for a vector too short to normalize (its length squared is no normal f64), where dividing by its
+/// length would give NaN. One with NaN in it gives zero too.
+pub fn Double4.normalize(v: Double4) -> Double4 {
+    let len = v.dot(v)
+    if !(len > DBL_MIN_NORMAL) { return Double4.splat(0.0) }
+    let r = rsqrt_f64(len)
+    Double4 { x: r * v.x, y: r * v.y, z: r * v.z, w: r * v.w }
+}
+pub fn Double4.reflect(i: Double4, n: Double4) -> Double4 {
+    let d = i.dot(n)
+    Double4 { x: i.x - (2.0 * n.x) * d, y: i.y - (2.0 * n.y) * d, z: i.z - (2.0 * n.z) * d, w: i.w - (2.0 * n.w) * d }
+}

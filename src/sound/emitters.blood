@@ -1,0 +1,119 @@
+namespace forest.unity
+
+// The level's own sound sources: points, lines and areas. Each is a script on a GameObject.
+
+/// `start` and `enter` tell when a point starts: with its object, or when the player comes within its reach.
+pub struct PointSound { pub path:str, pub start:bool, pub enter:bool, pub fades:bool, pub once:bool }
+
+/// `at` are the corners in the object's own space. Each value has a name and is given at every point.
+pub struct LineSound { pub path:str, pub most:u64, pub speed:f32, pub round:bool, pub at:Vec<[f32;3]>, pub values:Vec<(str,Vec<f32>)> }
+
+/// Corners on the object's own x and z.
+pub struct AreaSound { pub path:str, pub most:u64, pub speed:f32, pub at:Vec<[f32;2]> }
+
+const SOUND_NAME_MOST:u64 = 256
+
+// The head that every script's data has: owner, switch, script and a name.
+fn script_body(b:[u8],entry:Entry) -> Cursor fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 || entry.size < 32 || b.len() < 20 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset+28,end:entry.offset+entry.size,be:b[16] == 1 }
+    aligned_text(b,mut c)?
+    c
+}
+
+fn sound_path(b:[u8],mut c:Cursor) -> str fails { std.Malformed } {
+    let at = c.pos
+    let path = aligned_text(b,mut c)?
+    if path.len() > SOUND_NAME_MOST { fail std.Malformed { at } }
+    path
+}
+
+fn switch_of(b:[u8],mut c:Cursor) -> bool fails { std.Malformed } { number(b,mut c,4)?&255 != 0 }
+
+fn real_of(b:[u8],mut c:Cursor) -> f32 fails { std.Malformed } {
+    let at = c.pos
+    let x = std.f32.from_bits(number(b,mut c,4)?.to_u32())
+    if !x.is_finite() { fail std.Malformed { at } }
+    x
+}
+
+pub fn point_sound(b:[u8],entry:Entry) -> PointSound fails { std.Malformed } {
+    let c = script_body(b,entry)?
+    let path = sound_path(b,mut c)?
+    let start = switch_of(b,mut c)?
+    let enter = switch_of(b,mut c)?
+    number(b,mut c,4)? // which kind of trigger; every one in the game is the same
+    let fades = switch_of(b,mut c)?
+    PointSound { path,start,enter,fades,once:switch_of(b,mut c)? }
+}
+
+pub fn line_sound(b:[u8],entry:Entry) -> LineSound fails { std.Malformed } {
+    let c = script_body(b,entry)?
+    let path = sound_path(b,mut c)?
+    let most = number(b,mut c,4)?
+    let speed = real_of(b,mut c)?
+    let round = switch_of(b,mut c)?
+    let at:Vec<[f32;3]> = []
+    for _ in 0..material_count(b,mut c,12)? { at.push([real_of(b,mut c)?,real_of(b,mut c)?,real_of(b,mut c)?]) }
+    let values:Vec<(str,Vec<f32>)> = []
+    for _ in 0..material_count(b,mut c,8)? {
+        let name = sound_path(b,mut c)?
+        let all:Vec<f32> = []
+        for _ in 0..material_count(b,mut c,4)? { all.push(real_of(b,mut c)?) }
+        values.push((name,all))
+    }
+    LineSound { path,most,speed,round,at,values }
+}
+
+pub fn area_sound(b:[u8],entry:Entry) -> AreaSound fails { std.Malformed } {
+    let c = script_body(b,entry)?
+    let path = sound_path(b,mut c)?
+    let most = number(b,mut c,4)?
+    let speed = real_of(b,mut c)?
+    advance(mut c,20)? // the mesh its outline was made from, and how
+    let at:Vec<[f32;2]> = []
+    for _ in 0..material_count(b,mut c,8)? { at.push([real_of(b,mut c)?,real_of(b,mut c)?]) }
+    AreaSound { path,most,speed,at }
+}
+
+fn add_name(mut b:Vec<u8>,s:str) {
+    add_word(mut b,s.len())
+    for x in std.bytes.of_str(s) { b.push(x) }
+    while b.len()%4 != 0 { b.push(0) }
+}
+
+fn script_bytes(path:str) -> Vec<u8> {
+    let b = Vec.filled<u8>(64,0)
+    add_word(mut b,0) // no name
+    add_name(mut b,path)
+    b
+}
+
+fn whole_entry(b:[u8]) -> Entry { Entry { name:"1",class_id:114,offset:36,size:b.len()-36,flags:0 } }
+
+test "a point, a line with values and an area" {
+    let b = script_bytes("event:/a")
+    for x in [0u64,1,0,1,0,0,0,0,0,0] { add_word(mut b,x) }
+    let p = point_sound(b,whole_entry(b))?
+    assert p.path == "event:/a" && !p.start && p.enter && p.fades && !p.once
+
+    let one = 1.0f32.to_bits().to_u64()
+    let two = 2.0f32.to_bits().to_u64()
+    let l = script_bytes("event:/river")
+    for x in [3u64,two,1,2,one,0,two,0,0,one,1] { add_word(mut l,x) }
+    add_name(mut l,"speed")
+    for x in [2u64,one,two] { add_word(mut l,x) }
+    let r = line_sound(l,whole_entry(l))?
+    assert r.path == "event:/river" && r.most == 3 && r.speed == 2.0 && r.round && r.at == [[1.0,0.0,2.0],[0.0,0.0,1.0]]
+    assert r.values.len() == 1 && r.values[0].0 == "speed" && r.values[0].1 == [1.0,2.0]
+
+    let a = script_bytes("event:/lake")
+    for x in [2u64,one,0,0,0,100,one,1,one,two,0] { add_word(mut a,x) }
+    assert area_sound(a,whole_entry(a))?.at == [[1.0,2.0]]
+    // Cut short or with absurd counts: refused, never read past.
+    for n in 40..l.len() { assert (try line_sound(l[0..n],whole_entry(l[0..n]))).is_err() }
+    l[97] = 255
+    l[98] = 255
+    assert (try line_sound(l,whole_entry(l))).is_err()
+}

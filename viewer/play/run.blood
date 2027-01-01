@@ -1,0 +1,42 @@
+namespace viewer
+
+// Which game is being played, and keeping it.
+
+/// Which game is being played. `slot` is none until it is saved, `site` the place where its plane came down.
+struct Run { mode:forest.host.Mode = .Normal, shared:bool = false, slot:Option<u64> = .None, site:u64 = 0, time:f32 = forest.host.FIRST_TIME }
+
+@derive(Copy)
+enum After { Title, Leave, Swap, Load { slot:u64 } }
+
+fn thumb_of(t:be.raster.Target) -> Vec<u8> {
+    // Cut to the card's shape from the middle.
+    let w = t.w.to_u64()
+    let h = t.h.to_u64()
+    let tw = forest.host.THUMB_W
+    let th = forest.host.THUMB_H
+    let cut = std.num.min(w,h*tw/th)
+    let a = Art { w:cut,h,px:Vec.with_capacity<u32>(cut*h) }
+    for y in 0..h { for x in 0..cut { a.px.push(t.color[y*w+(w-cut)/2+x] | 0xff000000) } }
+    let small = fit(a,tw,th)
+    let out = Vec.with_capacity<u8>(tw*th*3)
+    for c in small.px { for k in 0..3u32 { out.push(((c >> (k*8)) & 255).to_u8()) } }
+    out
+}
+
+fn run_death(mut ui:Ui,shared:bool,slots:bool) -> After needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    hold_frame(mut ui,0.75)
+    let sel:u64 = 0
+    loop {
+        let any = false
+        if slots { for s in read_saves(mut ui,shared) { any = any || s.is_some() } }
+        let a = over(mut ui,death_spots(any,ui_wide(ui)),BARE,mut sel)
+        match a.act {
+            .Quit => { return .Leave }
+            .Menu => { return .Title }
+            .Go { .. } => {
+                match run_slots(mut ui,shared,false,.None) { .Use { slot } => { return .Load { slot } }, .Close => { return .Leave }, .None => {} }
+            }
+            _ => {}
+        }
+    }
+}

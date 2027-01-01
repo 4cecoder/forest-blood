@@ -1,0 +1,128 @@
+namespace forest.unity
+
+// The list of objects in a player archive, read from its first bytes alone, so that one object can be fetched without
+// the hundreds of megabytes around it. Path IDs stay numbers here: a large archive has tens of thousands.
+
+@derive(Copy)
+pub struct Row { pub id:u64, pub offset:u64, pub size:u64, pub class:u64 }
+pub struct Ledger { pub rows:Vec<Row>, pub externals:Vec<External>, big:bool }
+
+/// How many leading bytes `ledger` needs, from the first 20 bytes and the length of the whole archive.
+pub fn ledger_size(head:[u8],length:u64) -> Option<u64> {
+    let .Some(h) = read_header(head,length) else { return .None }
+    if h.version != 17 { return .None }
+    .Some(h.header_size+h.metadata_size)
+}
+
+/// Read the list from an archive's leading bytes.
+pub fn ledger(b:[u8],length:u64) -> Ledger fails { std.Malformed } {
+    let .Some(h) = read_header(b,length) else { fail std.Malformed { at:0 } }
+    let end = h.header_size+h.metadata_size
+    if h.version != 17 || end > b.len() { fail std.Malformed { at:8 } }
+    let c = Cursor { pos:h.header_size,end,be:h.big_endian }
+    if !terminated(b,mut c)?.starts_with("5.6.") { fail std.Malformed { at:h.header_size } }
+    advance(mut c,4)?
+    let trees = number(b,mut c,1)?
+    let types = number(b,mut c,4)?
+    if trees > 1 || types > 250000 { fail std.Malformed { at:c.pos } }
+    let classes:Vec<u64> = []
+    for i in 0..types { classes.push(read_class(b,mut c,17,trees == 1)?) }
+    let count = number(b,mut c,4)?
+    if count > 250000 { fail std.Malformed { at:c.pos } }
+    let out = Ledger { rows:Vec.with_capacity<Row>(count),externals:[],big:h.big_endian }
+    for i in 0..count {
+        advance(mut c,(4-c.pos%4)%4)?
+        let id = number(b,mut c,8)?
+        let offset = number(b,mut c,4)?
+        let size = number(b,mut c,4)?
+        let kind = number(b,mut c,4)?
+        if kind >= classes.len() { fail std.Malformed { at:c.pos } }
+        check_range(offset,size,length-h.data_offset)?
+        out.rows.push(Row { id,offset:h.data_offset+offset,size,class:classes[kind] })
+    }
+    let tables = Tables { scripts:[],externals:[] }
+    read_tables(b,mut c,mut tables)?
+    out.externals = tables.externals
+    out
+}
+
+/// A link's path as the number the archives keep.
+pub fn path_bits(path:str) -> Option<u64> {
+    let v:Option<i64> = try std.num.parse_i64(path)
+    let .Some(v) = v else { return .None }
+    .Some(v.cast_unsigned())
+}
+
+pub fn row_of(l:Ledger,path:str,class:u64) -> Option<Row> {
+    let .Some(id) = path_bits(path) else { return .None }
+    for r in l.rows { if r.id == id && r.class == class { return .Some(r) } }
+    .None
+}
+
+/// One object, cut out of its archive but still readable by the functions that take a whole one.
+pub struct Piece { pub b:Vec<u8>, pub entry:Entry }
+
+const PIECE_HEAD:u64 = 20
+
+/// Wrap an object's own bytes. Only the byte order is kept from the archive's header.
+pub fn piece(l:Ledger,r:Row,body:[u8]) -> Piece {
+    let b = Vec.with_capacity<u8>(PIECE_HEAD+body.len())
+    for i in 0..PIECE_HEAD { b.push(if i == 16 && l.big { 1 } else { 0 }) }
+    for x in body { b.push(x) }
+    Piece { b,entry:Entry { name:path_name(r.id),offset:PIECE_HEAD,size:body.len(),flags:0,class_id:r.class } }
+}
+
+pub fn piece_mesh(p:Piece) -> Geometry fails { std.Malformed } {
+    if p.entry.class_id != 43 { fail std.Malformed { at:0 } }
+    decode_mesh(p.b,p.entry)?
+}
+
+pub fn piece_texture(p:Piece) -> Texture fails { std.Malformed } {
+    if p.entry.class_id != 28 { fail std.Malformed { at:0 } }
+    texture_of(p.b,p.entry)?
+}
+
+/// The class a MonoScript stands for.
+pub fn piece_script(p:Piece) -> str fails { std.Malformed } {
+    if p.entry.class_id != 115 { fail std.Malformed { at:0 } }
+    let c = Cursor { pos:p.entry.offset,end:p.entry.offset+p.entry.size,be:p.b[16] == 1 }
+    aligned_text(p.b,mut c)?
+    advance(mut c,20)?
+    aligned_text(p.b,mut c)?
+}
+
+test "a ledger lists objects with their classes and outside archives" {
+    let b:[u8;120] = [0;120]
+    b[3] = 84 // metadata
+    b[7] = 120
+    b[11] = 17
+    b[15] = 104
+    let text = "5.6.5p4"
+    for i in 0..7 { b[20+i] = text.byte(i) }
+    b[33] = 1 // one type
+    b[37] = 43
+    b[60] = 1 // one object, at 64
+    for i in 64..72 { b[i] = 255 }
+    b[72] = 4
+    b[76] = 8
+    // No scripts; one outside archive, with an empty name before its guid.
+    b[88] = 1
+    assert ledger_size(b,120) == .Some(104) && ledger_size(b,121) is .None
+    // Its path would run past the metadata.
+    assert (try ledger(b,120)).is_err()
+    b[88] = 0
+    let l = ledger(b,120)?
+    assert l.rows.len() == 1 && l.externals.is_empty()
+    assert l.rows[0].id == std.u64.MAX && l.rows[0].offset == 108 && l.rows[0].size == 8 && l.rows[0].class == 43
+    assert row_of(l,"-1",43).is_some() && row_of(l,"-1",28).is_none() && row_of(l,"x",43).is_none()
+    b[76] = 13
+    assert (try ledger(b,120)).is_err()
+}
+
+test "a piece keeps the object's bytes and byte order" {
+    let l = Ledger { rows:[],externals:[],big:true }
+    let body:[u8;4] = [1,2,3,4]
+    let p = piece(l,Row { id:7,offset:900,size:4,class:115 },body)
+    assert p.b.len() == 24 && p.b[16] == 1 && p.b[20] == 1 && p.entry.offset == 20 && p.entry.name == "7"
+    assert (try piece_script(p)).is_err() && (try piece_mesh(p)).is_err() && (try piece_texture(p)).is_err()
+}

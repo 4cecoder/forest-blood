@@ -1,0 +1,94 @@
+namespace forest.host
+
+// Parent slots use nodes.len() for the root sentinel. Reject cycles and
+// missing parents before the activation pass via world().
+fn propagate(parents:Vec<u64>, local:Vec<bool>) -> Vec<bool> fails { std.Malformed } {
+    let n = parents.len()
+    if n != local.len() { fail std.Malformed { at:n } }
+    let live = Vec.filled<bool>(n,false)
+    let seen = Vec.filled<u8>(n,0)
+    let path: Vec<u64> = []
+    for i in 0..n {
+        let j = i
+        path.clear()
+        while j < n && seen[j] == 0 {
+            seen[j] = 1
+            path.push(j)
+            j = parents[j]
+        }
+        if j > n || (j < n && seen[j] == 1) { fail std.Malformed { at:i } }
+        let on = j == n || live[j]
+        for k in 0..path.len() {
+            let slot = path[path.len()-1-k]
+            on = on && local[slot]
+            live[slot] = on
+            seen[slot] = 2
+        }
+    }
+    live
+}
+
+@derive(std.Json)
+pub struct Boot {
+    objects:u64, transforms:u64, active:u64, roots:u64, enabled_behaviours:u64,
+    active_behaviours:u64, ownerless:u64, unbound_behaviours:u64, scripts_executed:u64
+}
+
+pub fn boot(b:[u8]) -> Boot fails { std.Malformed } {
+    let scene = forest.unity.scene(b)?
+    let flags = forest.unity.activation(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,roots) = bind_scene(scene,flags,matrices)?
+    boot_report(flags,owners,live,roots)
+}
+
+fn bind_scene(scene:forest.unity.Scene,flags:forest.unity.Activation,matrices:Vec<be.core.Float4x4>) -> (Map<str,u64>,Vec<bool>,u64) fails { std.Malformed } {
+    let ids = Map.new<str,u64>()
+    let owners = Map.new<str,u64>()
+    let local: Vec<bool> = []
+    for i in 0..matrices.len() {
+        let p = scene.transforms[i]
+        if scene.transforms[i].owner.file != 0 || owners.contains(p.owner.path) { fail std.Malformed { at:i } }
+        let .Some(on) = flags.objects.lookup(p.owner.path) else { fail std.Malformed { at:i } }
+        ids.insert(p.id.clone(),i)
+        owners.insert(p.owner.path.clone(),i)
+        local.push(on)
+    }
+    let parents: Vec<u64> = []
+    let roots:u64 = 0
+    for node in scene.transforms {
+        if node.parent.path == "0" { roots += 1; parents.push(matrices.len()) }
+        else {
+            let .Some(slot) = ids.lookup(node.parent.path) else { fail std.Malformed { at:parents.len() } }
+            parents.push(slot)
+        }
+    }
+    let live = propagate(parents,local)?
+    (owners,live,roots)
+}
+
+fn boot_report(flags:forest.unity.Activation,owners:Map<str,u64>,live:Vec<bool>,roots:u64) -> Boot {
+    let active:u64 = 0
+    for on in live { if on { active += 1 } }
+    let running:u64 = 0
+    let missing:u64 = 0
+    let ownerless:u64 = 0
+    for owner in flags.enabled {
+        if owner.file == 0 && owner.path == "0" { ownerless += 1; continue }
+        if owner.file != 0 { missing += 1; continue }
+        let .Some(i) = owners.lookup(owner.path) else { missing += 1; continue }
+        if live[i] { running += 1 }
+    }
+    Boot { objects:flags.objects.len(),transforms:live.len(),active,roots,
+        enabled_behaviours:flags.enabled.len(),active_behaviours:running,
+        ownerless,unbound_behaviours:missing,scripts_executed:0 }
+}
+
+test "inactive ancestors suppress descendants irrespective of file order" {
+    let live = propagate([1,2,5,2,1],[true,false,true,true,true])?
+    assert live == [false,false,true,true,false]
+    let cyclic = try propagate([1,0],[true,true])
+    assert cyclic is .Err(_)
+    let missing = try propagate([2],[true])
+    assert missing is .Err(_)
+}

@@ -1,0 +1,158 @@
+namespace forest.host
+
+// The title menu as the original lays it out: which screen follows which, and what each line does. Pure state: the
+// viewer draws it and feeds it keys and clicks.
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Normal, Hard, HardSurvival, Peaceful, Creative }
+
+pub const MODES:[Mode;5] = [Mode.Normal,Mode.Hard,Mode.HardSurvival,Mode.Peaceful,Mode.Creative]
+
+pub fn mode_label(m:Mode) -> str {
+    match m { .Normal => "NORMAL", .Hard => "HARD", .HardSurvival => "HARD SURVIVAL", .Peaceful => "PEACEFUL", .Creative => "CREATIVE" }
+}
+
+pub fn mode_hint(m:Mode) -> str {
+    match m {
+        .Normal => "RECOMMENDED GAME MODE",
+        .Hard => "STRONGER ENEMIES, TOUGHER SURVIVAL",
+        .HardSurvival => "STRONGER ENEMIES, ROUGH SURVIVAL",
+        .Peaceful => "NO ENEMIES IN WORLD",
+        .Creative => "NO ENEMIES, NO SURVIVAL  FREE BUILDING"
+    }
+}
+
+fn mode_named(label:str) -> Option<Mode> {
+    for m in MODES { if mode_label(m) == label { return .Some(m) } }
+    .None
+}
+
+/// A new game starts in the main world.
+pub const NEW_GAME_LEVEL:u64 = 2
+pub const SLOTS:u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Title, Multiplayer, Join, Start, Difficulty, Slots, Options }
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Go { to:Screen }
+    Share { shared:bool }
+    Play { mode:Mode }
+    Load { slot:u64 }
+    Tab { tab:u64 }
+    Row { row:u64 }
+    Save { slot:u64 }
+    Resume
+    Menu
+    Yes
+    Back
+    Quit
+    Nothing
+}
+
+pub struct Line { pub label:str, pub act:Act, pub hint:str = "" }
+
+/// Where the menu is. `shared` is true inside the multiplayer half.
+@derive(Copy, Eq, Show)
+pub struct MenuPlace { pub screen:Screen = .Title, pub shared:bool = false }
+
+pub fn menu_header(p:MenuPlace) -> str {
+    match p.screen {
+        .Title | .Start | .Multiplayer | .Options => "",
+        .Join => "JOIN GAME",
+        .Slots => "CONTINUE",
+        .Difficulty => if p.shared { "MULTIPLAYER" } else { "SINGLE PLAYER" }
+    }
+}
+
+/// The lines of a screen, top to bottom. The viewer adds the options' own rows.
+pub fn menu_lines(p:MenuPlace) -> Vec<Line> {
+    let out:Vec<Line> = []
+    match p.screen {
+        .Title => {
+            out.push(Line { label:"SINGLE PLAYER",act:.Share { shared:false } })
+            out.push(Line { label:"MULTIPLAYER",act:.Share { shared:true } })
+            out.push(Line { label:"OPTIONS",act:.Go { to:.Options } })
+            out.push(Line { label:"EXIT TO DESKTOP",act:.Quit })
+            return out
+        }
+        .Multiplayer => {
+            out.push(Line { label:"HOST GAME",act:.Go { to:.Start } })
+            out.push(Line { label:"JOIN GAME",act:.Go { to:.Join } })
+        }
+        .Join => {}
+        .Start => {
+            out.push(Line { label:"NEW GAME",act:.Go { to:.Difficulty } })
+            out.push(Line { label:"CONTINUE",act:.Go { to:.Slots } })
+        }
+        .Difficulty => { for m in MODES { out.push(Line { label:mode_label(m),act:.Play { mode:m },hint:mode_hint(m) }) } }
+        .Slots => { for i in 0..SLOTS { out.push(Line { label:"SLOT ${i+1}",act:.Load { slot:i } }) } }
+        .Options => {}
+    }
+    out.push(Line { label:"BACK",act:.Back })
+    out
+}
+
+pub fn menu_back(p:MenuPlace) -> MenuPlace {
+    let to:Screen = match p.screen {
+        .Title | .Multiplayer | .Options => .Title,
+        .Join => .Multiplayer,
+        .Start => if p.shared { .Multiplayer } else { .Title },
+        .Difficulty | .Slots => .Start
+    }
+    MenuPlace { screen:to,shared:p.shared && !(to is .Title) }
+}
+
+/// Follow a line that only moves between screens. The rest are the viewer's to carry out.
+pub fn menu_follow(p:MenuPlace,act:Act) -> MenuPlace {
+    match act {
+        .Share { shared } => MenuPlace { screen:if shared { .Multiplayer } else { .Start },shared },
+        .Go { to } => MenuPlace { screen:to,shared:p.shared },
+        .Back => menu_back(p),
+        _ => p
+    }
+}
+
+pub fn menu_step(sel:u64,count:u64,down:bool) -> u64 {
+    if count == 0 { 0 } else if down { (sel+1)%count } else { (sel+count-1)%count }
+}
+
+test "single player: start, five modes in the original order, and back up the same way" {
+    let p = menu_follow(MenuPlace {},menu_lines(MenuPlace {})[0].act)
+    assert p == MenuPlace { screen:.Start,shared:false }
+    let q = menu_follow(p,menu_lines(p)[0].act)
+    assert q.screen == .Difficulty && menu_header(q) == "SINGLE PLAYER"
+    let lines = menu_lines(q)
+    assert lines.len() == 6 && lines[0].label == "NORMAL" && lines[3].label == "PEACEFUL" && lines[5].act == .Back
+    assert lines[2].act == .Play { mode:.HardSurvival }
+    assert menu_follow(q,lines[5].act) == p
+    assert menu_back(p) == MenuPlace {}
+}
+
+test "multiplayer: host goes through the same screens and comes back to host or join" {
+    let p = menu_follow(MenuPlace {},menu_lines(MenuPlace {})[1].act)
+    assert p == MenuPlace { screen:.Multiplayer,shared:true }
+    let q = menu_follow(p,menu_lines(p)[0].act)
+    assert q == MenuPlace { screen:.Start,shared:true }
+    let r = menu_follow(q,menu_lines(q)[0].act)
+    assert menu_header(r) == "MULTIPLAYER"
+    assert menu_back(r) == q && menu_back(q) == p && menu_back(p) == MenuPlace {}
+    let j = menu_follow(p,menu_lines(p)[1].act)
+    assert j.screen == .Join && menu_back(j) == p
+}
+
+test "continue lists five slots, and back from the title stays on the title" {
+    let p = MenuPlace { screen:.Slots,shared:false }
+    let lines = menu_lines(p)
+    assert lines.len() == 6 && lines[4].act == .Load { slot:4 }
+    assert menu_back(p).screen == .Start
+    assert menu_back(MenuPlace {}) == MenuPlace {}
+    assert menu_lines(MenuPlace {})[3].act == .Quit
+}
+
+test "moving through lines wraps, and mode names read back" {
+    assert menu_step(0,4,false) == 3 && menu_step(3,4,true) == 0 && menu_step(1,4,true) == 2 && menu_step(0,0,true) == 0
+    for m in MODES { assert mode_named(mode_label(m)) == .Some(m) }
+    assert mode_named("EASY") == .None
+}

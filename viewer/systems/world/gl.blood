@@ -1,0 +1,173 @@
+namespace viewer
+
+// What of OpenGL and GLX the world uses. Everything here runs on the thread that made the context.
+
+extern service Gl {
+    fn info(display:u64,mask:i64,@ptr like:[u64],mut count:i32) -> u64 = "XGetVisualInfo"
+    fn visual(display:u64,screen:i32) -> u64 = "XDefaultVisual"
+    fn visual_id(visual:u64) -> u64 = "XVisualIDFromVisual"
+    fn free(at:u64) -> i32 = "XFree"
+    fn context(display:u64,info:u64,share:u64,direct:i32) -> u64 = "glXCreateContext"
+    fn current(display:u64,window:u64,context:u64) -> i32 = "glXMakeCurrent"
+    fn text(what:u32) -> Option<std.ffi.CStr> = "glGetString"
+    fn integer(what:u32,mut value:i32) = "glGetIntegerv"
+    fn error() -> u32 = "glGetError"
+    fn textures(n:i32,@ptr mut ids:[u32]) = "glGenTextures"
+    fn bind_texture(target:u32,id:u32) = "glBindTexture"
+    fn unit(unit:u32) = "glActiveTexture"
+    fn option(target:u32,name:u32,value:i32) = "glTexParameteri"
+    fn image(target:u32,level:i32,inside:i32,w:i32,h:i32,border:i32,format:u32,kind:u32,@ptr data:Option<[u8]>) = "glTexImage2D"
+    fn packed(target:u32,level:i32,inside:u32,w:i32,h:i32,border:i32,size:i32,@ptr data:[u8]) = "glCompressedTexImage2D"
+    fn store(name:u32,value:i32) = "glPixelStorei"
+    fn smaller(target:u32) = "glGenerateMipmap"
+    fn buffers(n:i32,@ptr mut ids:[u32]) = "glGenBuffers"
+    fn bind_buffer(target:u32,id:u32) = "glBindBuffer"
+    fn floats(target:u32,size:i64,@ptr data:[f32],usage:u32) = "glBufferData"
+    fn words(target:u32,size:i64,@ptr data:[u32],usage:u32) = "glBufferData"
+    fn arrays(n:i32,@ptr mut ids:[u32]) = "glGenVertexArrays"
+    fn bind_array(id:u32) = "glBindVertexArray"
+    fn enable_input(at:u32) = "glEnableVertexAttribArray"
+    fn input(at:u32,size:i32,kind:u32,whole:u8,stride:i32,offset:u64) = "glVertexAttribPointer"
+    fn each(at:u32,instances:u32) = "glVertexAttribDivisor"
+    fn draw(mode:u32,first:i32,count:i32) = "glDrawArrays"
+    fn draw_many(mode:u32,first:i32,count:i32,instances:i32) = "glDrawArraysInstanced"
+    fn draw_models(mode:u32,count:i32,kind:u32,offset:u64,instances:i32,base:i32,first:u32) = "glDrawElementsInstancedBaseVertexBaseInstance"
+    fn whole_input(at:u32,size:i32,kind:u32,stride:i32,offset:u64) = "glVertexAttribIPointer"
+    fn part_of_words(target:u32,offset:i64,size:i64,@ptr data:[u32]) = "glBufferSubData"
+    fn room(target:u32,size:i64,nothing:u64,usage:u32) = "glBufferData"
+    /// Many draws at once, each as four numbers in the bound list: corners, instances, first corner, first instance.
+    fn draw_list(mode:u32,offset:u64,count:i32,stride:i32) = "glMultiDrawArraysIndirect"
+    fn shader(kind:u32) -> u32 = "glCreateShader"
+    fn source(shader:u32,count:i32,@ptr texts:[u64],@ptr lengths:[i32]) = "glShaderSource"
+    fn compile(shader:u32) = "glCompileShader"
+    fn shader_value(shader:u32,what:u32,mut value:i32) = "glGetShaderiv"
+    fn shader_log(shader:u32,size:i32,mut length:i32,@ptr mut log:[u8]) = "glGetShaderInfoLog"
+    fn program() -> u32 = "glCreateProgram"
+    fn attach(program:u32,shader:u32) = "glAttachShader"
+    fn link(program:u32) = "glLinkProgram"
+    fn program_value(program:u32,what:u32,mut value:i32) = "glGetProgramiv"
+    fn use_program(program:u32) = "glUseProgram"
+    fn uniform(program:u32,name:std.ffi.CStr) -> i32 = "glGetUniformLocation"
+    fn set_int(at:i32,v:i32) = "glUniform1i"
+    fn set_four(at:i32,count:i32,@ptr v:[f32]) = "glUniform4fv"
+    /// The C library's own: hand memory that was freed back to the system. It keeps what many threads freed otherwise.
+    fn hand_back(keep:u64) -> i32 = "malloc_trim"
+    fn no_textures(n:i32,@ptr ids:[u32]) = "glDeleteTextures"
+    fn no_buffers(n:i32,@ptr ids:[u32]) = "glDeleteBuffers"
+    fn no_arrays(n:i32,@ptr ids:[u32]) = "glDeleteVertexArrays"
+    fn no_targets(n:i32,@ptr ids:[u32]) = "glDeleteFramebuffers"
+    fn no_program(id:u32) = "glDeleteProgram"
+    fn no_shader(id:u32) = "glDeleteShader"
+    fn set_floats(at:i32,count:i32,@ptr v:[f32]) = "glUniform1fv"
+    fn set_two(at:i32,x:f32,y:f32) = "glUniform2f"
+    fn set_float(at:i32,v:f32) = "glUniform1f"
+    fn depth_write(on:u8) = "glDepthMask"
+    fn copy(from:u32,from_kind:u32,from_level:i32,fx:i32,fy:i32,fz:i32,to:u32,to_kind:u32,to_level:i32,tx:i32,ty:i32,tz:i32,w:i32,h:i32,deep:i32) = "glCopyImageSubData"
+    fn copy_picture(target:u32,level:i32,to_x:i32,to_y:i32,x:i32,y:i32,w:i32,h:i32) = "glCopyTexSubImage2D"
+    fn targets(n:i32,@ptr mut ids:[u32]) = "glGenFramebuffers"
+    fn bind_target(target:u32,id:u32) = "glBindFramebuffer"
+    fn attach_texture(target:u32,part:u32,kind:u32,texture:u32,level:i32) = "glFramebufferTexture2D"
+    fn target_state(target:u32) -> u32 = "glCheckFramebufferStatus"
+    fn view(x:i32,y:i32,w:i32,h:i32) = "glViewport"
+    fn clear(mask:u32) = "glClear"
+    fn clear_depth(v:f64) = "glClearDepth"
+    fn on(what:u32) = "glEnable"
+    fn off(what:u32) = "glDisable"
+    fn depth_test(how:u32) = "glDepthFunc"
+    fn blend(from:u32,to:u32) = "glBlendFunc"
+    fn clip(origin:u32,depth:u32) = "glClipControl"
+    fn read_level(target:u32,level:i32,format:u32,kind:u32,@ptr mut data:[f32]) = "glGetTexImage"
+    fn no_color(mode:u32) = "glDrawBuffer"
+    fn lean(factor:f32,units:f32) = "glPolygonOffset"
+    fn read(x:i32,y:i32,w:i32,h:i32,format:u32,kind:u32,@ptr mut data:[u32]) = "glReadPixels"
+}
+
+const TEX:u32 = 0x0de1
+const ARRAY:u32 = 0x8892
+const FACES:u32 = 0x8893
+const TARGET:u32 = 0x8d40
+const FLOAT:u32 = 0x1406
+const TRIANGLES:u32 = 4
+
+struct Shade { id:u32, frame:i32 }
+
+fn make_shade(vertex:str,pixel:str) -> Option<Shade> needs { Gl,std.sys.Stdio } {
+    let id = Gl.program()
+    for (kind,body) in [(0x8b31u32,vertex.clone()),(0x8b30u32,pixel.clone())] {
+        let s = Gl.shader(kind)
+        provide { std.mem.Arena } {
+            let all = std.ffi.CStr.from_str("$SHARED$body") ?? c""
+            let texts:[u64;1] = [std.ffi.CStr.as_ptr(all)]
+            let sizes:[i32;1] = [std.ffi.CStr.len(all).to_u32().cast_signed()]
+            Gl.source(s,1,texts,sizes)
+        }
+        Gl.compile(s)
+        let good:i32 = 0
+        Gl.shader_value(s,0x8b81,mut good)
+        if good == 0 {
+            let log:[u8;2048] = [0;2048]
+            let n:i32 = 0
+            Gl.shader_log(s,2048,mut n,mut log)
+            std.sys.Stdio.eprintln("The graphics driver refused a shader: ${std.text.from_utf8_slice(log[0..n.cast_unsigned().to_u64()]) ?? ""}")
+            Gl.no_shader(s)
+            Gl.no_program(id)
+            return .None
+        }
+        Gl.attach(id,s)
+        // It lives on until the program goes.
+        Gl.no_shader(s)
+    }
+    Gl.link(id)
+    let good:i32 = 0
+    Gl.program_value(id,0x8b82,mut good)
+    if good == 0 { Gl.no_program(id); return .None }
+    .Some(Shade { id,frame:Gl.uniform(id,c"f") })
+}
+
+fn upload(s:forest.host.Sheet,id:u32,light:bool) needs { Gl } {
+    Gl.bind_texture(TEX,id)
+    Gl.option(TEX,0x2801,if s.mips > 1 || s.blocks == 0 { 0x2703 } else { 0x2601 })
+    Gl.option(TEX,0x2800,0x2601)
+    Gl.option(TEX,0x84fe,8) // sharper at a slant
+    let w = s.w
+    let h = s.h
+    let at:u64 = 0
+    for level in 0..s.mips {
+        let size = if s.blocks == 0 { w*h*4 } else { std.num.max((w+3)/4,1)*std.num.max((h+3)/4,1)*s.blocks }
+        let (gw,gh,gl) = (w.to_u32().cast_signed(),h.to_u32().cast_signed(),level.to_u32().cast_signed())
+        let data:[u8] = s.bytes[at..at+size]
+        if s.blocks == 0 { Gl.image(TEX,gl,if light { 0x8c43 } else { 0x8058 },gw,gh,0,0x1908,0x1401,.Some(data)) }
+        else {
+            let inside:u32 = if s.blocks == 8 { if light { 0x8c4d } else { 0x83f1 } } else if light { 0x8c4f } else { 0x83f3 }
+            Gl.packed(TEX,gl,inside,gw,gh,0,size.to_u32().cast_signed(),data)
+        }
+        at += size
+        w = std.num.max(w/2,1)
+        h = std.num.max(h/2,1)
+    }
+    if s.blocks == 0 && s.mips == 1 { Gl.smaller(TEX) } else { Gl.option(TEX,0x813d,(s.mips-1).to_u32().cast_signed()) }
+}
+
+/// Make a context on a window that need not be on show. False: this display has no OpenGL 4.3 for us.
+fn open_gl(display:u64,window:u64,screen:i32) -> bool needs { Gl } {
+    let like:[u64;8] = [0,Gl.visual_id(Gl.visual(display,screen)),0,0,0,0,0,0]
+    let n:i32 = 0
+    let info = Gl.info(display,1,like,mut n)
+    if info == 0 || n < 1 { return false }
+    defer { let _ = Gl.free(info) }
+    let context = Gl.context(display,info,0,1)
+    if context == 0 || Gl.current(display,window,context) == 0 { return false }
+    let major:i32 = 0
+    let minor:i32 = 0
+    Gl.integer(0x821b,mut major)
+    Gl.integer(0x821c,mut minor)
+    major > 4 || major == 4 && minor >= 3
+}
+
+fn software() -> bool needs { Gl } {
+    let .Some(name) = Gl.text(0x1f01) else { return true }
+    let text = std.ffi.CStr.to_str(name) ?? ""
+    text.contains("llvmpipe") || text.contains("softpipe") || text.contains("SWR")
+}
+
+fn show_picture(unit:u32,id:u32) needs { Gl } { Gl.unit(0x84c0+unit); Gl.bind_texture(TEX,id) }

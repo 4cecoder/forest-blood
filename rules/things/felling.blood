@@ -1,0 +1,86 @@
+namespace forest.rules
+
+// Felling a tree, as TreeHealth and TreeCutChunk count it: the first blow swaps the tree for one that can be cut, which has
+// four sides. Each side takes four points and shows a deeper notch at each; when the last side is through, it falls.
+
+pub const TREE_SIDES:u64 = 4
+const SIDE_HOLDS:f32 = 4.0
+/// A side takes no second blow within this many seconds.
+const SIDE_RESTS:f64 = 0.5
+
+/// A tree that somebody has begun to cut.
+@derive(Copy)
+pub struct Bole { pub cut:bool = false, pub worn:[f32;4] = [0.0;4], pub struck:[f64;4] = [-1000.0;4] }
+
+@derive(Copy, Eq)
+pub enum Blow {
+    /// Too soon after the last one, or through that side already, or no tool for it.
+    Nothing,
+    /// The bark is open: from now on the tree has its four sides.
+    Marked,
+    /// A notch on that side, 0 to 3 deep.
+    Notch { depth:u64 },
+    /// Through on that side.
+    Through,
+    Falls
+}
+
+/// One blow on a side. `bite` is the tool's own; a maple's wood gives way twice as fast.
+pub fn chop(mut t:Bole,side:u64,bite:f32,maple:bool,now:f64) -> Blow {
+    if side >= TREE_SIDES || bite <= 0.0 { return .Nothing }
+    if !t.cut { t.cut = true; return .Marked }
+    if t.worn[side] >= SIDE_HOLDS || now < t.struck[side]+SIDE_RESTS { return .Nothing }
+    t.struck[side] = now
+    t.worn[side] += if maple { bite*2.0 } else { bite }
+    if t.worn[side] < SIDE_HOLDS { return .Notch { depth:t.worn[side].to_u64() } }
+    for w in t.worn { if w < SIDE_HOLDS { return .Through } }
+    .Falls
+}
+
+/// Which side a blow lands on: the one whose middle is nearest the tool.
+pub fn side_hit(middles:[be.core.Vec3;4],tool:be.core.Vec3,t:Bole) -> Option<u64> {
+    let best:Option<u64> = .None
+    let least:f32 = 1000000.0
+    for i in 0..TREE_SIDES {
+        let d = middles[i].sub(tool)
+        let away = d.dot(d)
+        if t.worn[i] < SIDE_HOLDS && away < least { least = away; best = .Some(i) }
+    }
+    best
+}
+
+test "a pine takes one blow to mark and sixteen of a plane axe, four to a side" {
+    let t = Bole {}
+    assert chop(mut t,0,1.0,false,0.0) == .Marked
+    let now:f64 = 1.0
+    for side in 0..4 {
+        for k in 1..4 { assert chop(mut t,side,1.0,false,now) == .Notch { depth:k }; now += 1.0 }
+        assert chop(mut t,side,1.0,false,now) == (if side == 3 { Blow.Falls } else { Blow.Through })
+        assert chop(mut t,side,1.0,false,now+1.0) == .Nothing
+        now += 1.0
+    }
+}
+
+test "blows that come too fast, on no side, or with a stick do nothing" {
+    let t = Bole { cut:true }
+    assert chop(mut t,1,1.0,false,5.0) == .Notch { depth:1 }
+    assert chop(mut t,1,1.0,false,5.4) == .Nothing && chop(mut t,1,1.0,false,5.5) == .Notch { depth:2 }
+    assert chop(mut t,1,0.0,false,9.0) == .Nothing && chop(mut t,4,1.0,false,9.0) == .Nothing
+    let fresh = Bole {}
+    assert chop(mut fresh,0,0.0,false,1.0) == .Nothing && !fresh.cut
+}
+
+test "a maple gives way twice as fast" {
+    let t = Bole { cut:true }
+    assert chop(mut t,0,1.0,true,1.0) == .Notch { depth:2 } && chop(mut t,0,1.0,true,2.0) == .Through
+}
+
+test "a blow lands on the nearest side that still stands" {
+    let m:[be.core.Vec3;4] = [be.core.Vec3.new(1.0,0.0,0.0),be.core.Vec3.new(0.0,0.0,1.0),be.core.Vec3.new(-1.0,0.0,0.0),be.core.Vec3.new(0.0,0.0,-1.0)]
+    let t = Bole { cut:true }
+    assert side_hit(m,be.core.Vec3.new(2.0,0.0,0.5),t) == .Some(0)
+    t.worn[0] = 4.0
+    assert side_hit(m,be.core.Vec3.new(2.0,0.0,0.5),t) == .Some(1)
+    t.worn = [4.0;4]
+    assert side_hit(m,be.core.Vec3.ZERO,t).is_none()
+}

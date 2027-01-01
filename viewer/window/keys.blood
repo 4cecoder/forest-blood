@@ -1,0 +1,101 @@
+namespace viewer
+
+// Keys held down, and the steady beat that held keys move by.
+
+// One bit per motion in opposite pairs. A physical key owns its original
+// binding until release, even when modifiers change mid-press.
+/// `away` is set while another window has the keyboard.
+struct Keys { down:[u64;256] = [0;256], mask:u64 = 0, away:bool = false }
+
+fn press(mut keys:Keys,event:ViewEvent) -> str {
+    if event.key == "blur" {
+        keys = Keys { away:true }
+        return ""
+    }
+    if event.key == "focus" { keys.away = false; return "" }
+    if event.code == 0 { return event.key.clone() }
+    if event.code > 255 { return "" }
+    if event.release {
+        keys.down[event.code] = 0
+        keys.mask = 0
+        for bit in keys.down { keys.mask = keys.mask | bit }
+        return ""
+    }
+    if event.key == "" || keys.down[event.code] != 0 { return "" }
+    let bit:u64 = match event.key {
+        "j" => 1, "l" => 2, "u" => 4, "k" => 8,
+        "w" => 16, "s" => 32, "a" => 64, "d" => 128,
+        "q" => 256, "e" => 512, _ => 1024
+    }
+    keys.down[event.code] = bit
+    keys.mask = keys.mask | bit
+    event.key.clone()
+}
+
+fn moving(keys:Keys) -> u64 {
+    let mask = keys.mask & 1023
+    let opposing = mask & (mask >> 1) & 0x155
+    mask & ~(opposing | (opposing << 1))
+}
+
+const TICK_NS:u64 = 16666667
+
+// Drop excess debt after a long render or a suspended window. Keep the
+// fractional tick so a small oversleep does not slow movement over time.
+
+fn advance_period(mut deadline:u64,now:u64,period:u64) -> u64 {
+    if now < deadline { return 0 }
+    let late = now-deadline
+    deadline = now+(period-late%period)
+    std.num.min(4,1+late/period)
+}
+
+fn look_key(key:str,invert:bool) -> str { if invert && key == "i" { "k" } else if invert && key == "k" { "i" } else { key.clone() } }
+
+test "viewer held motion cancels opposite axes and clears on focus loss" {
+    let keys = Keys {}
+    assert press(mut keys,ViewEvent { key:"w",code:25 }) == "w"
+    assert press(mut keys,ViewEvent { key:"w",code:25 }) == ""
+    assert press(mut keys,ViewEvent { key:"d",code:40 }) == "d"
+    assert moving(keys) == 144
+    let _ = press(mut keys,ViewEvent { key:"s",code:39 })
+    assert moving(keys) == 128
+    let _ = press(mut keys,ViewEvent { release:true,code:39 })
+    assert moving(keys) == 144
+    let _ = press(mut keys,ViewEvent { key:"blur" })
+    assert moving(keys) == 0
+    assert press(mut keys,ViewEvent { key:"w",code:25 }) == "w"
+}
+
+test "viewer toggles only fire on fresh presses" {
+    let keys = Keys {}
+    let c = ViewEvent { key:"c",code:54 }
+    assert press(mut keys,c) == "c"
+    assert press(mut keys,c) == ""
+    assert moving(keys) == 0
+    let _ = press(mut keys,ViewEvent { release:true,code:54 })
+    assert press(mut keys,c) == "c"
+}
+
+test "viewer caps catchup and preserves timer phase" {
+    let deadline = TICK_NS
+    assert advance_period(mut deadline,TICK_NS-1,TICK_NS) == 0
+    assert advance_period(mut deadline,TICK_NS,TICK_NS) == 1
+    assert deadline == 2*TICK_NS
+    assert advance_period(mut deadline,3*TICK_NS+1000,TICK_NS) == 2
+    assert deadline == 4*TICK_NS
+    assert advance_period(mut deadline,200*TICK_NS+5,TICK_NS) == 4
+    assert deadline == 201*TICK_NS
+}
+
+test "a key released on another screen isn't stuck when its screen returns" {
+    let keys = Keys {}
+    let enter = ViewEvent { key:"enter",code:36 }
+    assert press(mut keys,enter) == "enter"
+    let _ = press(mut keys,ViewEvent { release:true,code:36 })
+    assert press(mut keys,enter) == "enter"
+}
+
+test "an inverted view swaps only up and down" {
+    assert look_key("i",true) == "k" && look_key("i",false) == "i" && look_key("w",true) == "w"
+}

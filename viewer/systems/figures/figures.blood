@@ -1,0 +1,13 @@
+namespace viewer
+
+// What moves by itself with bones: the animals, the people of the island, and the player's own arms.
+
+struct Figures { }
+
+fn begin_figures(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { }
+
+fn step_figures(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { false }
+
+fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
+
+fn trace_figures(ui:Ui,g:Game) -> str { "" }

@@ -1,0 +1,102 @@
+namespace forest.rules
+
+// The two maps that fill in as the player walks with them, under the ground and above it (CaveMapDrawer). A map is a
+// square of 21 by 21 places; x and z run from the map's far corners, so both count backwards.
+
+pub const MAP_ROWS:u64 = 21
+pub const AREAS:u64 = 10
+pub const ITEM_MAP:u64 = 196
+pub const ITEM_COMPASS:u64 = 173
+
+const MAP_STEPS:f32 = 20.0
+const MAP_LEFT:f32 = 1443.252
+const MAP_WIDE:f32 = 1443.252+1305.252
+const MAP_LOW:f32 = -1178.557
+const MAP_HIGH:f32 = 1470.557+1178.557
+// Above the ground the map reaches further down.
+const WOODS_LOW:f32 = -1708.0
+const WOODS_HIGH:f32 = 1470.557+1708.0
+
+/// Where on the map a place is, in steps from its corner: across and up.
+pub fn map_place(at:be.core.Vec3,cave:bool) -> (f32,f32) {
+    (be.core.abs(at.x-MAP_LEFT)/MAP_WIDE*MAP_STEPS,if cave { be.core.abs(at.z-MAP_LOW)/MAP_HIGH*MAP_STEPS } else { be.core.abs(at.z-WOODS_LOW)/WOODS_HIGH*MAP_STEPS })
+}
+
+// The steps that a place shows along one side: its own, and above the ground the next one too when it's near.
+fn steps_shown(p:f32,cave:bool) -> (u64,u64) {
+    let at = be.core.clamp(be.core.round(p),0.0,MAP_STEPS).to_u64()
+    if cave { return (at,at) }
+    let part = p-be.core.floor(p)
+    (if part < 0.25 && at > 1 { at-1 } else { at },if part > 0.75 { std.num.min(at+1,MAP_ROWS-1) } else { at })
+}
+
+/// The player stands here with the map. True when something new is on it.
+pub fn visit(mut t:Tale,at:be.core.Vec3,cave:bool) -> bool {
+    let (x,y) = map_place(at,cave)
+    let (left,right) = steps_shown(x,cave)
+    let (low,high) = steps_shown(y,cave)
+    let any = false
+    for row in low..high+1 {
+        for k in left..right+1 {
+            let bit:u64 = 1 << k
+            if cave { any = any || t.caves[row] & bit == 0; t.caves[row] = t.caves[row] | bit }
+            else { any = any || t.woods[row] & bit == 0; t.woods[row] = t.woods[row] | bit }
+        }
+    }
+    any
+}
+
+/// Areas of the caves that are as good as seen and weren't told yet: at most a tenth of an area's places may be missing,
+/// rounded up. `areas` are their places as the original lists them, across from the other side.
+pub fn areas_seen(t:Tale,areas:Vec<Vec<(u64,u64)>>) -> Vec<u64> {
+    let out:Vec<u64> = []
+    for k in 0..areas.len() {
+        if k >= AREAS || t.areas & (1 << k) != 0 || areas[k].is_empty() { continue }
+        let missing:u64 = 0
+        for (x,y) in areas[k] { if x >= MAP_ROWS || y >= MAP_ROWS || t.caves[y] & (1 << (MAP_ROWS-1-x)) == 0 { missing += 1 } }
+        if missing <= (areas[k].len()+9)/10 { out.push(k) }
+    }
+    out
+}
+
+test "corners and the middle of the maps are where the original's are" {
+    let (x,y) = map_place(be.core.Vec3.new(1443.252,0.0,-1178.557),true)
+    assert x == 0.0 && y == 0.0
+    let (a,b) = map_place(be.core.Vec3.new(-1305.252,0.0,1470.557),false)
+    assert be.core.abs(a-20.0) < 0.001 && be.core.abs(b-20.0) < 0.001
+    let (_,w) = map_place(be.core.Vec3.new(0.0,0.0,-1178.557),false)
+    assert w > 3.3 && w < 3.4
+}
+
+test "a cave shows one place at a time, the woods what's next to it too" {
+    let t = new_tale(1)
+    // 10.1 steps across and 10 up under the ground.
+    let at = be.core.Vec3.new(MAP_LEFT-MAP_WIDE*10.1/20.0,0.0,MAP_LOW+MAP_HIGH*0.5)
+    assert visit(mut t,at,true) && !visit(mut t,at,true)
+    assert t.caves[10] == 1 << 10 && t.caves[9] == 0 && t.woods[10] == 0
+    at.z = WOODS_LOW+WOODS_HIGH*10.8/20.0
+    assert visit(mut t,at,false)
+    assert t.woods[11] == (1 << 10) | (1 << 9) && t.woods[12] == t.woods[11] && t.woods[10] == 0 && t.woods[13] == 0
+    // Off the map it's the edge.
+    assert visit(mut t,be.core.Vec3.new(-9000.0,0.0,0.0),true) && t.caves[9] == 1 << 20
+}
+
+test "an area counts as explored with a tenth of it missing" {
+    let t = new_tale(1)
+    let one:Vec<(u64,u64)> = []
+    for x in 0..11 { one.push((x,4)) }
+    let few:Vec<(u64,u64)> = []
+    let areas:Vec<Vec<(u64,u64)>> = [one,few]
+    for x in 0..8 { t.caves[4] = t.caves[4] | (1 << (20-x)) }
+    assert areas_seen(t,areas).is_empty()
+    t.caves[4] = t.caves[4] | (1 << 12)
+    assert areas_seen(t,areas) == [0]
+    t.areas = 1
+    assert areas_seen(t,areas).is_empty()
+}
+
+test "above the ground a neighbour shows too, from the last quarter of a step on either side" {
+    assert steps_shown(10.5,false) == (steps_shown(10.5,true).0,steps_shown(10.5,true).1)
+    assert steps_shown(10.7,false) == (11,11) && steps_shown(10.8,false) == (11,12) && steps_shown(10.3,false) == (10,10) && steps_shown(10.2,false) == (9,10)
+    assert steps_shown(10.8,true) == (11,11) && steps_shown(19.9,false) == (20,20)
+}

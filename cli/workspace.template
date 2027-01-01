@@ -1,0 +1,1 @@
+Workspace { members: ["src", "cli", "vendor/bloodengine/engine/core", "vendor/bloodengine/engine/raster"] }

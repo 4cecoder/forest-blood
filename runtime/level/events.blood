@@ -1,0 +1,200 @@
+namespace forest.host
+
+// A marker is declarative data. It can unlock another marker and display
+// text, but cannot execute code or access files.
+struct Marker {
+    trigger:str = "",volumes:Vec<Trigger> = [],
+    center:be.core.Vec3, radius2:f32, delay:u64, message:str, after:Vec<u64>
+}
+
+pub struct Events {
+    markers:Vec<Marker> = [], held:Vec<u64> = [], fired:Vec<u64> = [],
+    pub message:str = "", pub completed:u64 = 0, pub tick:u64 = 0
+}
+
+priv fn text_ok(s:str,limit:u64) -> bool {
+    if s.len() > limit { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < 32 || s.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn coordinate(p:std.json.DocNode,i:u64) -> f32 fails { std.Malformed } {
+    let .Some(n) = p.at(i) else { fail std.Malformed { at:i } }
+    let .Some(v) = n.as_f64() else { fail std.Malformed { at:i } }
+    if !v.is_finite() || v < -1000000000.0 || v > 1000000000.0 { fail std.Malformed { at:i } }
+    v.to_f32()
+}
+
+priv fn parse_marker(n:std.json.DocNode,names:Map<str,u64>,i:u64) -> Marker fails { std.Malformed } {
+    let seen = Set.new<str>()
+    let fields = n.fields()
+    loop {
+        let .Some(field) = fields.next(n) else { break }
+        let key = field.key_str()
+        if key != "name" && key != "position" && key != "radius" && key != "delay" &&
+            key != "after" && key != "trigger" && key != "message" { fail std.Malformed { at:i } }
+        if !seen.insert(key) { fail std.Malformed { at:i } }
+    }
+    let trigger = ""
+    let center = be.core.Vec3.ZERO
+    let radius:f64 = 0.0
+    if n.get("trigger") is .Some(field) {
+        let .Some(owner) = field.as_str() else { fail std.Malformed { at:i } }
+        if owner.is_empty() || !text_ok(owner,32) || seen.contains("radius") || seen.contains("position") { fail std.Malformed { at:i } }
+        trigger = owner
+    } else {
+    let .Some(p) = n.get("position") else { fail std.Malformed { at:i } }
+    if !p.is_array() || p.len() != 3 { fail std.Malformed { at:i } }
+    center = be.core.Vec3.new(coordinate(p,0)?,coordinate(p,1)?,coordinate(p,2)?)
+    let .Some(r) = n.get("radius") else { fail std.Malformed { at:i } }
+    let .Some(size) = r.as_f64() else { fail std.Malformed { at:i } }
+    radius = size
+    if !radius.is_finite() || radius < 0.000001 || radius > 1000000000.0 { fail std.Malformed { at:i } }
+    }
+    let delay:u64 = 0
+    if n.get("delay") is .Some(d) {
+        let .Some(value) = d.as_u64() else { fail std.Malformed { at:i } }
+        if value > 1000000000 { fail std.Malformed { at:i } }
+        delay = value
+    }
+    let message = ""
+    if n.get("message") is .Some(m) {
+        let .Some(value) = m.as_str() else { fail std.Malformed { at:i } }
+        if !text_ok(value,512) { fail std.Malformed { at:i } }
+        message = value
+    }
+    let after:Vec<u64> = []
+    if n.get("after") is .Some(a) {
+        if !a.is_array() || a.len() > 32 { fail std.Malformed { at:i } }
+        let unique = Set.new<u64>()
+        for j in 0..a.len() {
+            let .Some(v) = a.at(j) else { fail std.Malformed { at:i } }
+            let .Some(name) = v.as_str() else { fail std.Malformed { at:i } }
+            let .Some(id) = names.lookup(name) else { fail std.Malformed { at:i } }
+            if id == i || !unique.insert(id) { fail std.Malformed { at:i } }
+            after.push(id)
+        }
+    }
+    Marker { trigger,center,radius2:radius.to_f32()*radius.to_f32(),delay,message,after }
+}
+
+pub fn read_events(text:str) -> Events fails { std.Malformed } {
+    if text.len() > 1048576 { fail std.Malformed { at:0 } }
+    let parsed = try std.json.Doc.parse(text)
+    let .Ok(doc) = parsed else { fail std.Malformed { at:0 } }
+    let root = doc.root()
+    if !root.is_object() || root.len() != 1 { fail std.Malformed { at:0 } }
+    let .Some(rows) = root.get("events") else { fail std.Malformed { at:0 } }
+    if !rows.is_array() || rows.len() > 512 { fail std.Malformed { at:0 } }
+    let names = Map.new<str,u64>()
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at(i) else { fail std.Malformed { at:i } }
+        let .Some(field) = row.get("name") else { fail std.Malformed { at:i } }
+        let .Some(name) = field.as_str() else { fail std.Malformed { at:i } }
+        if name.is_empty() || !text_ok(name,96) || names.contains(name) { fail std.Malformed { at:i } }
+        names.insert(name,i)
+    }
+    let markers:Vec<Marker> = []
+    let unlocks = Vec.new<Vec<u64>>()
+    for i in 0..rows.len() { unlocks.push([]) }
+    let counts:Vec<u64> = []
+    let queue:Vec<u64> = []
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at(i) else { fail std.Malformed { at:i } }
+        let marker = parse_marker(row,names,i)?
+        counts.push(marker.after.len())
+        if marker.after.is_empty() { queue.push(i) }
+        for parent in marker.after { unlocks[parent].push(i) }
+        markers.push(marker)
+    }
+    // Reject cycles even in disconnected portions of the dependency graph.
+    let cursor:u64 = 0
+    while cursor < queue.len() {
+        for child in unlocks[queue[cursor]] {
+            counts[child] -= 1
+            if counts[child] == 0 { queue.push(child) }
+        }
+        cursor += 1
+    }
+    if cursor != rows.len() { fail std.Malformed { at:cursor } }
+    Events { markers,held:Vec.filled(rows.len(),0),fired:Vec.filled(rows.len(),0) }
+}
+
+// Each call advances one simulation tick. Entry fires immediately for delay
+// zero. Exiting resets dwell time. Only previous ticks unlock prerequisites.
+pub fn event_step(mut events:Events,position:be.core.Vec3) {
+    if events.tick == std.u64.MAX { return }
+    events.tick += 1
+    for i in 0..events.markers.len() {
+        if events.fired[i] != 0 { continue }
+        let rule = events.markers[i]
+        let ready = rule.trigger.is_empty() && position.sub(rule.center).lengthsq() <= rule.radius2
+        for v in rule.volumes { if overlap(v,position) { ready = true; break } }
+        for dep in rule.after {
+            if events.fired[dep] == 0 || events.fired[dep] == events.tick { ready = false; break }
+        }
+        if !ready { events.held[i] = 0; continue }
+        if events.held[i] < rule.delay { events.held[i] += 1; continue }
+        events.fired[i] = events.tick
+        events.completed += 1
+        if !rule.message.is_empty() { events.message = rule.message.clone() }
+    }
+}
+
+test "event markers require consecutive ticks and previous-tick dependencies" {
+    let text = """
+        {"events":[
+          {"name":"end","position":[1,0,0],"radius":1,"after":["left","right"],"message":"Done"},
+          {"name":"left","position":[0,0,0],"radius":1,"delay":2,"message":"Ready"},
+          {"name":"right","position":[0,0,0],"radius":1,"after":["left"]}
+        ]}
+        """
+    let events = read_events(text)?
+    let edge = be.core.Vec3.new(1.0,0.0,0.0)
+    event_step(mut events,edge)
+    event_step(mut events,be.core.Vec3.new(1.1,0.0,0.0))
+    event_step(mut events,edge)
+    event_step(mut events,edge)
+    assert events.completed == 0
+    event_step(mut events,edge)
+    assert events.completed == 1 && events.message == "Ready"
+    event_step(mut events,edge)
+    assert events.completed == 2 && events.message == "Ready"
+    event_step(mut events,edge)
+    assert events.completed == 3 && events.message == "Done"
+    for i in 0..12 { event_step(mut events,edge) }
+    assert events.tick == 19 && events.fired == [7,5,6] && events.completed == 3
+}
+
+test "event markers reject invalid syntax, cycles, duplicate names and out-of-range values" {
+    let bad:Vec<str> = [
+        "false",
+        r#"{"events":[]} garbage"#,
+        r#"{"events":[{"name":"a","radius":0,"position":[0,0,0]}]}"#,
+        r#"{"events":[{"name":"a","radius":1,"position":[0,0,0],"delay":-1}]}"#,
+        r#"{"events":[{"name":"a","radius":1,"position":[0,0,0],"message":true}]}"#,
+        r#"{"events":[{"name":"a","radius":1,"position":[0,0,0],"after":["unknown"]}]}"#,
+        r#"{"events":[{"name":"a","position":[0,0,0],"radius":1},{"name":"a","position":[0,0,0],"radius":1}]}"#,
+        r#"{"events":[{"name":"a","position":[0,0,0],"radius":1,"after":["b"]},{"name":"b","position":[0,0,0],"radius":1,"after":["a"]}]}"#
+    ]
+    for text in bad {
+        let parsed = try read_events(text)
+        assert parsed.is_err()
+    }
+}
+
+test "event markers preserve file order and the last nonempty message" {
+    let text = """
+        {"events":[
+          {"name":"one","position":[0,0,0],"radius":1,"message":"alpha"},
+          {"name":"two","position":[0,0,0],"radius":1,"message":"beta"}
+        ]}
+        """
+    let a = read_events(text)?
+    let b = read_events(text)?
+    event_step(mut a,be.core.Vec3.ZERO)
+    event_step(mut b,be.core.Vec3.ZERO)
+    assert a.fired == b.fired && a.completed == 2 && a.message == "beta" && b.message == "beta"
+}

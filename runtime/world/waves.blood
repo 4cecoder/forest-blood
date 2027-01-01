@@ -1,0 +1,70 @@
+namespace forest.host
+
+// The sea's waves, by the spectrum of Elfouhaily and others, "A unified directional spectrum for long and short wind-driven
+// waves", 1997, which the original's sea (Ceto) uses too. Ceto sums 128 by 128 waves on four grids; here the strongest few stand
+// for all, each with the power of its share of the spectrum.
+
+/// The sea of the original: wind in metres a second, age of the waves, how much faster they go, how much smaller they are, and
+/// the wind's way in degrees.
+const SEA_WIND:f32 = 15.0
+const SEA_AGE:f32 = 0.64
+const SEA_HASTE:f32 = 2.0
+const SEA_SCALE:f32 = 0.2
+const SEA_WAY:f32 = 290.0
+const SEA_PULL:f32 = 9.818286
+pub const WAVES:u64 = 32
+
+fn sea_speed(k:f32) -> f32 { std.f32.sqrt(SEA_PULL*k*(1.0+k*k/(370.0*370.0))) }
+
+// Power of the waves with `k` radians to a metre that run `way` radians off the wind.
+fn sea_power(k:f32,way:f32,wind:f32,age:f32) -> f32 {
+    let kp = SEA_PULL*(age/wind)*(age/wind)
+    let cp = sea_speed(kp)/kp
+    let c = sea_speed(k)/k
+    let z0 = 3.7e-5*wind*wind/SEA_PULL*std.f32.pow(wind/cp,0.9)
+    let drag = 0.41*wind/std.f32.ln(10.0/z0)
+    let peak:f32 = if age < 1.0 { 1.7 } else { 1.7+6.0*std.f32.ln(age) }
+    let sigma = 0.08*(1.0+4.0/(age*age*age))
+    let off = std.f32.sqrt(k/kp)-1.0
+    let old = std.f32.exp(-1.25*(kp/k)*(kp/k))
+    let long = 0.003*std.f32.sqrt(age)*cp/c*old*std.f32.pow(peak,std.f32.exp(-off*off/(2.0*sigma*sigma)))*std.f32.exp(-age/3.1622777*off)
+    let rough = 0.01*(1.0+(if drag < 0.23 { 1.0 } else { 3.0 })*std.f32.ln(drag/0.23))
+    let near = k/370.0-1.0
+    let short = 0.5*rough*0.23/c*std.f32.exp(-0.25*near*near)*old
+    let spread = std.f32.tanh(0.17328680+4.0*std.f32.pow(c/cp,2.5)+0.13*drag/0.23*std.f32.pow(0.23/c,2.5))
+    let ahead = be.core.cos(way)
+    if ahead <= 0.0 { return 0.0 }
+    2.0*(long+short)*(1.0+spread*be.core.cos(2.0*way))/(6.2831853*k*k*k*k)*std.f32.sqrt(ahead)
+}
+
+/// The waves drawn, each as its radians to a metre along x and z, its height, and its radians a second.
+pub fn sea_waves() -> [[f32;4];32] {
+    let out:[[f32;4];32] = [[0.0,0.0,0.0,0.0];32]
+    // From one and a half times the length of the strongest to where ripples are finer than a hand, in unscaled metres.
+    let low = std.f32.ln(SEA_PULL*(SEA_AGE/SEA_WIND)*(SEA_AGE/SEA_WIND)*0.6)
+    let high = std.f32.ln(6.0)
+    let step = (high-low)/WAVES.to_f32()
+    for i in 0..WAVES {
+        let k = std.f32.exp(low+(i.to_f32()+0.5)*step)
+        // Ways go round in the golden ratio, so that no two neighbours run together.
+        let way = (((i.to_f32()*0.61803399)%1.0)-0.5)*2.4
+        // A wave stands for its slice of lengths and for all ways.
+        let power:f32 = 0.0
+        for j in 0..16 { power += sea_power(k,((j.to_f32()+0.5)/16.0-0.5)*3.1415927,SEA_WIND,SEA_AGE)*3.1415927/16.0 }
+        let tall = std.f32.sqrt(2.0*power*k*k*step)*SEA_SCALE
+        let to = SEA_WAY*0.01745329+way
+        out[i] = [be.core.cos(to)*k/SEA_SCALE,be.core.sin(to)*k/SEA_SCALE,tall,sea_speed(k)*SEA_HASTE]
+    }
+    out
+}
+
+test "the sea has the height that a 15 m/s wind makes, at a fifth of its size" {
+    let sum:f32 = 0.0
+    for w in sea_waves() {
+        assert w[2] >= 0.0 && w[2].is_finite() && w[3] > 0.0
+        sum += w[2]*w[2]*0.5
+    }
+    // Four standard deviations. A full sea has 0.21 U^2/g, 4.8 m, at an age of 0.84; an older one is higher by the ratio squared, 8.3 m.
+    let tall = 4.0*std.f32.sqrt(sum)/SEA_SCALE
+    assert tall > 6.5 && tall < 10.5
+}

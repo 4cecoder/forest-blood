@@ -1,0 +1,80 @@
+namespace forest.rules
+
+// What distance and direction do to a sound: FMOD's panner (FMOD_DSP_PAN).
+
+/// Loudness at a distance. `way` is FMOD_DSP_PAN_3D_ROLLOFF_TYPE: 0 linear squared, 1 linear, 2 inverse, 3 inverse that is
+/// drawn to nothing at the far end, 4 none, where the event's own curve over Distance does it.
+pub fn rolloff(way:u64,near:f32,far:f32,distance:f32) -> f32 {
+    if way >= 4 || distance <= near { return 1.0 }
+    let line = if far > near { std.f32.clamp((far-distance)/(far-near),0.0,1.0) } else { 0.0 }
+    if way == 0 { return line*line }
+    if way == 1 { return line }
+    let inverse = if near > 0.0 { near/std.f32.min(distance,std.f32.max(far,near)) } else { 0.0 }
+    if way == 2 { inverse } else { std.f32.min(inverse,line*line*4.0)*(if line < 0.5 { line*2.0 } else { 1.0 }) }
+}
+
+/// Where a sound lies from the listener.
+@derive(Copy)
+pub struct Bearing { pub distance:f32, pub side:f32, pub degrees:f32, pub height:f32 }
+
+/// `right` is the listener's right hand in the plane. `side` is -1 left to 1 right, `degrees` -180 to 180 from straight ahead.
+pub fn bearing(ear:be.core.Vec3,right:be.core.Vec3,at:be.core.Vec3) -> Bearing {
+    let d = at.sub(ear)
+    let far = d.length()
+    if far < 0.001 { return Bearing { distance:0.0,side:0.0,degrees:0.0,height:0.0 } }
+    let across = d.dot(right)
+    // Ahead is a quarter turn from the right hand.
+    let ahead = d.x*-right.z+d.z*right.x
+    Bearing { distance:far,side:across/far,degrees:be.core.atan2(across,ahead)*57.29578,height:be.core.asin(std.f32.clamp(d.y/far,-1.0,1.0))*57.29578 }
+}
+
+/// The shares of a sound's left and right channel that reach each ear: [left in left, right in left, left in right, right
+/// in right]. `extent` is the angle the sound fills and `flat` how much of it isn't placed at all. Equal power from side to side.
+pub fn ears(side:f32,extent:f32,flat:f32,stereo:bool) -> [f32;4] {
+    let open = std.f32.clamp(std.f32.max(extent/360.0,flat),0.0,1.0)
+    let turn = (std.f32.clamp(side,-1.0,1.0)*(1.0-open)+1.0)*0.7853982
+    let l = be.core.cos(turn)*1.4142135
+    let r = be.core.sin(turn)*1.4142135
+    // FMOD leaves a centred sound at full strength in neither ear: -3 dB each.
+    if !stereo { return [l*0.70710677,0.0,r*0.70710677,0.0] }
+    let own = 0.5+0.5*open
+    let other = 0.5-0.5*open
+    [l*own,l*other,r*other,r*own]
+}
+
+/// dB to a factor. -80 is the mixer's bottom and silent.
+pub fn loudness(dB:f32) -> f32 { if dB <= -80.0 { 0.0 } else { std.f32.pow(10.0,dB/20.0) } }
+
+/// Semitones to a factor of speed, within six octaves.
+pub fn pitch_rate(semitones:f32) -> f32 { std.f32.exp2(std.f32.clamp(semitones,-36.0,36.0)/12.0) }
+
+test "sound falls off as its roll-off says" {
+    assert rolloff(1,10.0,110.0,5.0) == 1.0 && rolloff(1,10.0,110.0,60.0) == 0.5 && rolloff(0,10.0,110.0,60.0) == 0.25 && rolloff(1,10.0,110.0,500.0) == 0.0
+    assert rolloff(2,10.0,110.0,20.0) == 0.5 && rolloff(4,10.0,110.0,5000.0) == 1.0
+    let last:f32 = 1.0
+    for i in 0..120 {
+        let g = rolloff(3,8.0,100.0,i.to_f32())
+        assert g <= last+0.0001
+        last = g
+    }
+    assert last == 0.0
+}
+
+test "left is left, and nothing gets louder by turning" {
+    let right = be.core.Vec3.new(1.0,0.0,0.0)
+    let b = bearing(be.core.Vec3.ZERO,right,be.core.Vec3.new(3.0,0.0,0.0))
+    assert b.distance == 3.0 && b.side == 1.0 && be.core.abs(b.degrees-90.0) < 0.01
+    assert be.core.abs(bearing(be.core.Vec3.ZERO,right,be.core.Vec3.new(0.0,0.0,2.0)).degrees) < 0.01
+    assert be.core.abs(bearing(be.core.Vec3.ZERO,right,be.core.Vec3.new(-2.0,0.0,0.0)).degrees+90.0) < 0.01
+    assert bearing(be.core.Vec3.ZERO,right,be.core.Vec3.new(0.0,5.0,0.0)).height > 89.0
+    for i in 0..21 {
+        let e = ears(i.to_f32()/10.0-1.0,0.0,0.0,false)
+        assert be.core.abs(e[0]*e[0]+e[2]*e[2]-1.0) < 0.001
+    }
+    let l = ears(-1.0,0.0,0.0,false)
+    assert l[0] > 0.999 && be.core.abs(l[2]) < 0.001
+    // Not placed: a stereo sound comes through as it is.
+    let s = ears(-1.0,0.0,1.0,true)
+    assert be.core.abs(s[0]-1.0) < 0.001 && s[1] == 0.0 && be.core.abs(s[3]-1.0) < 0.001
+    assert loudness(0.0) == 1.0 && loudness(-80.0) == 0.0 && be.core.abs(loudness(-6.0)-0.501) < 0.001 && pitch_rate(12.0) == 2.0
+}

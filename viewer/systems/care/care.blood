@@ -1,0 +1,98 @@
+namespace viewer
+
+// The player's body as time passes. The rules are in rules/care; this tells them what the player does and where, and
+// makes what comes of it seen and heard. Falling asleep and being knocked out are in swoon.blood.
+
+/// Other systems set the first three: the weather, buildings that can be slept in, and enemies within 65 units.
+struct Care {
+    rain:bool = false, sheltered:bool = false, enemies:bool = false,
+    /// The stamina as the walking body last had it. Whatever differs from it was spent or given by something else.
+    stamina:f32 = 100.0,
+    cave:bool = false,
+    swoon:Swoon = .None, swooned:f32 = 0.0, resting:f32 = 0.0
+}
+
+fn begin_care(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let mode = forest.host.hardship(g.run.mode)
+    let fresh = forest.rules.first_day(mode,g.run.site)
+    if base == "" { g.vitals = fresh } else {
+        let path = forest.host.care_path(base)
+        g.vitals = forest.host.load_vitals(path) ?? { std.sys.Stdio.eprintln("No body to read in $path; it starts afresh"); fresh }
+    }
+    g.vitals.mode = mode
+    share_body(mut g)
+    forest.host.give_stamina(mut g.session,g.vitals.stamina)
+    g.care.stamina = g.vitals.stamina
+}
+
+// Tell the walking body what this one can do.
+fn share_body(mut g:Game) {
+    let (run,low) = forest.rules.run_gain(g.vitals)
+    forest.host.set_fitness(mut g.session,forest.host.Stamina { most:g.vitals.energy,cost:forest.rules.effort(g.vitals),gain:run,low_gain:low })
+}
+
+// What the walking body did since the last step: both have a stamina, and each may have changed it.
+fn take_walk(mut g:Game) -> forest.host.Strides {
+    let others = g.vitals.stamina-g.care.stamina
+    if others != 0.0 { forest.host.give_stamina(mut g.session,forest.host.stamina(g.session)+others) }
+    g.vitals.stamina = forest.host.stamina(g.session)
+    let s = forest.host.take_strides(mut g.session)
+    g.vitals.fit.ran += s.ran
+    forest.rules.land(mut g.vitals,s.fell,s.aloft)
+    s
+}
+
+fn surroundings(ui:Ui,g:Game,s:forest.host.Strides) -> forest.rules.Around {
+    let feet = forest.host.feet(g.session)
+    let cave = !ui.cards.is_empty() && forest.host.in_cave(ui.cards[0].out,feet)
+    forest.rules.Around { time:g.run.time,rain:g.care.rain,cave,snow:forest.host.in_snow(feet),still:s.still,running:s.running,days:forest.rules.day_share(g.run.time) }
+}
+
+fn step_care(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let strides = take_walk(mut g)
+    let around = surroundings(ui,g,strides)
+    g.care.cave = around.cave
+    let before = g.vitals.stamina
+    if g.care.swoon == .None { forest.rules.live(mut g.vitals,around,dt) }
+    share_body(mut g)
+    // A rush of adrenaline is the one thing in there that gives stamina.
+    if g.vitals.stamina != before { forest.host.give_stamina(mut g.session,g.vitals.stamina) }
+    g.vitals.stamina = std.num.min(g.vitals.stamina,g.vitals.energy)
+    g.care.stamina = g.vitals.stamina
+    let news = forest.rules.take_news(mut g.vitals)
+    if news & (forest.rules.NEWS_HURT | forest.rules.NEWS_POISON) != 0 { play_cue(mut ui,.Hurt) }
+    step_swoon(mut ui,mut g,around,dt)
+}
+
+fn draw_care(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.tasks.Tasks } {
+    let dark = swoon_dark(g.care.swoon,g.care.swooned)
+    if dark > 0.0 { shade_rect(mut ui.t,0,0,ui.w.to_i32(),ui.h.to_i32(),0,dark) }
+}
+
+fn save_care(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    let path = forest.host.care_path(base)
+    if (try forest.host.write_vitals(path,g.vitals)).is_err() { std.sys.Stdio.eprintln("Could not save $path") }
+}
+
+fn trace_care(g:Game) -> str {
+    let v = g.vitals
+    ",\"care\":{\"goal\":${v.goal},\"cold\":${v.chill.cold},\"warm\":${forest.rules.warm(v)},\"frost\":${v.chill.frost},\"blood\":${v.harm.blood},\"armor\":${forest.rules.armor_of(v)},\"battery\":${v.battery},\"days\":${v.rest.days},\"deaths\":${v.harm.deaths},\"cave\":${g.care.cave},\"ran\":${v.fit.ran},\"swoon\":${g.care.swoon != .None},\"sick\":${v.harm.queasy || v.harm.infected}}"
+}
+
+test "stamina spent by a blow reaches the walking body, and a run's reaches the gauges" {
+    let g = Game { session:forest.host.gallery_fixture(),run:Run {},data:"" }
+    g.session.step_seconds = 0.016666667
+    forest.host.start_walking(mut g.session,.Some(0.0))
+    g.vitals.energy = 80.0
+    share_body(mut g)
+    forest.host.give_stamina(mut g.session,70.0)
+    g.vitals.stamina = 70.0
+    g.care.stamina = 70.0
+    forest.rules.spend(mut g.vitals,8.0,0.05)
+    let _ = take_walk(mut g)
+    assert g.vitals.stamina == 62.0 && forest.host.stamina(g.session) == 62.0
+    g.care.stamina = g.vitals.stamina
+    for _ in 0..60 { let _ = forest.host.walk(mut g.session,forest.host.Wish { ahead:1.0,run:true },.Some(0.0)) }
+    let s = take_walk(mut g)
+    assert be.core.abs(g.vitals.stamina-58.5) < 0.01 && be.core.abs(g.vitals.fit.ran-1.0) < 0.001 && s.running
+}

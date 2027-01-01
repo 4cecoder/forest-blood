@@ -1,0 +1,109 @@
+namespace forest.unity
+
+// A Vorbis residue: the fine structure of the spectrum, in partitions that each say which codebooks they use (Vorbis I, 8).
+struct Residue { kind:u64, from:u64, to:u64, size:u64, classes:u64, book:u64, stages:Vec<[u64;8]> } // books one higher; 0 is none
+
+fn read_residue(b:[u8],mut r:Bits,kind:u64,books:[Codebook]) -> Residue fails { std.Malformed } {
+    let out = Residue { kind,from:take_bits(b,mut r,24),to:take_bits(b,mut r,24),size:take_bits(b,mut r,24)+1,
+        classes:take_bits(b,mut r,6)+1,book:take_bits(b,mut r,8),stages:[] }
+    if out.to < out.from || out.book >= books.len() || kind > 2 { fail std.Malformed { at:r.at } }
+    let used:Vec<u64> = []
+    for _ in 0..out.classes {
+        let low = take_bits(b,mut r,3)
+        used.push(low | (if take_bits(b,mut r,1) == 1 { take_bits(b,mut r,5) << 3 } else { 0 }))
+    }
+    for u in used {
+        let s:[u64;8] = [0;8]
+        for k in 0..8 {
+            if (u >> k) & 1 == 0 { continue }
+            let book = take_bits(b,mut r,8)
+            if book >= books.len() || books[book].values.is_empty() || out.size % books[book].dims != 0 { fail std.Malformed { at:r.at } }
+            s[k] = book+1
+        }
+        out.stages.push(s)
+    }
+    out
+}
+
+/// Add the residue to the spectra: one after another in `x`, each `n` long. Channels with `quiet` set have none.
+fn add_residue(d:Residue,books:[Codebook],b:[u8],mut r:Bits,mut x:[f32],n:u64,quiet:[bool],mut kinds:Vec<u8>) {
+    let channels = quiet.len()
+    let heard:u64 = 0
+    for q in quiet { if !q { heard += 1 } }
+    if heard == 0 { return }
+    // Type 2 is one long vector of all channels' values in turn.
+    let woven = d.kind == 2 && channels > 1
+    let rows = if woven { 1 } else { channels }
+    let room = if woven { n*channels } else { n }
+    let from = std.num.min(d.from,room)
+    let to = std.num.min(d.to,room)
+    let parts = (to-from)/d.size
+    if parts == 0 { return }
+    let head:view Codebook = books[d.book]
+    let group = head.dims
+    kinds.clear()
+    kinds.resize_u8(rows*(parts+group),0)
+    for stage in 0..8 {
+        let p:u64 = 0
+        while p < parts {
+            if stage == 0 {
+                for c in 0..rows {
+                    if !woven && quiet[c] { continue }
+                    let word = next_entry(head,b,mut r)
+                    for k in 0..group {
+                        kinds[c*(parts+group)+p+group-1-k] = (word % d.classes).to_u8()
+                        word = word/d.classes
+                    }
+                }
+            }
+            for k in p..std.num.min(p+group,parts) {
+                for c in 0..rows {
+                    if !woven && quiet[c] { continue }
+                    let book = d.stages[kinds[c*(parts+group)+k].to_u64()][stage]
+                    if book == 0 { continue }
+                    let at = from+k*d.size
+                    if woven { add_woven(books[book-1],b,mut r,mut x,n,channels,at,d.size) }
+                    else if d.kind == 0 { add_spread(books[book-1],b,mut r,mut x,c*n+at,d.size) }
+                    else { add_plain(books[book-1],b,mut r,mut x,c*n+at,d.size) }
+                }
+                if ran_out(r) { return }
+            }
+            p += group
+        }
+    }
+}
+
+fn add_plain(c:Codebook,b:[u8],mut r:Bits,mut x:[f32],at:u64,size:u64) {
+    let i = at
+    while i < at+size {
+        let v = next_entry(c,b,mut r)*c.dims
+        for k in 0..c.dims { x[i+k] += c.values[v+k] }
+        i += c.dims
+    }
+}
+
+fn add_spread(c:Codebook,b:[u8],mut r:Bits,mut x:[f32],at:u64,size:u64) {
+    let step = size/c.dims
+    for i in 0..step {
+        let v = next_entry(c,b,mut r)*c.dims
+        for k in 0..c.dims { x[at+i+k*step] += c.values[v+k] }
+    }
+}
+
+fn add_woven(c:Codebook,b:[u8],mut r:Bits,mut x:[f32],n:u64,channels:u64,at:u64,size:u64) {
+    let i = at/channels
+    let side = at%channels
+    let done:u64 = 0
+    while done < size {
+        let v = next_entry(c,b,mut r)*c.dims
+        for k in 0..c.dims {
+            x[side*n+i] += c.values[v+k]
+            side += 1
+            if side == channels {
+                side = 0
+                i += 1
+            }
+        }
+        done += c.dims
+    }
+}

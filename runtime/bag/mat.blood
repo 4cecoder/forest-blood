@@ -1,0 +1,432 @@
+namespace forest.host
+
+// The inventory as the original lays it out: the backpack, the mat and every carried item, from the player's own
+// prefab, camera and lamp in globalgamemanagers.assets, and the sun and words from level 2.
+
+/// One archive, read a piece at a time. `tail` holds everything after the big data, which is where small objects lie.
+struct Store { data:str, name:str, at:forest.unity.Contents, tail:Vec<u8> = [], tail_at:u64 = 0 }
+
+const GAME_ASSETS:str = "globalgamemanagers.assets"
+
+fn read_piece(data:str,name:str,offset:u64,size:u64,lead:u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if size > 268435456 { return .None }
+    let .Ok(fd) = (try std.sys.Fs.open("$data/$name",.ReadNonBlockNoFollow)) else { return .None }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let .Ok(b) = (try std.sys.Fs.read_exact_at(fd,offset,size)) else { return .None }
+    if lead == 0 { return .Some(b) }
+    let out = Vec.filled<u8>(lead,0)
+    out.append_copy(b)
+    .Some(out)
+}
+
+fn open_store(data:str,name:str) -> Option<Store> needs { std.sys.Fs } {
+    let .Some(head) = read_piece(data,name,0,20,0) else { return .None }
+    let .Some(table) = read_piece(data,name,0,forest.unity.contents_size(head),0) else { return .None }
+    let .Ok(at) = (try forest.unity.contents(table)) else { return .None }
+    .Some(Store { data:data.clone(),name:name.clone(),at })
+}
+
+// Keep the small objects in memory: from the first game object to the end.
+fn keep_tail(mut s:Store) needs { std.sys.Fs } {
+    let from = std.u64.MAX
+    let end:u64 = 0
+    for k in s.at.spots.values_view() {
+        if k.class_id == 1 { from = std.num.min(from,k.offset) }
+        end = std.num.max(end,k.offset+k.size)
+    }
+    if from >= end || end-from > 67108864 { return }
+    if read_piece(s.data,s.name,from,end-from,0) is .Some(b) { s.tail = b; s.tail_at = from }
+}
+
+fn class_in(s:Store,id:u64) -> u64 { if s.at.spots.get_view(id) is .Some(k) { k.class_id } else { 0 } }
+
+/// One object behind the blank lead that its decoder expects.
+fn grab(s:Store,id:u64) -> Vec<u8> needs { std.sys.Fs } {
+    let .Some(k) = s.at.spots.lookup(id) else { return [] }
+    if !s.tail.is_empty() && k.offset >= s.tail_at && k.offset+k.size <= s.tail_at+s.tail.len() {
+        let out = Vec.filled<u8>(forest.unity.LEAD,0)
+        let from = k.offset-s.tail_at
+        out.append_copy(s.tail.slice(from,from+k.size))
+        return out
+    }
+    read_piece(s.data,s.name,k.offset,k.size,forest.unity.LEAD) ?? []
+}
+
+const SCENERY:u32 = 0xffffffff
+
+/// A piece of the picture: whose copy it belongs to, and what moves it when a group fans out, outermost first.
+struct Piece { view:u32, mesh:u64, coats:Vec<u64>, lit:u64, place:be.core.Float4x4, movers:Vec<u32> }
+pub struct MatView { pub item:u64, pub craft:bool, pub many:bool, pub most:u64, pub equips:bool, pub fan:u32 = 0xffffffff, weapon:u64 = 0, member:u32 = 0, root:be.core.Float4x4, source:u64 }
+struct Mover { home:be.core.Float4x4, start:be.core.Float4x4, goal:be.core.Float4x4, fan:u32 }
+@derive(Copy)
+struct Sheen { albedo:u32, bump:u32, gloss:u32, metal:bool, color:be.core.Vec3, spec:be.core.Vec3, smooth:f32, bend:f32, su:f32, sv:f32, ou:f32, ov:f32, cut:f32, leaf:bool = false }
+
+pub struct MatScene {
+    store:Store, pieces:Vec<Piece> = [], pub views:Vec<MatView> = [], movers:Vec<Mover> = [], pub order:Vec<u32> = [], pub cog:u32 = 0xffffffff,
+    shapes:Map<u64,forest.unity.Geometry> = Map.new<u64,forest.unity.Geometry>(), sheens:Map<u64,Sheen> = Map.new<u64,Sheen>(),
+    pictures:Vec<MatPicture> = [], picture_of:Map<u64,u32> = Map.new<u64,u32>(), lut:Vec<u32> = [],
+    wide:MatAim, narrow:be.core.Vec3, lamps:Vec<MatGlow> = [], sun:be.core.Vec3, sunlight:be.core.Vec3, gain:f32 = 0.0, kept:Kept = Kept {}, files:Map<u64,Store> = Map.new<u64,Store>(), pub catalog:forest.rules.Catalog
+}
+
+// Everything found on the way down the prefab, before the scripts are matched up.
+struct Walk { kinds:Map<u64,str>, fans:Vec<forest.unity.Fan> = [], view_ids:Map<u64,u32> = Map.new<u64,u32>(), lit:Map<u64,u64> = Map.new<u64,u64>(),
+    worlds:Map<u64,be.core.Float4x4> = Map.new<u64,be.core.Float4x4>(), fan_of:Map<u64,(u32,u32)> = Map.new<u64,(u32,u32)>(), skinned:Vec<(u64,u64)> = [] }
+
+fn script_kind(s:Store,mut w:Walk,b:[u8]) -> str needs { std.sys.Fs } {
+    let .Ok(script) = (try forest.unity.script_of(b)) else { return "" }
+    if script.file != 0 { return "" }
+    if w.kinds.lookup(script.id) is .Some(k) { return k }
+    let name = forest.unity.script_name(grab(s,script.id)) ?? ""
+    w.kinds.insert(script.id,name.clone())
+    name
+}
+
+const MAT_LAYER:u64 = 23
+
+fn walk_tree(mut m:MatScene,mut w:Walk,limb_id:u64,parent:be.core.Float4x4,live:bool,view:u32,movers:Vec<u32>,depth:u64) needs { std.sys.Fs } {
+    if depth > 24 { return }
+    let .Ok(node) = (try forest.unity.limb(grab(m.store,limb_id))) else { return }
+    let .Ok(thing) = (try forest.unity.thing(grab(m.store,node.owner))) else { return }
+    let here = parent.mul(local_matrix(node.place))
+    w.worlds.insert(limb_id,here)
+    w.worlds.insert(node.owner,here)
+    let mine = view
+    let on = live && thing.active
+    let moved = movers.clone()
+    let mesh:u64 = 0
+    for part in thing.parts {
+        let class = class_in(m.store,part.id)
+        if class == 33 && (try forest.unity.mesh_of(grab(m.store,part.id))) is .Ok(r) { mesh = if r.file == 0 { r.id } else { r.id+FOREIGN } }
+        if class != 114 { continue }
+        let b = grab(m.store,part.id)
+        let kind = script_kind(m.store,mut w,b)
+        if kind.ends_with("InventoryItemView") || kind == "ClothingInventoryView" {
+            let .Ok(v) = (try forest.unity.item_view(b)) else { continue }
+            // A flashlight taped to a weapon is a view inside another view. It stays hidden: the prefab turns it off.
+            if view != SCENERY { on = false; continue }
+            mine = m.views.len().to_u32()
+            // The mat's own copies wait switched off in the prefab.
+            on = true
+            w.view_ids.insert(part.id,mine)
+            for (renderer,coat) in v.coats { if coat != 0 { w.lit.insert(renderer,coat) } }
+            m.views.push(MatView { item:v.item,craft:v.craft,many:v.many,most:v.most,equips:v.equips,weapon:if v.weapon.file == 0 { v.weapon.id } else { 0 },root:here,source:node.owner })
+        }
+    }
+    if w.fan_of.lookup(node.owner) is .Some((fan,slot)) {
+        let f = w.fans[fan.to_u64()]
+        let t = forest.unity.Transform { id:"",owner:node.place.owner.clone(),parent:node.place.parent.clone(),
+            rotation:f.turns[slot.to_u64()].clone(),position:f.places[slot.to_u64()].clone(),scale:node.place.scale.clone() }
+        moved.push(m.movers.len().to_u32())
+        m.movers.push(Mover { home:parent,start:local_matrix(node.place),goal:local_matrix(t),fan })
+    }
+    for part in thing.parts {
+        let class = class_in(m.store,part.id)
+        if (class != 23 && class != 137) || thing.layer != MAT_LAYER || !on { continue }
+        let .Ok(r) = (try forest.unity.shown(grab(m.store,part.id),class == 137)) else { continue }
+        if !r.on { continue }
+        let shape = mesh
+        let place = here
+        if class == 137 {
+            // Bones pose the vertices in the world, so nothing is left for a matrix to do.
+            shape = part.id+POSED
+            place = be.core.Float4x4.IDENTITY
+            w.skinned.push((part.id,r.mesh.id))
+        }
+        if shape == 0 { continue }
+        let coats:Vec<u64> = []
+        for c in r.materials { coats.push(if c.file == 0 { c.id } else { 0 }) }
+        m.pieces.push(Piece { view:mine,mesh:shape,coats,lit:w.lit.lookup(part.id) ?? 0,place,movers:moved.clone() })
+    }
+    for child in node.children { walk_tree(mut m,mut w,child.id,here,on,mine,moved,depth+1) }
+}
+
+// Meshes of Unity's own resources, and meshes posed by bones, keep apart from the archive's numbers.
+const FOREIGN:u64 = 1 << 40
+const POSED:u64 = 1 << 41
+const QUAD:u64 = 10210+(1 << 40)
+
+fn quad() -> forest.unity.Geometry {
+    let n:Vec<f64> = [0.0,0.0,-1.0]
+    let t:Vec<f64> = [1.0,0.0,0.0,-1.0]
+    forest.unity.Geometry { positions:[[-0.5,-0.5,0.0],[0.5,0.5,0.0],[0.5,-0.5,0.0],[-0.5,0.5,0.0]],normals:[n.clone(),n.clone(),n.clone(),n],
+        colors:[],uv0:[[0.0,0.0],[1.0,1.0],[1.0,0.0],[0.0,1.0]],uv1:[],uv2:[],uv3:[],tangents:[t.clone(),t.clone(),t.clone(),t],
+        indices:[0,1,2,1,0,3],sections:[forest.unity.Section { first:0,count:6,topology:0 }] }
+}
+
+fn column(p:Vec<f64>,c:u64) -> be.core.Float4 { be.core.Float4 { x:p[c].to_f32(),y:p[4+c].to_f32(),z:p[8+c].to_f32(),w:p[12+c].to_f32() } }
+
+fn pose(mut m:MatScene,w:Walk,renderer:u64,mesh:u64) needs { std.sys.Fs } {
+    let b = grab(m.store,mesh)
+    let .Ok(g) = (try forest.unity.one_mesh(b)) else { return }
+    let .Ok(skin) = (try forest.unity.mesh_skin(b)) else { return }
+    let .Ok(r) = (try forest.unity.shown(grab(m.store,renderer),true)) else { return }
+    if skin.poses.len() != r.bones.len() || skin.weights.len() != g.positions.len() { return }
+    let bones:Vec<be.core.Float4x4> = []
+    for k in 0..r.bones.len() {
+        let p = skin.poses[k]
+        let bind = be.core.Float4x4 { c0:column(p,0),c1:column(p,1),c2:column(p,2),c3:column(p,3) }
+        bones.push((w.worlds.lookup(r.bones[k].id) ?? be.core.Float4x4.IDENTITY).mul(bind))
+    }
+    for i in 0..g.positions.len() {
+        let p = be.core.Vec3.ZERO
+        let n = be.core.Vec3.ZERO
+        let t = be.core.Vec3.ZERO
+        for k in 0..4 {
+            let share = skin.weights[i][k].to_f32()
+            let j = skin.joints[i][k]
+            if share <= 0.0 || j >= bones.len() { continue }
+            p = p.add(bones[j].transform(xyz(g.positions[i])).scale(share))
+            if i < g.normals.len() { n = n.add(bones[j].rotate(xyz(g.normals[i])).scale(share)) }
+            if i < g.tangents.len() { t = t.add(bones[j].rotate(xyz(g.tangents[i])).scale(share)) }
+        }
+        g.positions[i] = [p.x.to_f64(),p.y.to_f64(),p.z.to_f64()]
+        if i < g.normals.len() { g.normals[i] = [n.x.to_f64(),n.y.to_f64(),n.z.to_f64()] }
+        if i < g.tangents.len() { g.tangents[i] = [t.x.to_f64(),t.y.to_f64(),t.z.to_f64(),g.tangents[i][3]] }
+    }
+    m.shapes.insert(renderer+POSED,g)
+}
+
+
+/// Everything about the inventory except its pictures, which load as they come into sight.
+pub fn open_mat(data:str) -> Option<MatScene> needs { std.sys.Fs } {
+    let .Some(store) = open_store(data,GAME_ASSETS) else { return .None }
+    keep_tail(mut store)
+    let w = Walk { kinds:Map.new<u64,str>() }
+    let root:u64 = 0
+    let bag:u64 = 0
+    let items:u64 = 0
+    let book:u64 = 0
+    for id in store.at.spots.keys_view() {
+        let class = class_in(store,id)
+        if class == 1 {
+            if (try forest.unity.thing(grab(store,id))) is .Ok(t) { if t.name == "INVENTORY" && !t.parts.is_empty() { root = t.parts[0].id } }
+        } else if class == 114 {
+            let b = grab(store,id)
+            let kind = script_kind(store,mut w,b)
+            match kind {
+                "PlayerInventory" => { bag = id }
+                "ItemDatabase" => { items = id }
+                "ReceipeDatabase" => { book = id }
+                "inventoryItemSpreadSetup" => {
+                    if (try forest.unity.fan(b)) is .Ok(f) {
+                        if f.sources.len() != f.places.len() || f.sources.len() != f.turns.len() || f.sources.is_empty() { continue }
+                        for k in 0..f.sources.len() {
+                            let moves = if k < f.movers.len() { f.movers[k].id } else { f.sources[k].id }
+                            w.fan_of.insert(moves,(w.fans.len().to_u32(),k.to_u32()))
+                        }
+                        w.fans.push(f)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let .Ok(start) = (try forest.unity.starting(grab(store,bag))) else { return .None }
+    let .Ok(facts) = (try forest.unity.item_facts(grab(store,items))) else { return .None }
+    let .Ok(recipes) = (try forest.unity.recipes(grab(store,book))) else { return .None }
+    if root == 0 { return .None }
+    let none = be.core.Vec3.ZERO
+    let m = MatScene { store,wide:mat_aim(be.core.Float4x4.IDENTITY,0.0),narrow:none,sun:be.core.Vec3.new(0.0,-1.0,0.0),sunlight:none,
+        catalog:forest.rules.Catalog { items:facts,recipes,tips:[],starting:start.items } }
+    // The prefab keeps the whole branch switched off until the key is pressed.
+    let above = be.core.Float4x4.IDENTITY
+    let chain:Vec<u64> = []
+    let at = root
+    for k in 0..16 {
+        let .Ok(n) = (try forest.unity.limb(grab(m.store,at))) else { break }
+        at = n.parent
+        if at == 0 { break }
+        chain.push(at)
+    }
+    while (try chain.pop()).ok() is .Some(id) {
+        if (try forest.unity.limb(grab(m.store,id))) is .Ok(n) { above = above.mul(local_matrix(n.place)) }
+    }
+    let .Ok(top) = (try forest.unity.limb(grab(m.store,root))) else { return .None }
+    let here = above.mul(local_matrix(top.place))
+    for child in top.children { walk_tree(mut m,mut w,child.id,here,true,SCENERY,[],0) }
+    for k in 0..w.fans.len() {
+        for j in 0..w.fans[k].sources.len() {
+            for v in mut m.views { if v.source == w.fans[k].sources[j].id { v.fan = k.to_u32(); v.member = j.to_u32() } }
+        }
+    }
+    for (renderer,mesh) in w.skinned { pose(mut m,w,renderer,mesh) }
+    m.shapes.insert(QUAD,quad())
+    for r in start.views { if w.view_ids.lookup(r.id) is .Some(v) { m.order.push(v) } }
+    for r in (forest.unity.cog_views(grab(m.store,start.cog.id)) ?? []) { if w.view_ids.lookup(r.id) is .Some(v) { m.order.push(v) } }
+    find_cog(mut m,w,start.cog.id)
+    if !find_eye(mut m,w) { return .None }
+    if m.store.at.spots.contains(LUT_TEXTURE) { m.lut = lut_of(m.store) }
+    read_level(data,mut m)
+    .Some(m)
+}
+
+// The gear waits with its renderer off until the things on the mat make something.
+fn find_cog(mut m:MatScene,w:Walk,cog:u64) needs { std.sys.Fs } {
+    let .Ok(owner) = (try forest.unity.owner_of(grab(m.store,cog))) else { return }
+    for id in m.store.at.spots.keys_view().to_vec() {
+        if class_in(m.store,id) != 1 { continue }
+        let .Ok(t) = (try forest.unity.thing(grab(m.store,id))) else { continue }
+        if t.name != "_CogRotating" { continue }
+        let .Some(place) = w.worlds.lookup(id) else { continue }
+        let mesh:u64 = 0
+        let coats:Vec<u64> = []
+        for p in t.parts {
+            let class = class_in(m.store,p.id)
+            if class == 33 && (try forest.unity.mesh_of(grab(m.store,p.id))) is .Ok(r) { mesh = r.id }
+            if class == 23 && (try forest.unity.shown(grab(m.store,p.id),false)) is .Ok(r) { for c in r.materials { coats.push(c.id) } }
+        }
+        m.cog = m.views.len().to_u32()
+        m.views.push(MatView { item:0,craft:true,many:false,most:1,equips:false,root:place,source:owner })
+        m.pieces.push(Piece { view:m.cog,mesh,coats,lit:0,place,movers:[] })
+        return
+    }
+}
+
+fn find_eye(mut m:MatScene,w:Walk) -> bool needs { std.sys.Fs } {
+    let found = false
+    for id in m.store.at.spots.keys_view().to_vec() {
+        let class = class_in(m.store,id)
+        if class == 20 || class == 108 {
+            let b = grab(m.store,id)
+            let .Ok(owner) = (try forest.unity.owner_of(b)) else { continue }
+            let .Some(place) = w.worlds.lookup(owner) else { continue }
+            if class == 20 {
+                let .Ok(angle) = (try forest.unity.camera_angle(b)) else { continue }
+                m.wide = mat_aim(place,angle)
+                found = true
+            } else if m.lamps.is_empty() {
+                let .Ok(l) = (try forest.unity.one_lamp(b)) else { continue }
+                let c = xyz(l.color).scale(l.intensity.to_f32())
+                m.lamps.push(MatGlow { at:place.transform(be.core.Vec3.ZERO),aim:be.core.Vec3.ZERO,color:be.core.Vec3.new(linear(c.x),linear(c.y),linear(c.z)),
+                    range:l.range.to_f32(),spot:false,shadow:false,edge:0.0 })
+            }
+        } else if class == 1 {
+            let .Some(place) = w.worlds.lookup(id) else { continue }
+            let .Ok(t) = (try forest.unity.thing(grab(m.store,id))) else { continue }
+            if t.name == "CameraPos 5:4" { m.narrow = place.transform(be.core.Vec3.ZERO) }
+        }
+    }
+    found
+}
+
+// The sun as the level keeps it, and the words of the interface.
+fn read_level(data:str,mut m:MatScene) needs { std.sys.Fs } {
+    let .Some(s) = open_store(data,"level2") else { return }
+    for id in s.at.spots.keys_view() {
+        let .Some(k) = s.at.spots.get_view(id) else { continue }
+        if k.class_id == 108 {
+            let b = grab(s,id)
+            let .Ok(l) = (try forest.unity.one_lamp(b)) else { continue }
+            if l.kind != .Directional || l.intensity <= 0.0 { continue }
+            let .Ok(t) = (try forest.unity.thing(grab(s,std.num.parse_u64(l.owner) ?? 0))) else { continue }
+            if t.name != "Sun" { continue }
+            let c = xyz(l.color).scale(l.intensity.to_f32())
+            m.sunlight = be.core.Vec3.new(linear(c.x),linear(c.y),linear(c.z))
+            let place = be.core.Float4x4.IDENTITY
+            let at = t.parts[0].id
+            for i in 0..16 {
+                let .Ok(n) = (try forest.unity.limb(grab(s,at))) else { break }
+                place = local_matrix(n.place).mul(place)
+                at = n.parent
+                if at == 0 { break }
+            }
+            m.sun = mat_unit(place.rotate(be.core.Vec3.new(0.0,0.0,1.0)))
+        }
+        // The interface's one big script, which no other object of the level comes near in both size and content.
+        if k.class_id == 114 && k.size > 30000 && m.catalog.tips.is_empty() { m.catalog.tips = forest.unity.tips(grab(s,id)) }
+    }
+}
+
+// "KDX_Desat", named by the inventory camera's own mat_picture settings (Post_Inventory).
+const LUT_TEXTURE:u64 = 1392
+fn lut_of(s:Store) -> Vec<u32> needs { std.sys.Fs } {
+    let b = grab(s,LUT_TEXTURE)
+    let .Ok(t) = (try forest.unity.one_texture(b)) else { return [] }
+    if t.width != 1024 || t.height != 32 { return [] }
+    read_texels(s.data,b,t) ?? []
+}
+
+/// A mat_picture of the interface. `px` has its top row first.
+pub struct Patch { pub w:u64 = 0, pub h:u64 = 0, pub px:Vec<u32> = [] }
+
+// Links in level 2 count its archives from one.
+const MAT_LEVEL_FILES:[str;5] = ["",GAME_ASSETS,"sharedassets1.assets","sharedassets2.assets","resources.assets"]
+
+fn file_store(mut m:MatScene,file:u64) -> bool needs { std.sys.Fs } {
+    if file == 0 || file >= MAT_LEVEL_FILES.len() { return false }
+    if !m.files.contains(file) {
+        let .Some(s) = open_store(m.store.data,MAT_LEVEL_FILES[file]) else { return false }
+        m.files.insert(file,s)
+    }
+    true
+}
+
+fn whole_patch(mut m:MatScene,file:u64,id:u64) -> Patch needs { std.sys.Fs } {
+    if !file_store(mut m,file) { return Patch {} }
+    let .Some(s) = m.files.get_view(file) else { return Patch {} }
+    let b = grab(s,id)
+    let .Ok(t) = (try forest.unity.one_texture(b)) else { return Patch {} }
+    let .Some(up) = read_texels(m.store.data,b,t) else { return Patch {} }
+    if up.len() != t.width*t.height { return Patch {} }
+    let out = Patch { w:t.width,h:t.height,px:Vec.with_capacity<u32>(up.len()) }
+    for y in 0..t.height { for x in 0..t.width { out.px.push(up[(t.height-1-y)*t.width+x]) } }
+    out
+}
+
+pub fn tip_of(m:MatScene,item:u64) -> Option<u64> {
+    for i in 0..m.catalog.tips.len() { if m.catalog.tips[i].item == item { return .Some(i) } }
+    .None
+}
+/// An item's mat_picture. Empty when it has none.
+pub fn item_patch(mut m:MatScene,item:u64) -> Patch needs { std.sys.Fs } {
+    let .Some(i) = tip_of(m,item) else { return Patch {} }
+    let icon = m.catalog.tips[i].icon
+    whole_patch(mut m,icon.file,icon.id)
+}
+
+/// Pictures cut from one of the interface's atlases in sharedassets1, in the order of `names`.
+pub fn cut_patches(mut m:MatScene,atlas:u64,names:Vec<str>) -> Vec<Patch> needs { std.sys.Fs } {
+    let out:Vec<Patch> = []
+    for n in names { out.push(Patch {}) }
+    if !file_store(mut m,2) { return out }
+    let .Some(s) = m.files.get_view(2) else { return out }
+    let .Ok(a) = (try forest.unity.atlas(grab(s,atlas))) else { return out }
+    let .Ok(coat) = (try forest.unity.coat(grab(s,a.material.id))) else { return out }
+    let .Some(texture) = coat.textures.lookup("_MainTex") else { return out }
+    let sheet = whole_patch(mut m,2,texture.id)
+    for k in 0..names.len() {
+        let .Some(r) = a.sprites.lookup(names[k]) else { continue }
+        if r[0]+r[2] > sheet.w || r[1]+r[3] > sheet.h { continue }
+        let p = Patch { w:r[2],h:r[3],px:[] }
+        for y in r[1]..r[1]+r[3] { for x in r[0]..r[0]+r[2] { p.px.push(sheet.px[y*sheet.w+x]) } }
+        out[k] = p
+    }
+    out
+}
+
+/// A weapon's bars in its tooltip: speed, damage and block, each 0 to 1. None for what isn't a weapon.
+pub fn weapon_bars(m:MatScene,view:u32) -> Option<[f32;3]> needs { std.sys.Fs } {
+    let id = m.views[view.to_u64()].weapon
+    if id == 0 { return .None }
+    let .Ok(v) = (try forest.unity.weapon(grab(m.store,id))) else { return .None }
+    .Some([be.core.saturate(v.speed/12.0),be.core.saturate(v.damage/12.0),be.core.saturate(1.0-v.through)])
+}
+
+/// What an item does when it's swung. None for what isn't a weapon.
+pub fn weapon_of(m:MatScene,item:u64) -> Option<forest.unity.Weapon> needs { std.sys.Fs } {
+    for v in m.views { if v.item == item && v.weapon != 0 { return (try forest.unity.weapon(grab(m.store,v.weapon))).ok() } }
+    .None
+}
+
+fn linear(v:f32) -> f32 { be.core.pow(be.core.max(v,0.0),2.2) }
+
+pub fn read_texels(data:str,b:[u8],t:forest.unity.Texture) -> Option<Vec<u32>> needs { std.sys.Fs } {
+    if t.stream.is_empty() { return (try forest.unity.texels(t,b)).ok() }
+    if !t.stream.ends_with(".resS") || t.stream.contains("/") || t.stream.contains("\\") { return .None }
+    let .Ok(fd) = (try std.sys.Fs.open("$data/${t.stream}",.ReadNonBlockNoFollow)) else { return .None }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    if t.size > 268435456 { return .None }
+    let .Ok(part) = (try std.sys.Fs.read_exact_at(fd,t.offset,t.size)) else { return .None }
+    let near = forest.unity.Texture { width:t.width,height:t.height,format:t.format,mips:t.mips,offset:0,size:t.size,stream:"" }
+    (try forest.unity.texels(near,part)).ok()
+}

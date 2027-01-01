@@ -1,0 +1,141 @@
+namespace forest.host
+
+// What sounds in the open world and where: the level's own sources, its trees, and the ground underfoot. Read with the
+// world; what of it is heard from where the player stands is decided in viewer/systems/sound.
+
+/// When a source is switched on. The original keeps those of the night and of the day under two objects.
+@derive(Copy, Eq)
+pub enum SoundHours { Always, Day, Night }
+
+/// A point has one place, a line two or more. An `area` sounds under the player inside it, and from its edge outside.
+pub struct SoundPlace { pub path:str, pub at:Vec<be.core.Vec3>, pub round:bool = false, pub area:bool = false, pub speed:f32 = 0.0, pub values:Vec<(str,Vec<f32>)> = [], pub hours:SoundHours = .Always }
+
+pub struct SoundPlaces { pub all:Vec<SoundPlace> = [], pub trees:Vec<be.core.Vec3> = [], ground:Vec<u8> = [], side:u64 = 0 }
+
+/// `s` holds the open archives and `c` level 2's objects. Called when the textures are read, as the land's shares say what
+/// the ground is made of.
+fn read_sounds(s:Stock,mut w:Work,c:Cast,names:Map<str,str>,index:forest.unity.ComponentIndex) fails { std.Malformed } {
+    let out = SoundPlaces {}
+    let b:[u8] = s.crates[0].bytes
+    let nights = below(c,"NightTimeSfx")
+    let days = below(c,"DaytimeSfx")
+    for one in index.components {
+        if !one.enabled { continue }
+        let .Some(k) = follow(s,0,one.script) else { continue }
+        let kind = names.lookup("$k/${one.script.path}") ?? ""
+        if kind != "LOD_Trees" && kind != "FMOD_StudioEventEmitter" && kind != "LinearEmitter" && kind != "AreaEmitter" { continue }
+        let .Some(i) = c.owners.lookup(one.owner.path) else { continue }
+        let .Some(at) = s.crates[0].at.lookup(one.id) else { continue }
+        let m = c.matrices[i]
+        let hours:SoundHours = if nights.contains(i) { .Night } else if days.contains(i) { .Day } else { .Always }
+        if hours == .Always && !c.live[i] { continue }
+        let entry = s.crates[0].dir.entries[at]
+        if kind == "LOD_Trees" { out.trees.push(m.transform(be.core.Vec3.ZERO)) }
+        if kind == "FMOD_StudioEventEmitter" {
+            let p = forest.unity.point_sound(b,entry)?
+            // Those that start with their object are on chunks that fly off things when they break.
+            if p.enter && p.path != "" { out.all.push(SoundPlace { path:p.path,at:[m.transform(be.core.Vec3.ZERO)],hours }) }
+        }
+        if kind == "LinearEmitter" {
+            let l = forest.unity.line_sound(b,entry)?
+            let points:Vec<be.core.Vec3> = []
+            for p in l.at { points.push(m.transform(be.core.Vec3.new(p[0],p[1],p[2]))) }
+            if points.len() > 0 { out.all.push(SoundPlace { path:l.path,at:points,round:l.round,speed:l.speed,values:l.values,hours }) }
+        }
+        if kind == "AreaEmitter" {
+            let a = forest.unity.area_sound(b,entry)?
+            let points:Vec<be.core.Vec3> = []
+            for p in a.at { points.push(m.transform(be.core.Vec3.new(p[0],0.0,p[1]))) }
+            if points.len() > 2 { out.all.push(SoundPlace { path:a.path,at:points,round:true,area:true,speed:a.speed,hours }) }
+        }
+    }
+    w.out.sounds = out
+}
+
+/// What the land is covered with, which is heard underfoot. Call it once the pictures are there.
+fn read_ground(mut o:Outdoors) {
+    let l:view Land = o.land
+    if l.shares[0] >= 0 && l.shares[1] >= 0 {
+        let (ground,side) = prominent(o.sheets[l.shares[0].to_u64()],o.sheets[l.shares[1].to_u64()])
+        o.sounds.ground = ground
+        o.sounds.side = side
+    }
+}
+
+/// Everything under the object with this name, itself included, as transforms' numbers.
+fn below(c:Cast,name:str) -> Set<u64> {
+    let out = Set.new<u64>()
+    let .Some(owner) = named(c.scene,name) else { return out }
+    let .Some(first) = c.owners.lookup(owner) else { return out }
+    let open:Vec<u64> = [first]
+    while (try open.pop()) is .Ok(i) {
+        if !out.insert(i) { continue }
+        for k in c.children.lookup(c.scene.transforms[i].id) ?? [] { open.push(k) }
+    }
+    out
+}
+
+/// The layer that covers most of each texel of the land's two pictures of shares, four layers each.
+fn prominent(a:Sheet,b:Sheet) -> (Vec<u8>,u64) {
+    let side = a.w
+    if a.blocks != 0 || b.blocks != 0 || side == 0 || a.h != side || b.w != side || b.h != side || a.bytes.len() < side*side*4 || b.bytes.len() < side*side*4 { return ([],0) }
+    let out = Vec.with_capacity<u8>(side*side)
+    for i in 0..side*side {
+        let best:u8 = 0
+        let most:u8 = 0
+        for k in 0..8 {
+            let v = if k < 4 { a.bytes[i*4+k] } else { b.bytes[i*4+k-4] }
+            if v > most {
+                most = v
+                best = k.to_u8()
+            }
+        }
+        out.push(best)
+    }
+    (out,side)
+}
+
+/// What the land is made of at a place.
+pub fn ground_kind(p:SoundPlaces,l:Land,x:f32,z:f32) -> forest.rules.Underfoot {
+    let wide = (l.side.to_f32()-1.0)*l.cell
+    if p.side == 0 || wide <= 0.0 { return .Default }
+    let n = p.side.to_f32()
+    let u = std.f32.clamp((x-l.origin.x)/wide*n,0.0,n-1.0).to_u64()
+    let v = std.f32.clamp((z-l.origin.z)/wide*n,0.0,n-1.0).to_u64()
+    forest.rules.ground_of_layer(p.ground[v*p.side+u].to_u64())
+}
+
+/// Should a source be on at this time of day? The time runs in degrees from noon.
+pub fn in_hours(h:SoundHours,time:f32) -> bool {
+    match h { .Always => true, .Day => !(time > NIGHT_FROM && time < NIGHT_TO), .Night => time > NIGHT_FROM && time < NIGHT_TO }
+}
+
+// `Clock.GoDark` and `Clock.GoLight` in the original.
+const NIGHT_FROM:f32 = 88.0
+const NIGHT_TO:f32 = 270.0
+
+/// The hour from 0 to 24 that sounds are given as `time`.
+pub fn hour_of(time:f32) -> f32 {
+    let h = 12.0+time/15.0
+    if h >= 24.0 { h-24.0 } else { h }
+}
+
+test "the strongest layer is the ground, seen from above the right way round" {
+    let a = Sheet { w:2,h:2,blocks:0,mips:1,bytes:[255,0,0,0, 0,200,0,0, 10,0,0,0, 0,0,0,0] }
+    let b = Sheet { w:2,h:2,blocks:0,mips:1,bytes:[0,0,0,0, 0,0,0,0, 200,0,0,0, 0,0,255,0] }
+    let (ground,side) = prominent(a,b)
+    assert ground == [0,1,4,6] && side == 2
+    let p = SoundPlaces { ground,side }
+    let l = Land { side:3,cell:50.0,tall:0.0,origin:be.core.Vec3.new(-50.0,0.0,-50.0),heights:[],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    assert ground_kind(p,l,-20.0,-20.0) == .Default && ground_kind(p,l,20.0,-20.0) == .Mud
+    assert ground_kind(p,l,-20.0,20.0) == .Sand && ground_kind(p,l,999.0,20.0) == .Leaves
+    assert prominent(a,Sheet { w:1,h:1,blocks:0,mips:1,bytes:[0,0,0,0] }).1 == 0
+}
+
+test "crickets by night, birds by day" {
+    assert in_hours(.Night,180.0) && !in_hours(.Night,0.0) && in_hours(.Day,0.0) && !in_hours(.Day,180.0) && in_hours(.Day,300.0) && in_hours(.Always,180.0)
+    assert hour_of(0.0) == 12.0 && hour_of(180.0) == 0.0 && be.core.abs(hour_of(302.0)-8.1333) < 0.001
+}
+
+/// A walk's or a run's speed as footsteps are given it: -1 creeping, 0 walking, 1 running.
+pub fn step_pace(speed:f32) -> f32 { forest.rules.step_speed(speed,CROUCH_SPEED,WALK_SPEED,RUN_SPEED) }

@@ -1,0 +1,14 @@
+{
+  "mod": {
+    "version": 1,
+    "level": 27,
+    "gravity_scale": 0.5,
+    "step_scale": 0.75,
+    "preview": false,
+    "tints": []
+  },
+  "events": [
+    {"name":"ready","position":[0,0,0],"radius":1000000,"message":"Survey started"},
+    {"name":"calibrated","position":[0,0,0],"radius":1000000,"after":["ready"],"delay":58,"message":"Sensors calibrated"}
+  ]
+}

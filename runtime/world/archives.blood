@@ -1,0 +1,80 @@
+namespace forest.host
+
+// The archives of the installation that the world needs, open at once, and the objects in them.
+
+/// An open archive with its objects by path ID. Level 2 alone has a quarter of a million.
+struct Crate { name:str, bytes:Vec<u8>, dir:forest.unity.Directory, links:Map<u64,str>, at:Map<str,u64> }
+
+fn open_crate(data:str,name:str) -> Option<Crate> needs { std.sys.Fs } {
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("$data/$name",536870912)) else { return .None }
+    let bytes = b.into_vec()
+    let .Ok(dir) = (try forest.unity.serialized(bytes)) else { return .None }
+    let .Ok(tables) = (try forest.unity.dependencies(bytes)) else { return .None }
+    let links = Map.new<u64,str>()
+    for e in tables.externals { links.insert(e.file,e.path.clone()) }
+    let at = Map.new<str,u64>()
+    for i in 0..dir.entries.len() { at.insert(dir.entries[i].name.clone(),i) }
+    .Some(Crate { name:name.clone(),bytes,dir,links,at })
+}
+
+struct Stock { crates:Vec<Crate>, names:Map<str,u64> }
+
+fn follow(s:Stock,from:u64,l:forest.unity.Link) -> Option<u64> {
+    if l.path == "0" { return .None }
+    if l.file == 0 { return .Some(from) }
+    let .Some(name) = s.crates[from].links.lookup(l.file) else { return .None }
+    s.names.lookup(name)
+}
+
+/// Everything about one archive's objects that placing them needs.
+struct Cast {
+    scene:forest.unity.Scene, matrices:Vec<be.core.Float4x4>, owners:Map<str,u64>, live:Vec<bool>,
+    flags:Map<str,bool>, slots:Map<str,Vec<forest.unity.Link>>, meshes:Map<str,forest.unity.Link>,
+    ids:Map<str,u64>, children:Map<str,Vec<u64>>, stops:Stops
+}
+
+fn cast(b:[u8]) -> Cast fails { std.Malformed } {
+    let scene = forest.unity.scene(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,_) = bind_scene(scene,forest.unity.activation(b)?,matrices)?
+    let meshes = Map.new<str,forest.unity.Link>()
+    for f in scene.filters { if f.owner.file == 0 && f.mesh.path != "0" { meshes.insert(f.owner.path.clone(),f.mesh.clone()) } }
+    let ids = Map.new<str,u64>()
+    let children = Map.new<str,Vec<u64>>()
+    for i in 0..scene.transforms.len() {
+        let t = scene.transforms[i]
+        ids.insert(t.id.clone(),i)
+        if t.parent.path == "0" { continue }
+        let list = children.lookup(t.parent.path) ?? []
+        list.push(i)
+        children.insert(t.parent.path.clone(),list)
+    }
+    Cast { scene,matrices,owners,live,flags:forest.unity.renderer_flags(b)?,slots:forest.unity.material_slots(b)?,meshes,ids,children,stops:read_stops(b)? }
+}
+
+const LEVEL_FILES:[str;5] = ["level2","sharedassets2.assets","globalgamemanagers.assets","resources.assets","sharedassets1.assets"]
+
+/// The models a thing's script names, or its own mesh.
+fn script_names(s:Stock) -> Map<str,str> fails { std.Malformed } {
+    let names = Map.new<str,str>()
+    for k in 0..s.crates.len() {
+        if s.crates[k].name != "globalgamemanagers.assets" { continue }
+        for i in forest.unity.components(s.crates[k].bytes)?.scripts { names.insert("$k/${i.id}",i.class_name.clone()) }
+    }
+    names
+}
+
+fn under(c:Cast,i:u64,root:u64) -> bool {
+    let at = i
+    for _ in 0..64 {
+        if at == root { return true }
+        let .Some(up) = c.ids.lookup(c.scene.transforms[at].parent.path) else { return false }
+        at = up
+    }
+    false
+}
+
+fn named(s:forest.unity.Scene,name:str) -> Option<str> {
+    for e in s.entities { if e.name == name { return .Some(e.id.clone()) } }
+    .None
+}

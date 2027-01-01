@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Play and test Forest Blood without a desktop. Made for AI agents and scripts: every command prints one JSON object.
+
+  tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
+  tools/play smoke              play the standard scenarios side by side and check them
+  tools/play check              types, lint, unit tests and the build, side by side
+  tools/play leaks [NAME...]    do the same things over and over, and fail if memory grows, on the computer or the card
+  tools/play all                check, then smoke
+  tools/play doctor             will the game run on this screen? What is wrong and how to mend it; shows no window
+  tools/play view X Y Z YAW PITCH [FILE.png]   a picture of the world from there on the real graphics card. Y below 0 is
+                                metres over the ground; 9000+N is beside the place of waking at crash site N
+  tools/play live               a real window on the desktop whose code can change while it is played. Then, after every change:
+  tools/play live push          build this folder's code and put it into that window, without ending the game (live status: how
+                                it is). See docs/LIVE.md
+  tools/play compare A.png B.png   how far two pictures differ (0 = same)
+
+Steps for run, in order:
+  KEY          press a key: Return Escape Up Down Left Right space a..z F1 (X key names)
+  hold:KEY:S   hold a key for S seconds          type:TEXT    type letters
+  move:X,Y     put the mouse there               click[:X,Y]  left click
+  look:DX,DY   move the mouse by that much       size:WxH     resize the window
+  goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
+  wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
+  shot:NAME    save a PNG, and the state beside it
+  give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
+  idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
+  mem          memory in use now and at most, in MB
+               (idle: smoke fails above MAX %, 5 if not given; the open world lives on while you stand still)
+
+FOREST_SOUND=file:PATH.wav writes down what would be heard; otherwise games started here are silent.
+
+Options (before the steps): --level N (0 = title), --out DIR, --binary PATH, --install DIR, --saves DIR (kept between
+runs; else a fresh folder), --size WxH, --gl software (don't borrow the desktop's graphics card). Exit code 0 = all well, 1 = something failed, 2 = could not start.
+
+Example: tools/play run until:OPTIONS Return Return Return until:world shot:start hold:w:2 shot:walked
+Needs Xvnc, xdotool and xwd. It never opens a window on your own screen.
+"""
+import fcntl, hashlib, json, math, os, random, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, zlib
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STEAM = os.path.expanduser("~/.local/share/Steam/steamapps/common/The Forest")
+
+
+def read_xwd(raw):
+    """Width, height and RGB rows of a 24- or 32-bit ZPixmap dump."""
+    h = struct.unpack(">25I", raw[:100])
+    size, width, height, lsb, bpp, stride, colors = h[0], h[4], h[5], h[7] == 0, h[11], h[12], h[19]
+    if bpp != 32:
+        raise ValueError(f"{bpp} bits a pixel")
+    at, rows = size + colors * 12, []
+    for y in range(height):
+        line = raw[at + y * stride:at + y * stride + width * 4]
+        rgb = bytearray(width * 3)
+        for k, c in enumerate((2, 1, 0) if lsb else (1, 2, 3)):
+            rgb[k::3] = line[c::4]
+        rows.append(bytes(rgb))
+    return width, height, rows
+
+
+def write_png(path, width, height, rows):
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+    data = zlib.compress(b"".join(b"\0" + r for r in rows), 1)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
+
+
+def read_png(path):
+    """Only the PNGs that write_png makes."""
+    raw = open(path, "rb").read()
+    width, height = struct.unpack(">II", raw[16:24])
+    size = struct.unpack(">I", raw[33:37])[0]
+    return width, height, zlib.decompress(raw[41:41 + size])
+
+
+def measure(rows):
+    """Average brightness, and how many distinct colours a sample has: a blank screen has one."""
+    flat = b"".join(rows[::9])
+    return round(sum(flat[::7]) / max(len(flat[::7]), 1), 1), len({flat[i:i + 3] for i in range(0, len(flat) - 2, 21)})
+
+
+def card_display():
+    """An X server with a graphics card behind it, or "" when this machine has none to lend."""
+    return os.environ.get("DISPLAY") or (":0" if os.path.exists("/tmp/.X11-unix/X0") else "")
+
+
+def view(rest, o):
+    """A picture of the world from one place, with no window and no game started."""
+    place = seat()
+    try:
+        x, y, z, yaw, pitch = (float(v) for v in rest[:5])
+        width, height = (int(v) for v in (o["size"] or "1280x720").split("x"))
+    except ValueError:
+        return {"ok": False, "error": "view needs X Y Z YAW PITCH [FILE.png]", "fatal": True}
+    if not card_display():
+        return {"ok": False, "error": "no X server with a graphics card here"}
+    target = os.path.abspath(rest[5]) if len(rest) > 5 else os.path.join(o["out"], "view.png")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="forest-view-") as tmp:
+        raw = tmp + "/view.ppm"
+        env = dict(os.environ, DISPLAY=card_display(), FOREST_PICTURE=f"{x},{y},{z},{yaw},{pitch},{width},{height},{raw}")
+        r = subprocess.run([o["binary"], o["install"]], env=env, capture_output=True, text=True, timeout=60)
+        if r.returncode or not os.path.exists(raw):
+            return {"ok": False, "error": r.stderr.strip()[-800:]}
+        data = open(raw, "rb").read().split(b"\n", 3)[3]
+    rows = [data[i * width * 3:(i + 1) * width * 3] for i in range(height)]
+    write_png(target, width, height, rows)
+    bright, colors = measure(rows)
+    return {"ok": colors > 1, "view": target, "brightness": bright, "colors": colors, "log": r.stderr.strip().split("\n")}
+
+
+def offer(folder, image, anew=False):
+    """Lay an image where a live game looks for newer code, all at once."""
+    with open(folder + "/next.new", "w") as f:
+        f.write(image + ("\nanew\n" if anew else "\n"))
+    os.replace(folder + "/next.new", folder + "/next")
+
+
+LIVE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "forest-live")
+
+
+def world_print():
+    """A fingerprint of the code that reads the world or draws it on the card. What it made is kept across a swap, so a
+    change here only shows once the game is opened again."""
+    h = hashlib.sha256()
+    for top, _, names in sorted(os.walk(HOME)):
+        if "/." in top or "/blood-publish" in top or "/vendor" in top:
+            continue
+        for name in sorted(names):
+            path = os.path.join(top, name)
+            if name.endswith(".blood"):
+                text = open(path, "rb").read()
+                if any(f"{HOME}/{d}/" in path for d in ("src", "runtime/world", "viewer/systems/world")) or b"gl_Position" in text or b"out vec4" in text:
+                    h.update(path[len(HOME):].encode() + text)
+    return h.hexdigest()[:16]
+
+
+def blood(*args):
+    env = dict(os.environ, BLOOD_JOBS=os.environ.get("BLOOD_JOBS", "6"))
+    return subprocess.run(["nice", os.path.expanduser("~/.blood/bin/blood"), *args], cwd=HOME, env=env, capture_output=True, text=True, timeout=600)
+
+
+def build_image(target):
+    r = blood("build", "viewer.image", "--release", "--emit", "dylib", "--state-type", "viewer.Parked", "-o", target)
+    return "" if r.returncode == 0 else (r.stdout + r.stderr).strip()[-3000:]
+
+
+def live(rest, o):
+    """live: open a window whose code can change under it. live push: build this folder's code and put it in there."""
+    what = rest[0] if rest else "start"
+    state_file = LIVE + "/state.json"
+    os.makedirs(LIVE, mode=0o700, exist_ok=True)
+    state = json.load(open(state_file)) if os.path.exists(state_file) else {"n": 0, "pid": 0, "print": ""}
+    running = state["pid"] and os.path.exists(f"/proc/{state['pid']}") and b"live" in open(f"/proc/{state['pid']}/cmdline", "rb").read()
+    log = LIVE + "/log"
+    if what == "status":
+        return {"ok": True, "running": bool(running), **state, "log": open(log).read().split("\n")[-8:] if os.path.exists(log) else []}
+    if what == "run":
+        return keep_alive(state, o)
+    if what not in ("start", "push") or (what == "push" and not running):
+        return {"ok": False, "error": "no live game is running: tools/play live" if what == "push" else f"live can start, push, status, not {what}", "fatal": True}
+    if what == "start" and running:
+        return {"ok": False, "error": "it runs already; tools/play live push gives it new code", "fatal": True}
+    began = time.time()
+    n, mark = state["n"] + 1, world_print()
+    image = f"{LIVE}/image-{n}.so"
+    wrong = build_image(image)
+    if not wrong and what == "start":
+        r = blood("build", "live.main", "--release", "--export-rt", "-o", LIVE + "/forest-live")
+        wrong = "" if r.returncode == 0 else (r.stdout + r.stderr)[-2000:]
+    if wrong:
+        return {"ok": False, "error": wrong}
+    built = round(time.time() - began, 1)
+    anew = what == "push" and mark != state["print"]
+    state.update(n=n, print=mark)
+    heard = os.path.getsize(log) if what == "push" else 0
+    if what == "start":
+        offer(LIVE, image)
+        env = dict(os.environ, FOREST_LIVE=LIVE, FOREST_LIVE_ROOT=o["install"])
+        env.setdefault("DISPLAY", ":0")
+        env.pop("FOREST_TRACE", None)
+        keeper = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "live", "run"], env=env, cwd=LIVE, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=open(log, "w"), start_new_session=True)
+        state["pid"] = keeper.pid
+    else:
+        offer(LIVE, image, anew)
+    json.dump(state, open(state_file, "w"))
+    for k in range(1, n - 4):
+        if os.path.exists(f"{LIVE}/image-{k}.so"):
+            os.remove(f"{LIVE}/image-{k}.so")
+    # A game under an open menu takes the new code when the menu closes.
+    end = time.time() + (20 if what == "start" else 10)
+    said = ""
+    while time.time() < end and "LIVE running" not in said and "refused" not in said:
+        time.sleep(0.1)
+        said = open(log).read()[heard:]
+    return {"ok": "refused" not in said, "image": n, "build_s": built, "opened_again": anew, "taken": "LIVE running" in said, "said": said.strip().split("\n")[-6:]}
+
+
+def keep_alive(state, o):
+    """Run the live game; when its code crashes, open the last parked game again with the code from before."""
+    good, tries = state["n"] + 1, 0
+    while True:
+        began = time.time()
+        code = subprocess.call([LIVE + "/forest-live"])
+        if code == 0:
+            return {"ok": True}
+        lately = json.load(open(LIVE + "/state.json"))["n"]
+        tries = tries + 1 if time.time() - began < 20 else 0
+        if tries > 3:
+            return {"ok": False, "error": f"it keeps crashing: {code}"}
+        last = lately - 1 if os.path.exists(f"{LIVE}/image-{lately - 1}.so") else max(lately, good)
+        print(f"LIVE crashed with {code}; going on with image {last}", file=sys.stderr, flush=True)
+        offer(LIVE, f"{LIVE}/image-{last}.so")
+        os.environ["FOREST_LIVE_RESUME"] = "1"
+
+
+class Game:
+    def __init__(self, o):
+        self.o, self.lines, self.trace, self.seen = o, [], {}, 0
+        self.tmp = tempfile.mkdtemp(prefix="forest-play-")
+        self.saves = o["saves"] or self.tmp + "/saves"
+        os.makedirs(self.saves, exist_ok=True)
+        os.makedirs(o["out"], exist_ok=True)
+        self.env = dict(os.environ, FOREST_TRACE="1", XDG_DATA_HOME=self.saves)
+        # Nothing is heard on the desktop unless it was asked for. The mix is still made, and the trace tells of it.
+        self.env.setdefault("FOREST_SOUND", "off")
+        self.env.pop("WAYLAND_DISPLAY", None)
+        if o.get("give"):
+            self.env["FOREST_GIVE"] = o["give"]
+        # The hidden screen has no graphics card, so the world is drawn on the desktop's, in a window that is never shown.
+        if o["gl"] != "software" and card_display():
+            self.env["FOREST_GL_DISPLAY"] = card_display()
+        # Never let Xvnc look for a free number (-displayfd): on its way it deletes the socket file of a desktop on :0.
+        for _ in range(20):
+            number = str(random.randrange(200, 30000))
+            if os.path.exists(f"/tmp/.X{number}-lock") or os.path.exists(f"/tmp/.X11-unix/X{number}"):
+                continue
+            self.screen = subprocess.Popen(["Xvnc", ":" + number, "-geometry", "1920x1200", "-depth", "24", "-SecurityTypes", "None", "-localhost",
+                                            "-rfbunixpath", self.tmp + "/s", "-rfbport", "-1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            end = time.time() + 5
+            while time.time() < end and self.screen.poll() is None and not os.path.exists(f"/tmp/.X11-unix/X{number}"):
+                time.sleep(0.01)
+            if self.screen.poll() is None:
+                break
+        else:
+            raise RuntimeError("Xvnc did not start")
+        self.env["DISPLAY"] = ":" + number
+        args = [o["binary"], o["install"]] + ([str(o["level"])] if o["level"] else [])
+        if o.get("image"):
+            args = [o["host"]]
+            self.env.update(FOREST_LIVE=self.tmp + "/live", FOREST_LIVE_ROOT=o["install"])
+            os.makedirs(self.tmp + "/live")
+            offer(self.tmp + "/live", o["image"])
+        self.began = time.time()
+        # A third of the processor, so that tests don't heat the machine or make the desktop stutter.
+        cores = sorted(os.sched_getaffinity(0))
+        few = cores[-max(4, len(cores) // 3):]
+        self.game = subprocess.Popen(args, cwd=self.tmp, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     preexec_fn=lambda: (os.sched_setaffinity(0, few), os.nice(5)))
+        threading.Thread(target=self.listen, daemon=True).start()
+        self.window = ""
+        while time.time() < self.began + 10 and not self.window and self.game.poll() is None:
+            self.window = self.x("search", "--onlyvisible", "--name", "Forest Blood").split("\n")[0]
+            time.sleep(0.02)
+        if not self.window:
+            raise RuntimeError("no window: " + " / ".join(self.lines[-3:]))
+        self.start_ms = round((time.time() - self.began) * 1000)
+        # Without a window manager, focus must be given by hand, and only a window on show takes it.
+        end = time.time() + 3
+        while time.time() < end and self.x("getwindowfocus") != self.window:
+            self.x("windowfocus", self.window)
+            time.sleep(0.02)
+        if o["size"]:
+            self.x("windowsize", "--sync", self.window, *o["size"].split("x"))
+
+    def listen(self):
+        for line in self.game.stderr:
+            line = line.rstrip()
+            if line.startswith("TRACE "):
+                try:
+                    self.trace = json.loads(line[6:])
+                    self.seen += 1
+                except ValueError:
+                    self.lines.append("unreadable " + line)
+            else:
+                self.lines.append(line)
+
+    def x(self, *args):
+        return subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True, timeout=15).stdout.strip()
+
+    def settle(self, was):
+        """Give the game a moment to answer: until it prints a new state, or a third of a second."""
+        end = time.time() + 0.35
+        while time.time() < end and self.seen == was:
+            time.sleep(0.01)
+        time.sleep(0.03)
+
+    def cpu(self):
+        f = open(f"/proc/{self.game.pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+    def step(self, s):
+        """Do one step. Returns what to report, or raises AssertionError."""
+        verb, _, rest = s.partition(":")
+        was = self.seen
+        if verb == "wait":
+            time.sleep(float(rest))
+        elif verb == "until":
+            end = time.time() + 20
+            while rest not in json.dumps(self.trace):
+                assert time.time() < end, f"never saw {rest!r}; state is {json.dumps(self.trace)[:300]}"
+                assert self.game.poll() is None, "the game ended"
+                time.sleep(0.02)
+        elif verb == "expect":
+            assert rest in json.dumps(self.trace), f"expected {rest!r}; state is {json.dumps(self.trace)[:300]}"
+        elif verb == "hold":
+            key, _, secs = rest.partition(":")
+            self.x("keydown", key)
+            time.sleep(float(secs or 1))
+            self.x("keyup", key)
+            self.settle(self.seen)
+        elif verb == "type":
+            self.x("type", rest)
+            self.settle(was)
+        elif verb in ("move", "click"):
+            if rest:
+                self.x("mousemove", "--window", self.window, *rest.split(","))
+            if verb == "click":
+                time.sleep(0.05)
+                self.x("click", "1")
+            self.settle(was)
+        elif verb == "look":
+            self.x("mousemove_relative", "--", *rest.split(","))
+            self.settle(was)
+        elif verb == "goto":
+            self.walk_to(int(rest))
+        elif verb == "size":
+            self.x("windowsize", "--sync", self.window, *rest.split("x"))
+            self.settle(was)
+        elif verb == "swap":
+            path, _, anew = rest.partition(",")
+            heard = len(self.lines)
+            began = time.time()
+            offer(self.env["FOREST_LIVE"], os.path.abspath(path), anew == "anew")
+            while not any("LIVE running" in l for l in self.lines[heard:]):
+                assert self.game.poll() is None, "the game ended: " + " / ".join(self.lines[-4:])
+                if any("LIVE refused" in l for l in self.lines[heard:]):
+                    break
+                assert time.time() < began + 30, "no swap; last words: " + " / ".join(self.lines[-4:])
+                time.sleep(0.005)
+            while self.seen == was and time.time() < began + 30:
+                time.sleep(0.005)
+            return {"swap_ms": round((time.time() - began) * 1000), "said": [l for l in self.lines[heard:] if "LIVE" in l]}
+        elif verb == "idle":
+            a = self.cpu()
+            time.sleep(1)
+            return {"idle_cpu_percent": round((self.cpu() - a) * 100, 1), "idle_limit": float(rest or 5)}
+        elif verb == "mem":
+            time.sleep(0.5)
+            assert self.game.poll() is None, "the game ended"
+            return {"memory": self.memory()}
+        elif verb == "shot":
+            raw = subprocess.run(["xwd", "-silent", "-id", self.window], env=self.env, capture_output=True, timeout=15).stdout
+            width, height, rows = read_xwd(raw)
+            path = os.path.join(self.o["out"], (rest or "shot") + ".png")
+            write_png(path, width, height, rows)
+            bright, colors = measure(rows)
+            return {"shot": path, "size": [width, height], "brightness": bright, "colors": colors, "state": self.trace}
+        else:
+            self.x("key", "--clearmodifiers", s)
+            self.settle(was)
+        return None
+
+    def memory(self):
+        """Megabytes in use now: the game's own, and on the graphics card (None where the driver doesn't say)."""
+        own = int(re.search(r"RssAnon:\s+(\d+)", open(f"/proc/{self.game.pid}/status").read()).group(1)) // 1024
+        card = None
+        if shutil.which("nvidia-smi"):
+            said = subprocess.run(["nvidia-smi", "-q", "-x"], capture_output=True, text=True, timeout=15).stdout
+            found = re.search(rf"<pid>{self.game.pid}</pid>.*?<used_memory>(\d+) MiB", said, re.S)
+            card = int(found.group(1)) if found else None
+        return {"own": own, "card": card}
+
+    def walk_to(self, item):
+        """Turn and walk in short goes, looking again after each, until the item is the one in reach. Steps aside when stuck."""
+        last, side = None, "a"
+        for _ in range(20):
+            things = self.trace.get("things", {})
+            if things.get("focus") == item:
+                return
+            spot = next((n for n in things.get("near", []) if n[0] == item), None)
+            assert spot, f"item {item} is not among the nearest: {things}"
+            x, y, z = (a - b for a, b in zip(spot[1:], self.trace["position"]))
+            turn = (math.atan2(x, z) - self.trace["yaw"] + math.pi) % math.tau - math.pi
+            away = math.hypot(x, z)
+            tilt = math.atan2(y, away) - self.trace["pitch"]
+            was = self.seen
+            # Radians to a pixel of the mouse, as the game turns with its first settings.
+            self.x("mousemove_relative", "--", str(round(turn / 0.01418)), str(round(-tilt / 0.01134)))
+            self.settle(was)
+            if away > 1 and last and math.dist(last, self.trace["position"]) < 0.25:
+                self.step(f"hold:{side}:0.25")
+                side = "d" if side == "a" else "a"
+            last = self.trace["position"]
+            if away > 1:
+                self.step(f"hold:w:{min(max((away - 1) / 5, 0.1), 0.8):.2f}")
+            # The state is told four times a second.
+            time.sleep(0.3)
+        raise AssertionError(f"could not reach item {item}: {self.trace}")
+
+    def close(self):
+        running = self.game.poll() is None
+        peak = 0
+        if running:
+            found = re.search(r"VmHWM:\s+(\d+)", open(f"/proc/{self.game.pid}/status").read())
+            peak = int(found.group(1)) // 1024 if found else 0
+            self.game.terminate()
+        code = self.game.wait(timeout=10)
+        self.screen.terminate()
+        self.screen.wait(timeout=10)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        return running, code, peak
+
+
+def play(steps, o):
+    out = {"ok": True, "steps": []}
+    given = ",".join(s[5:] for s in steps if s.startswith("give:"))
+    o, steps = dict(o, give=given), [s for s in steps if not s.startswith("give:")]
+    place = seat()
+    try:
+        g = Game(o)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "error": f"could not start: {e}", "fatal": True}
+    out["window_ms"] = g.start_ms
+    for i, s in enumerate(steps):
+        try:
+            got = g.step(s)
+        except (AssertionError, OSError, ValueError, subprocess.SubprocessError, struct.error) as e:
+            out.update(ok=False, failed_step=f"{i + 1}: {s}", error=str(e))
+            break
+        except BaseException:
+            g.close()
+            raise
+        if got:
+            out["steps"].append(dict(step=s, **got))
+    out["state"] = g.trace
+    running, code, peak = g.close()
+    out.update(log=g.lines[-40:], still_running=running, peak_mb=peak)
+    if not running:
+        out["exit_code"] = code
+        if code != 0:
+            out["ok"] = False
+            out.setdefault("error", f"the game ended with code {code}")
+    return out
+
+
+def seat(count=2):
+    """Wait for one of a few places, shared by everybody on this machine: a game takes about 3 GB and a share of the card."""
+    files = [open(os.path.join(tempfile.gettempdir(), f"forest-play-seat-{os.getuid()}-{k}"), "w") for k in range(count)]
+    while True:
+        for f in files:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except OSError:
+                pass
+        time.sleep(0.3)
+
+
+# Name -> steps. Each starts from a fresh save folder unless it makes its own saves.
+NEW = ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "Return", "until:world"]
+PEAK_MB = 3500  # the whole game's limit
+SMOKE = {
+    "title": ["until:SINGLE PLAYER", "wait:2.5", "shot:title", "idle", "Up", "expect:\"selected\": \"EXIT TO DESKTOP\"", "expect:\"cue\": \"Hover\"", "expect:\"ready\": true", "expect:\"playing\": ", "Down", "expect:\"selected\": \"SINGLE PLAYER\"",
+              "Escape", "expect:\"selected\": \"EXIT TO DESKTOP\""],
+    "single": ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "shot:difficulty", "Escape", "until:NEW GAME", "Down", "Return", "until:SLOT 5",
+               "shot:slots-empty", "Escape", "until:NEW GAME", "Escape", "until:MULTIPLAYER"],
+    "multi": ["until:SINGLE PLAYER", "Down", "Return", "until:HOST GAME", "shot:multiplayer", "Down", "Return", "until:NETWORK", "Escape", "until:HOST GAME", "Return",
+              "until:NEW GAME", "Return", "until:PEACEFUL", "Escape", "until:NEW GAME", "Escape", "until:HOST GAME"],
+    "options": ["until:SINGLE PLAYER", "Down", "Down", "Return", "until:RESOLUTION", "shot:options", "Right", "Return", "until:GRASS", "Right", "Return", "until:SHOW HUD",
+                "Right", "Return", "until:INVERT", "Right", "Return", "until:SAVE", "Escape", "until:MULTIPLAYER"],
+    "game": NEW + ["shot:start", "idle:15", "b", "wait:1", "shot:book", "idle", "b", "wait:0.5", "i", "wait:1", "shot:bag", "idle", "i", "wait:0.5", "Escape", "until:EXIT TO MAIN MENU", "shot:pause", "idle", "Escape", "until:world", "expect:\"cue\": \"Back\"", "hold:w:2", "until:\"ground\": \"", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return",
+                   "until:RESOLUTION", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:MULTIPLAYER", "expect:SINGLE PLAYER"],
+    "things": NEW + ["goto:80", "shot:axe", "e", 'until:"taken": 1', "goto:110", "hold:e:0.2", "wait:0.4", 'expect:"taken": 1', "hold:e:0.9", 'until:"taken": 2', "c", "until:SLOT 1", "Return", "until:world", "wait:1",
+                     "Escape", "until:EXIT TO MAIN MENU", "shot:leave"],
+    # Day one's body; it's saved tired, and comes back as it was saved. Then the mode without needs.
+    "care": NEW + ["expect:\"health\": 28.0", "until:\"energy\": 10.0", "idle:15", "b", "wait:1", "click:850,67", "until:12 1 Stats", "shot:stats", "b", "wait:0.5", "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return",
+                   "until:SINGLE PLAYER", "Return", "until:NEW GAME", "Down", "Return", "until:SLOT 1", "Return", "until:world", "expect:\"energy\": 10.0", "expect:\"health\": 28.0"],
+    # The list of passengers is taken, the to-do page has its new line, and a saved game still does.
+    "story": NEW + ["goto:197", "shot:list", "e", "until:10 Passengers", "expect:new item added to todo list", "wait:0.5", "shot:told", "b", "wait:1", "click:815,66", "until:12 0 Todo", "shot:todo", "b", "wait:0.5", "c", "until:SLOT 1", "Return",
+                    "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:NEW GAME", "Down", "Return", "until:SLOT 1", "Return", "until:world", "expect:10 Passengers", "shot:back"],
+    "creative": ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "Up", "until:\"selected\": \"BACK\"", "Up", "until:\"selected\": \"CREATIVE\"", "Return", "until:world", "wait:3", "expect:\"health\": 100.0", "expect:\"energy\": 100.0", "expect:\"fullness\": 1.0"],
+    # A fire from the book: placed, filled, lit, fed and cooked on; a plan cancelled, one broken up; saved, and there again.
+    "building": ["give:57:20,34:40,35:1,78:20"] + NEW + ["wait:1", "hold:w:4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "Escape", "until:\"placing\": null",
+                 "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "look:0,60", "wait:0.5", "hold:r:0.5", "shot:ghost", "expect:\"clear\": true", "e", "until:plan 60",
+                 "e", "e", "e", "until:\"given\": 3", "shot:plan"] + ["e"] * 6 + ["until:use 60", "hold:e:0.9", "until:\"lit\": 1", "expect:\"warm\": true", "shot:fire", "c", "r", "wait:0.3", "c", "wait:0.3", "shot:cooking",
+                 "look:900,0", "wait:0.4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "e", "until:\"stands\": 2", "until:plan 60", "e", "hold:c:0.9", "until:\"stands\": 1",
+                 "look:0,-100", "c", "until:SLOT 2", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 2",
+                 "wait:0.5", "Return", "until:\"lit\": 1", "expect:\"stands\": 1", "shot:loaded"],
+    "resize": ["until:SINGLE PLAYER", "size:1600x900", "wait:3", "shot:wide", "size:800x600", "wait:3", "shot:small", "size:1920x1080", "wait:3", "shot:large"],
+}
+
+
+def smoke(o):
+    def one(item):
+        name, steps = item
+        mine = dict(o, out=os.path.join(o["out"], name))
+        r = play(steps, mine)
+        if r.get("peak_mb", 0) > PEAK_MB:
+            r.update(ok=False, error=f"too much memory: {r['peak_mb']} MB, more than {PEAK_MB}")
+        for s in r.get("steps", []):
+            if s.get("idle_cpu_percent", 0) > s.get("idle_limit", 5):
+                r.update(ok=False, error=f"busy while idle: {s['idle_cpu_percent']}% CPU")
+            if s.get("colors", 99) < 8:
+                r.update(ok=False, error=f"blank picture: {s['shot']}")
+        return name, r
+    # Two at once, or the machine runs hot: each game may use many threads while it loads.
+    with ThreadPoolExecutor(2) as pool:
+        runs = dict(pool.map(one, SMOKE.items()))
+    bad = {n: {k: r.get(k) for k in ("failed_step", "error", "log")} for n, r in runs.items() if not r["ok"]}
+    numbers = {n: {"window_ms": r.get("window_ms"), "peak_mb": r.get("peak_mb"), "idle": [s["idle_cpu_percent"] for s in r.get("steps", []) if "idle_cpu_percent" in s],
+                   "shots": [s["shot"] for s in r.get("steps", []) if "shot" in s]} for n, r in runs.items()}
+    return {"ok": not bad, "passed": len(runs) - len(bad), "failed": bad, "runs": numbers}
+
+
+# What is done over and over: the way there, one round, how many rounds, and how many megabytes a round may add.
+# The first round fills caches, so growth counts from its end.
+HOME_AGAIN = ["Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:MULTIPLAYER"]
+LEAKS = {
+    "loading": (["until:SINGLE PLAYER"], NEW + HOME_AGAIN, 4, 20),
+    "menus": (["until:SINGLE PLAYER"], ["Return", "until:NEW GAME", "Return", "until:PEACEFUL", "Escape", "until:NEW GAME", "Escape", "until:MULTIPLAYER", "Down", "Down", "Return", "until:RESOLUTION",
+                                        "Escape", "until:MULTIPLAYER"], 8, 1),
+    "sizes": (["until:SINGLE PLAYER"], ["size:1600x900", "wait:0.4", "size:800x600", "wait:0.4", "size:1280x720", "wait:0.4"], 8, 1),
+    "screens": (NEW, ["b", "wait:0.5", "b", "wait:0.3", "i", "wait:0.5", "i", "wait:0.3", "Escape", "until:EXIT TO MAIN MENU", "Escape", "until:world"], 8, 2),
+    "walking": (NEW, ["hold:w:1.5", "look:400,0", "hold:w:1.5", "look:400,0"], 7, 2),
+}
+
+
+def leaks(o, names):
+    def one(name):
+        way, lap, laps, most = LEAKS[name]
+        steps = list(way)
+        for _ in range(laps):
+            steps += lap + ["mem"]
+        r = play(steps, dict(o, out=os.path.join(o["out"], "leak-" + name)))
+        seen = [s["memory"] for s in r.get("steps", []) if "memory" in s]
+        out = {"ok": r["ok"] and len(seen) == laps, "error": r.get("error"), "failed_step": r.get("failed_step"), "may_add_mb": most}
+        for kind in ("own", "card"):
+            mb = [m[kind] for m in seen if m[kind] is not None]
+            out[kind] = mb
+            if len(mb) > 2:
+                # Half the later rounds against the other half: one late cache isn't a leak, steady growth is.
+                rest = mb[1:]
+                half = len(rest) // 2
+                grown = (sum(rest[-half:]) - sum(rest[:half])) / half / (len(rest) - half)
+                out[kind + "_mb_a_round"] = round(grown, 1)
+                if grown > most:
+                    out.update(ok=False, error=f"{kind} memory grows by {grown:.1f} MB a round")
+        return name, out
+    unknown = [n for n in names if n not in LEAKS]
+    if unknown:
+        return {"ok": False, "error": f"no such leak test: {unknown}; there are {list(LEAKS)}"}
+    with ThreadPoolExecutor(2) as pool:
+        runs = dict(pool.map(one, names or LEAKS))
+    return {"ok": all(r["ok"] for r in runs.values()), "runs": runs}
+
+
+def check(_):
+    env = dict(os.environ)
+    env.setdefault("BLOOD_JOBS", "6")  # of each of the three side by side: more only makes heat
+    clang = "/usr/lib/llvm/22/bin/clang"
+    if os.path.exists(clang):
+        env.setdefault("BLOOD_CC", clang)
+        env.setdefault("CLANG_NO_DEFAULT_CONFIG", "1")
+    jobs = {"test": ["test", "--engine", "native"], "lint": ["lint"], "build": ["build", "viewer.main", "--release", "-o", HOME + "/forest-view"]}
+
+    def one(item):
+        name, args = item
+        began = time.time()
+        r = subprocess.run(["nice", "-n", "5", HOME + "/tools/inspector.sh", *args], env=env, capture_output=True, text=True)
+        text = (r.stdout + r.stderr).splitlines()
+        wrong = [l[:300] for l in text if re.search(r"rejected|^error|^fail| error | warning lint|refused=[1-9]", l)][:20]
+        last = next((l for l in reversed(text) if l.strip()), "")
+        ok = r.returncode == 0 and not (name == "lint" and wrong)
+        return name, {"ok": ok, "seconds": round(time.time() - began, 1), "last": last[:200], "errors": [] if ok else wrong}
+    with ThreadPoolExecutor(3) as pool:
+        parts = dict(pool.map(one, jobs.items()))
+    return {"ok": all(p["ok"] for p in parts.values()), **parts}
+
+
+def doctor(o):
+    """The viewer's own preflight on the caller's DISPLAY, and the tools that playing by script needs."""
+    try:
+        args = [o["binary"], "--preflight"] + ([o["install"]] if os.path.isdir(o["install"]) else [])
+        raw = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        out = json.loads(raw.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return {"ok": False, "error": f"no preflight: {e}; build with tools/play check", "fatal": True}
+    missing = [t for t in ("Xvnc", "xdotool", "xwd") if not shutil.which(t)]
+    return {"ok": raw.returncode < 2, "can_play_by_script": not missing, "tools_missing": missing, **out}
+
+
+def compare(a, b):
+    (w, h, x), (w2, h2, y) = read_png(a), read_png(b)
+    if (w, h) != (w2, h2):
+        return {"ok": False, "error": f"sizes differ: {w}x{h} and {w2}x{h2}"}
+    step = 7
+    gaps = [abs(p - q) for p, q in zip(x[::step], y[::step])]
+    return {"ok": True, "mean": round(sum(gaps) / len(gaps), 3), "largest": max(gaps), "changed_percent": round(100 * sum(g > 8 for g in gaps) / len(gaps), 2)}
+
+
+def main():
+    # Stopped from outside, still close the game and its hidden screen on the way out.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    verb, rest = args[0], args[1:]
+    o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + "/forest-view", "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
+    while rest and rest[0].startswith("--"):
+        name = rest[0][2:]
+        if name not in o or len(rest) < 2:
+            print(json.dumps({"ok": False, "error": f"unknown option or missing value: {rest[0]}"}))
+            return 2
+        o[name] = int(rest[1]) if name == "level" else rest[1]
+        rest = rest[2:]
+    for k in ("out", "binary", "install", "saves", "image", "host"):
+        if o[k]:
+            o[k] = os.path.abspath(os.path.expanduser(o[k]))
+    if verb in ("run", "smoke", "leaks", "all"):
+        missing = [t for t in ("Xvnc", "xdotool", "xwd") if not shutil.which(t)]
+        if missing:
+            print(json.dumps({"ok": False, "error": "not installed: " + ", ".join(missing)}))
+            return 2
+    if verb == "run":
+        r = play(rest, o)
+    elif verb == "smoke":
+        r = smoke(o)
+    elif verb == "leaks":
+        r = leaks(o, rest)
+    elif verb == "view":
+        r = view(rest, o)
+    elif verb == "live":
+        r = live(rest, o)
+    elif verb == "doctor":
+        r = doctor(o)
+    elif verb == "check":
+        r = check(o)
+    elif verb == "all":
+        r = check(o)
+        if r["ok"]:
+            r = {"check": r, "smoke": smoke(o)}
+            r["ok"] = r["smoke"]["ok"]
+    elif verb == "compare" and len(rest) == 2:
+        r = compare(*rest)
+    else:
+        r = {"ok": False, "error": f"unknown command {verb!r}; try --help", "fatal": True}
+    print(json.dumps(r, indent=1))
+    return 0 if r["ok"] else 2 if r.get("fatal") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

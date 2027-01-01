@@ -1,0 +1,48 @@
+namespace forest.host
+
+// The sky's pictures, and the stars that uSky draws over it.
+
+fn read_heavens(s:Stock,mut w:Work) fails { std.Malformed } {
+    if s.names.lookup("sharedassets2.assets") is .Some(k) {
+        w.out.scenery.clouds = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:"836" })
+        w.out.scenery.moon = want_sheet(s,mut w,k,forest.unity.Link { file:0,path:"901" })
+    }
+    let .Some(k) = s.names.lookup("resources.assets") else { return }
+    let .Some(i) = s.crates[k].at.lookup("2426") else { return }
+    let e = s.crates[k].dir.entries[i]
+    w.out.scenery.stars = bright_stars(s.crates[k].bytes[e.offset..e.offset+e.size])
+}
+
+/// The text "StarsData": six numbers for each of 9110 stars, x, z, y and a colour. Of those high enough and bright enough, the
+/// place and the colour. None when the list isn't as expected: then there are none to see.
+fn bright_stars(b:[u8]) -> Vec<f32> {
+    let out:Vec<f32> = []
+    let size:u64 = 9110*24
+    // The name and the list's length are in front.
+    if b.len() < size+20 { return out }
+    for i in 0..9110 {
+        let v:[f32;6] = [0.0;6]
+        for k in 0..6 {
+            let at = 20+i*24+k*4
+            v[k] = std.f32.from_bits(b[at].to_u32() | (b[at+1].to_u32() << 8) | (b[at+2].to_u32() << 16) | (b[at+3].to_u32() << 24))
+            if !v[k].is_finite() { return [] }
+        }
+        if v[2] < 0.1 || v[3]*0.22+v[4]*0.707+v[5]*0.071 < 0.017037 { continue }
+        for x in [-v[0],v[2],-v[1],v[3],v[4],v[5]] { out.push(x) }
+    }
+    out
+}
+
+fn put_star(mut b:Vec<u8>,at:u64,x:f32) { let bits = x.to_bits(); for i in 0..4 { b[20+at*4+i] = ((bits >> (8*i).to_u32()) & 255).to_u8() } }
+
+test "only stars that are high and bright are kept" {
+    let b = Vec.filled<u8>(20+9110*24,0)
+    for (star,y,light) in [(1u64,0.5f32,1.0f32),(2u64,0.05f32,1.0f32),(3u64,0.5f32,0.001f32)] {
+        put_star(mut b,star*6,0.25)
+        put_star(mut b,star*6+1,0.75)
+        put_star(mut b,star*6+2,y)
+        for k in 3..6 { put_star(mut b,star*6+k,light) }
+    }
+    assert bright_stars(b) == [-0.25,0.5,-0.75,1.0,1.0,1.0]
+    assert bright_stars([]).is_empty()
+}

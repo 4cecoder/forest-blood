@@ -1,0 +1,75 @@
+namespace forest.host
+
+// The perspective viewer has no texture coordinates, transparency or MSAA.
+// Reuse Blood Engine edge and depth rules but shade only once per triangle.
+fn fill_opaque(mut t:be.raster.Target,a:be.raster.ClipVertex,b:be.raster.ClipVertex,c:be.raster.ClipVertex,color:u32) {
+    let vp = be.raster.Viewport.new(t.w.to_u32(),t.h.to_u32())
+    let .Some(s) = be.raster.build(a,b,c,vp,vp.pixel_rect(),.None,.CounterClockwise,0,be.raster.Options {}) else { return }
+    let box = s.bbox
+    let ty = box.min_y & (-8)
+    while ty < box.max_y {
+        let tx = box.min_x & (-8)
+        while tx < box.max_x {
+            let plane = s.tile_plane(tx,ty)
+            let y = std.num.max(ty,box.min_y)
+            let stop_x = std.num.min(tx+8,box.max_x)
+            let stop_y = std.num.min(ty+8,box.max_y)
+            while y < stop_y {
+                let x = std.num.max(tx,box.min_x)
+                while x < stop_x {
+                    if s.edges.inside(x,y,128,128) {
+                        let idx = (y*t.w+x).to_u64()
+                        let z = be.core.clamp(plane.at((x-tx).to_f32()+0.5,(y-ty).to_f32()+0.5),s.z_lo,s.z_hi)
+                        if z < t.depth[idx] {
+                            t.color[idx] = color
+                            t.depth[idx] = z
+                            t.stats.pixels_shaded += 1
+                        }
+                    }
+                    x += 1
+                }
+                y += 1
+            }
+            tx += 8
+        }
+        ty += 8
+    }
+}
+
+fn opaque(mut t:be.raster.Target,a:LensPoint,b:LensPoint,c:LensPoint,near:f32,uni:Vec<f32>) {
+    tinted(mut t,a,b,c,near,uni,be.core.Vec3.splat(-1.0))
+}
+
+fn tinted(mut t:be.raster.Target,a:LensPoint,b:LensPoint,c:LensPoint,near:f32,uni:Vec<f32>,tint:be.core.Vec3) {
+    let rgb = if tint.x < 0.0 { clay([],uni) } else { be.raster.Rgba { r:tint.x*uni[0],g:tint.y*uni[0],b:tint.z*uni[0],a:1.0 } }
+    let color = be.raster.blend_px_fused(.Opaque,rgb,0)
+    if (a.code | b.code | c.code) == 0 {
+        fill_opaque(mut t,vertex(a,near),vertex(b,near),vertex(c,near),color)
+    } else {
+        let poly = be.raster.clip_triangle(vertex(a,near),vertex(b,near),vertex(c,near),0,false)
+        if poly.len() < 3 { return }
+        for i in 2..poly.len() { fill_opaque(mut t,poly[0],poly[i-1],poly[i],color) }
+    }
+}
+
+test "opaque depth and colour agree with Blood Engine for clipping, shared edges and overdraw" {
+    let t = be.raster.Target.new(96,54,1)
+    let ref = be.raster.Target.new(96,54,1)
+    t.clear(0,1.0)
+    ref.clear(0,1.0)
+    let e = Eye { pos:be.core.Vec3.ZERO,yaw:0.0,pitch:0.0,step:1.0,near:0.1 }
+    let dirs = axes(e)
+    let uni:Vec<f32> = [0.0]
+    for i in 0..40 {
+        let x = i.to_f32()*0.05-1.0
+        let a = lens(be.core.Vec3.new(x,-0.6,1.0),e,dirs,48.0,27.0)
+        let b = lens(be.core.Vec3.new(x+0.5,0.5,2.0-x),e,dirs,48.0,27.0)
+        let c = lens(be.core.Vec3.new(x-0.5,0.6,x+0.5),e,dirs,48.0,27.0)
+        uni[0] = 0.5+0.35*x
+        opaque(mut t,a,b,c,e.near,uni)
+        be.raster.draw_triangle(mut ref,vertex(a,e.near),vertex(b,e.near),vertex(c,e.near),
+            be.raster.State { hiz:false },0,clay,uni)
+    }
+    assert t.stats.pixels_shaded > 0
+    assert t.color == ref.color && t.depth == ref.depth
+}

@@ -1,0 +1,225 @@
+namespace forest.unity
+
+// A bank built by hand: one event whose timeline plays one of two waves, louder with a parameter.
+
+fn put_tag(mut b:Vec<u8>,t:str) { for i in 0..4 { b.push(t.byte(i)) } }
+fn put_half(mut b:Vec<u8>,x:u64) {
+    b.push((x & 255).to_u8())
+    b.push((x >> 8).to_u8())
+}
+fn put_real(mut b:Vec<u8>,x:f32) { add_word(mut b,x.to_bits().to_u64()) }
+fn put_guid(mut b:Vec<u8>,x:u64) {
+    add_word(mut b,x)
+    for _ in 0..3 { add_word(mut b,if x == 0 { 0 } else { 7 }) }
+}
+fn put_guids(mut b:Vec<u8>,all:Vec<u64>) {
+    put_half(mut b,all.len()*2)
+    if all.len() > 0 { put_half(mut b,16) }
+    for g in all { put_guid(mut b,g) }
+}
+fn put_chunk(mut b:Vec<u8>,t:str,body:Vec<u8>) {
+    put_tag(mut b,t)
+    add_word(mut b,body.len())
+    for x in body { b.push(x) }
+    if body.len()%2 == 1 { b.push(0) }
+}
+fn put_list(mut b:Vec<u8>,t:str,body:Vec<u8>) {
+    let inner:Vec<u8> = []
+    put_tag(mut inner,t)
+    for x in body { inner.push(x) }
+    put_chunk(mut b,"LIST",inner)
+}
+
+fn small_bank() -> Vec<u8> {
+    let all:Vec<u8> = []
+    let e:Vec<u8> = []
+    for g in [1u64,0,2,3,4] { put_guid(mut e,g) }
+    for _ in 0..13 { e.push(0) }
+    put_guids(mut e,[5])
+    put_chunk(mut all,"EVTB",e)
+
+    let t:Vec<u8> = []
+    put_guid(mut t,2)
+    put_guid(mut t,0)
+    put_half(mut t,2)
+    put_half(mut t,24)
+    put_guid(mut t,6)
+    add_word(mut t,100)
+    add_word(mut t,4800)
+    put_half(mut t,0)
+    put_half(mut t,0)
+    put_half(mut t,2)
+    put_half(mut t,24)
+    put_guid(mut t,20)
+    add_word(mut t,50)
+    put_half(mut t,3)
+    for x in [65u8,66,67] { t.push(x) }
+    put_half(mut t,0)
+    put_chunk(mut all,"TLNB",t)
+
+    let m:Vec<u8> = []
+    let head:Vec<u8> = []
+    put_guid(mut head,6)
+    put_chunk(mut m,"MUIB",head)
+    let list:Vec<u8> = []
+    add_word(mut list,1)
+    add_word(mut list,1)
+    put_half(mut list,4)
+    put_half(mut list,20)
+    for g in [7u64,8] {
+        put_guid(mut list,g)
+        put_real(mut list,0.5)
+    }
+    put_chunk(mut m,"PLST",list)
+    let i:Vec<u8> = []
+    put_guid(mut i,0)
+    put_real(mut i,-3.0)
+    put_real(mut i,2.0)
+    add_word(mut i,0xffffffff)
+    for _ in 0..5 { i.push(0) }
+    put_real(mut i,75.0)
+    put_real(mut i,1.0)
+    put_real(mut i,2.0)
+    add_word(mut i,2)
+    add_word(mut i,0)
+    for _ in 0..28 { i.push(0) }
+    put_half(mut i,24)
+    put_guid(mut i,4)
+    for _ in 0..12 { i.push(0) }
+    put_chunk(mut m,"INST",i)
+    let p:Vec<u8> = []
+    add_word(mut p,0)
+    put_half(mut p,2)
+    put_half(mut p,1)
+    put_guid(mut p,0)
+    put_guids(mut p,[9])
+    put_guids(mut p,[])
+    let q:Vec<u8> = []
+    put_chunk(mut q,"PROP",p)
+    put_list(mut m,"PRPS",q)
+    put_list(mut all,"MUIS",m)
+
+    let bus:Vec<u8> = []
+    let g:Vec<u8> = []
+    put_guid(mut g,4)
+    put_chunk(mut bus,"MBSB",g)
+    let s:Vec<u8> = []
+    for _ in 0..5 { s.push(0) }
+    put_guids(mut s,[12])
+    put_guids(mut s,[])
+    put_half(mut s,8)
+    put_real(mut s,-6.0)
+    put_real(mut s,0.5)
+    for _ in 0..8 { s.push(0) }
+    put_chunk(mut bus,"BUS ",s)
+    put_list(mut all,"MBSS",bus)
+
+    let fx:Vec<u8> = []
+    let f:Vec<u8> = []
+    put_guid(mut f,12)
+    add_word(mut f,2)
+    add_word(mut f,PANNER)
+    f.push(0)
+    put_chunk(mut fx,"BEFB",f)
+    let v:Vec<u8> = []
+    add_word(mut v,14)
+    for n in 0..14 {
+        add_word(mut v,0)
+        put_real(mut v,if n == 0 { 2.0 } else { n.to_f32() })
+    }
+    put_chunk(mut fx,"PMEF",v)
+    put_list(mut all,"BEFS",fx)
+
+    // The parameter and its sheet go by the same GUID.
+    let sheet:Vec<u8> = []
+    put_guid(mut sheet,5)
+    put_guid(mut sheet,5)
+    for _ in 0..16 { sheet.push(0) }
+    put_half(mut sheet,0)
+    put_chunk(mut all,"PMLB",sheet)
+    let param:Vec<u8> = []
+    put_guid(mut param,5)
+    param.push(0)
+    add_word(mut param,1)
+    put_half(mut param,1)
+    param.push(68)
+    for x in [0.0f32,60.0,0.0,0.0,0.0] { put_real(mut param,x) }
+    param.push(0)
+    put_guids(mut param,[])
+    put_chunk(mut all,"PRMB",param)
+
+    let body:Vec<u8> = []
+    put_chunk(mut body,"FMT ",[0x44,0,0,0,0x44,0,0,0])
+    put_list(mut body,"PROJ",all)
+    let out:Vec<u8> = []
+    put_tag(mut out,"RIFF")
+    add_word(mut out,body.len()+4)
+    put_tag(mut out,"FEV ")
+    for x in body { out.push(x) }
+    out
+}
+
+test "a bank's event leads to its players, their choice and its track" {
+    let k = sound_book()
+    assert (try read_bank(small_bank(),0,mut k)).ok() == .Some(0)
+    assert k.events.len() == 1
+    let e:view SoundEvent = k.events[0]
+    let .Some(l) = seat_of(k,e.line,.Line) else { assert false }
+    assert k.lines[l].boxes.len() == 1 && k.lines[l].boxes[0].from == 100 && k.lines[l].boxes[0].size == 4800 && !k.lines[l].boxes[0].tied
+    assert k.lines[l].marks[0].1 == 50
+    let .Some(p) = seat_of(k,k.lines[l].boxes[0].player,.Player) else { assert false }
+    let m:view SoundPlayer = k.players[p]
+    assert m.kind == .Many && m.choice == 1 && m.parts.len() == 2 && m.parts[1].1 == 0.5
+    assert m.volume == -3.0 && m.pitch == 2.0 && m.loops == -1 && m.chance == 75.0 && m.delay[1] == 2.0
+    assert m.props.len() == 1 && m.props[0].adds && m.props[0].controls.len() == 1
+    let .Some(b) = seat_of(k,m.bus,.Bus) else { assert false }
+    assert k.buses[b].volume == -6.0 && k.buses[b].pitch == 0.5 && k.buses[b].effects.len() == 1
+    assert e.master == m.bus && event_reach(k,0) == 60.0
+    let .Some(at) = seat_of(k,e.sheets[0],.Sheet) else { assert false }
+    let .Some(d) = seat_of(k,k.sheets[at].param,.Param) else { assert false }
+    assert k.params[d].kind == .Distance && k.params[d].name == "D"
+    // The other wave isn't in this bank, and says so.
+    assert seat_of(k,m.parts[0].0,.Player).is_none() && seat_of(k,0,.Event).is_none() && seat_of(k,e.line,.Event).is_none()
+}
+
+test "a damaged bank is refused, not trusted" {
+    let b = small_bank()
+    for n in [3u64,11,40,200,b.len()-1] {
+        let k = sound_book()
+        assert (try read_bank(b[0..n],0,mut k)).is_err() || n < 40
+    }
+    // Every byte of the lengths turned large, one at a time: no reading past the end, whatever it says.
+    for i in 0..b.len() {
+        let c = b.clone()
+        c[i] = 255
+        let k = sound_book()
+        let _ = try read_bank(c,0,mut k)
+    }
+}
+
+test "paths are joined from the tree" {
+    let b:Vec<u8> = []
+    put_tag(mut b,"STDT")
+    add_word(mut b,0)
+    add_word(mut b,1)
+    // event:/ui/ -> back; parts: 0 "event:/", 1 "ui/", 2 "back"
+    put_half(mut b,6)
+    put_half(mut b,8)
+    for o in [0u64,8,12] {
+        add_word(mut b,o)
+        add_word(mut b,0)
+    }
+    put_guids(mut b,[1])
+    let text = "event:/\0ui/\0back\0"
+    put_half(mut b,text.len())
+    for i in 0..text.len() { b.push(text.byte(i)) }
+    for all in [[2u64].to_vec(),[0xffffffu64,0,1].to_vec()] {
+        put_half(mut b,all.len())
+        for x in all { for i in 0..3 { b.push(((x >> (8*i)) & 255).to_u8()) } }
+    }
+    let k = sound_book()
+    assert (try read_paths(b,mut k)).is_ok()
+    assert event_named(k,"event:/ui/back").is_none() // no bank has told what it is
+    assert (try read_bank(small_bank(),0,mut k)).is_ok()
+    assert event_named(k,"event:/ui/back") == .Some(0) && event_named(k,"event:/ui/").is_none()
+}

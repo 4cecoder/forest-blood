@@ -1,0 +1,123 @@
+namespace forest.host
+
+@derive(std.Json)
+pub struct Preflight {
+    pub status:str, pub data:str, pub candidates:Vec<str>, pub engine:str = "",
+    pub version:u64 = 0, pub levels:Vec<u64> = [], pub gravity:Vec<f64> = [],
+    pub fixed_step:f64 = 0.0, pub managed_assembly:bool = false,
+    pub shared_archives:u64 = 0, pub scripts_executed:bool = false
+}
+
+fn level_number(name:str) -> Option<u64> {
+    if !name.starts_with("level") || name.len() <= 5 || name.len() > 11 { return .None }
+    if name.len() > 6 && name.byte(5) == 48 { return .None }
+    let n:u64 = 0
+    for i in 5..name.len() {
+        let digit = name.byte(i)
+        if digit < 48 || digit > 57 { return .None }
+        n = n*10+(digit-48).to_u64()
+    }
+    .Some(n)
+}
+
+fn contains_manager(path:str) -> bool needs { std.sys.Fs } {
+    let stat:Option<std.sys.Stat> = try std.sys.Fs.stat("$path/globalgamemanagers")
+    if stat is .Some(file) { return file.kind == .File }
+    false
+}
+
+fn find_data(root:str) -> Vec<str> needs { std.sys.Fs } {
+    if root.is_empty() { return [] }
+    if contains_manager(root) { return [root.clone()] }
+    let paths:Vec<str> = []
+    let mac = "$root/Contents/Resources/Data"
+    if contains_manager(mac) { paths.push(mac) }
+    let entries:Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(root)
+    if entries is .Some(files) {
+        for entry in files {
+            if entry.kind != .Dir { continue }
+            if entry.name.ends_with("_Data") || entry.name.ends_with(".app") {
+                let folder = "$root/${entry.name}"
+                if entry.name.ends_with(".app") { folder = "$folder/Contents/Resources/Data" }
+                if contains_manager(folder) { paths.push(folder) }
+            }
+        }
+    }
+    paths
+}
+
+fn choose_install(paths:Vec<str>) -> Option<str> {
+    if paths.len() == 1 { return .Some(paths[0].clone()) }
+    let preferred:Option<str> = .None
+    for path in paths {
+        if path.ends_with("/TheForest_Data") {
+            if preferred is .Some(_) { return .None }
+            preferred = .Some(path.clone())
+        }
+    }
+    preferred
+}
+
+pub fn data_path(root:str) -> str needs { std.sys.Fs } fails { std.Malformed } {
+    let paths = find_data(root)
+    let .Some(path) = choose_install(paths) else { fail std.Malformed { at:paths.len() } }
+    path
+}
+
+fn managers(data:str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$data/globalgamemanagers",67108864)?
+    bytes.into_vec()
+}
+
+pub fn preflight(root:str,home:str) -> Preflight needs { std.sys.Fs } {
+    let paths:Vec<str> = []
+    if root.is_empty() {
+        if !home.is_empty() {
+            for candidate in steam_roots(home) {
+                for path in find_data(candidate) {
+                    if !paths.contains(path) { paths.push(path.clone()) }
+                }
+            }
+        }
+    } else { paths = find_data(root) }
+    let r = Preflight { status:"not_found",data:"",candidates:paths }
+    if r.candidates.is_empty() { return r }
+    let .Some(path) = choose_install(r.candidates) else { r.status = "choose_data_directory"; return r }
+    r.data = path
+    r.status = "unreadable_managers"
+    let .Ok(raw) = try managers(r.data) else { return r }
+    r.status = "invalid_managers"
+    let .Ok(dir) = try forest.unity.serialized(raw) else { return r }
+    r.engine = dir.engine.clone()
+    r.version = dir.version
+    if r.version != 17 || !r.engine.starts_with("5.6.") { r.status = "unsupported_format"; return r }
+    r.status = "invalid_settings"
+    let .Ok(gravity) = try forest.unity.physics_settings(raw) else { return r }
+    let .Ok(step) = try forest.unity.fixed_step(raw) else { return r }
+    r.gravity = gravity
+    r.fixed_step = step
+    r.managed_assembly = std.sys.Fs.exists("${r.data}/Managed/Assembly-CSharp.dll") ?? false
+    r.status = "unreadable_directory"
+    let .Ok(files) = try std.sys.Fs.list(r.data) else { return r }
+    for file in files {
+        if file.kind != .File { continue }
+        if level_number(file.name) is .Some(level) { r.levels.push(level) }
+        if mesh_archive(file.name) { r.shared_archives += 1 }
+    }
+    r.levels.sort_u64()
+    r.status = if r.levels.is_empty() { "no_levels" } else { "data_found" }
+    r
+}
+
+test "preflight level file names cannot alias each other or resource sidecars" {
+    assert level_number("level0") == .Some(0)
+    assert level_number("level123") == .Some(123)
+    assert level_number("level") == .None && level_number("level1.resS") == .None
+    assert level_number("level02") == .None && level_number("level-1") == .None
+}
+
+test "desktop preferred over sibling VR and 32-bit builds, ambiguous installs require a path" {
+    assert choose_install(["a/TheForestVR_Data","a/TheForest_Data","a/TheForest32_Data"]) == .Some("a/TheForest_Data")
+    assert choose_install(["a/TheForest_Data","b/TheForest_Data"]) == .None
+    assert choose_install(["VR_Data","Other_Data"]) == .None
+}

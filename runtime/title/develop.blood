@@ -1,0 +1,499 @@
+namespace forest.host
+
+// What the title's camera does to its picture, in its own order: eye adaptation, colour fringing, bloom, vignette,
+// film grading, the colour table, grain and edge smoothing. The settings come from the scene's profile. The formulas are
+// those published with Unity's Post Processing Stack v1 (MIT) and the Academy's ACES 1.0.3.
+
+/// Linear light, with a place beside it that the passes may use.
+@derive(Copy)
+struct Ray { r:f32, g:f32, b:f32, mark:u32 }
+
+fn ray(c:be.core.Vec3) -> Ray { Ray { r:c.x,g:c.y,b:c.z,mark:0 } }
+fn color_of(c:Ray) -> be.core.Vec3 { be.core.Vec3.new(c.r,c.g,c.b) }
+
+struct Film { w:u64, h:u64, px:Vec<Ray> }
+
+fn film(w:u64,h:u64) -> Film { Film { w,h,px:Vec.filled<Ray>(w*h,Ray { r:0.0,g:0.0,b:0.0,mark:0 }) } }
+
+// Smoothly filtered, held at the edges. u and v run from 0 to 1, top row first.
+fn film_at(f:Film,u:f32,v:f32) -> be.core.Vec3 {
+    let x = be.core.clamp(u*f.w.to_f32()-0.5,0.0,(f.w-1).to_f32())
+    let y = be.core.clamp(v*f.h.to_f32()-0.5,0.0,(f.h-1).to_f32())
+    let x0 = x.to_u64()
+    let y0 = y.to_u64()
+    let x1 = std.num.min(x0+1,f.w-1)
+    let y1 = std.num.min(y0+1,f.h-1)
+    let ax = x-x0.to_f32()
+    let ay = y-y0.to_f32()
+    let a = color_of(f.px[y0*f.w+x0]).scale((1.0-ax)*(1.0-ay))
+    let b = color_of(f.px[y0*f.w+x1]).scale(ax*(1.0-ay))
+    let c = color_of(f.px[y1*f.w+x0]).scale((1.0-ax)*ay)
+    let d = color_of(f.px[y1*f.w+x1]).scale(ax*ay)
+    a.add(b).add(c).add(d)
+}
+
+fn brightest(c:be.core.Vec3) -> f32 { be.core.max(c.x,be.core.max(c.y,c.z)) }
+
+// The steady exposure the eye settles at. Every other pixel counts, more near the middle of the picture.
+fn exposure(f:Film,look:forest.unity.Look56) -> f32 {
+    if !look.adapts { return 1.0 }
+    let bins:[u64;64] = [0;64]
+    let span = look.bins_to-look.bins_from
+    for y in 0..f.h/2 {
+        let dy = (y*2+1).to_f32()/f.h.to_f32()-0.5
+        for x in 0..f.w/2 {
+            let dx = (x*2+1).to_f32()/f.w.to_f32()-0.5
+            let near = be.core.max(1.0-dx*dx-dy*dy,0.0)
+            let light = be.core.max(brightest(color_of(f.px[y*2*f.w+x*2])),1.0e-10)
+            let bin = be.core.saturate((be.core.log2(light)-look.bins_from)/span)*63.0
+            bins[bin.to_u64()] += (64.0*near*near).to_u64()
+        }
+    }
+    settle_eye(bins,look)
+}
+
+fn settle_eye(bins:[u64;64],look:forest.unity.Look56) -> f32 {
+    let total:u64 = 0
+    for n in bins { total += n }
+    if total == 0 { return 1.0 }
+    // Leave out the darkest and the brightest shares, then average what is between.
+    let skip = total.to_f32()*look.dark_share*0.01
+    let room = total.to_f32()*look.bright_share*0.01-skip
+    let sum:f32 = 0.0
+    let count:f32 = 0.0
+    for i in 0..64 {
+        let n = bins[i].to_f32()
+        let dropped = be.core.min(n,skip)
+        skip -= dropped
+        n = be.core.min(n-dropped,room)
+        room -= n
+        let middle = i.to_f32()/64.0*(look.bins_to-look.bins_from)+look.bins_from
+        sum += n*be.core.exp2(middle)
+        count += n
+    }
+    let average = be.core.clamp(sum/be.core.max(count,1.0e-4),be.core.exp2(look.least),be.core.exp2(look.most))
+    average = be.core.max(average,1.0e-4)
+    let key = if look.own_key { 1.03-2.0/(2.0+be.core.log2(average+1.0)) } else { look.key }
+    key/average
+}
+
+fn halved(f:Film) -> Film needs { std.tasks.Tasks } {
+    let out = film(std.num.max(f.w/2,1),std.num.max(f.h/2,1))
+    let w = out.w
+    let h = out.h
+    let px = 0.5/w.to_f32()
+    let py = 0.5/h.to_f32()
+    std.tasks.par_for_chunks_mut(mut out.px,w*4,{ strip,mut row =>
+        for k in 0..row.len() {
+            let u = ((k%w).to_f32()+0.5)/w.to_f32()
+            let v = ((strip*4+k/w).to_f32()+0.5)/h.to_f32()
+            let s = film_at(f,u-px,v-py).add(film_at(f,u+px,v-py)).add(film_at(f,u-px,v+py)).add(film_at(f,u+px,v+py))
+            row[k] = ray(s.scale(0.25))
+        }
+    })
+    out
+}
+
+// A nine-point tent from a smaller picture.
+fn tent(f:Film,u:f32,v:f32,spread:f32) -> be.core.Vec3 {
+    let dx = spread/f.w.to_f32()
+    let dy = spread/f.h.to_f32()
+    let sum = film_at(f,u,v).scale(4.0)
+    for k in 0..4 {
+        let sx:f32 = if k%2 == 0 { -1.0 } else { 1.0 }
+        let sy:f32 = if k < 2 { -1.0 } else { 1.0 }
+        sum = sum.add(film_at(f,u+sx*dx,v+sy*dy))
+        sum = sum.add(film_at(f,if k < 2 { u+sx*dx } else { u },if k < 2 { v } else { v+sx*dy }).scale(2.0))
+    }
+    sum.scale(1.0/16.0)
+}
+
+struct Glare { from:Film, spread:f32 }
+
+// Light that spills from very bright places: the part above a soft threshold, halved again and again and added back up.
+fn glare(f:Film,gain:f32,look:forest.unity.Look56) -> Glare needs { std.tasks.Tasks } {
+    let threshold = be.core.tolinear(look.threshold)
+    let knee = threshold*look.knee+1.0e-5
+    let first = film(std.num.max(f.w/2,1),std.num.max(f.h/2,1))
+    let w = first.w
+    let h = first.h
+    std.tasks.par_for_chunks_mut(mut first.px,w*4,{ strip,mut row =>
+        for k in 0..row.len() {
+            let c = film_at(f,((k%w).to_f32()+0.5)/w.to_f32(),((strip*4+k/w).to_f32()+0.5)/h.to_f32()).scale(gain)
+            let light = brightest(c)
+            let soft = be.core.clamp(light-threshold+knee,0.0,2.0*knee)
+            let keep = be.core.max(0.25/knee*soft*soft,light-threshold)/be.core.max(light,1.0e-5)
+            row[k] = ray(c.scale(keep))
+        }
+    })
+    let depth = be.core.log2(h.to_f32())+look.spread-8.0
+    let turns = be.core.clamp(depth,1.0,16.0).to_u64()
+    let spread = 0.5+depth-be.core.floor(depth)
+    let chain:Vec<Film> = [halved(first)]
+    while chain.len() < turns {
+        let next = halved(chain[chain.len()-1])
+        chain.push(next)
+    }
+    let sum = chain.pop() ?? film(1,1)
+    while !chain.is_empty() {
+        let base = chain.pop() ?? film(1,1)
+        let bw = base.w
+        let bh = base.h
+        std.tasks.par_for_chunks_mut(mut base.px,bw*4,{ strip,mut row =>
+            for k in 0..row.len() {
+                let up = tent(sum,((k%bw).to_f32()+0.5)/bw.to_f32(),((strip*4+k/bw).to_f32()+0.5)/bh.to_f32(),spread)
+                row[k] = ray(color_of(row[k]).add(up))
+            }
+        })
+        sum = base
+    }
+    Glare { from:sum,spread }
+}
+
+fn turn(c:be.core.Vec3,m:[f32;9]) -> be.core.Vec3 {
+    be.core.Vec3.new(m[0]*c.x+m[1]*c.y+m[2]*c.z,m[3]*c.x+m[4]*c.y+m[5]*c.z,m[6]*c.x+m[7]*c.y+m[8]*c.z)
+}
+
+const SRGB_TO_AP0:[f32;9] = [0.4397010,0.3829780,0.1773350, 0.0897923,0.8134230,0.0967616, 0.0175440,0.1115440,0.8707040]
+const AP0_TO_AP1:[f32;9] = [1.4514393161,-0.2365107469,-0.2149285693, -0.0765537734,1.1762296998,-0.0996759264, 0.0083161484,-0.0060324498,0.9977163014]
+const AP1_TO_XYZ:[f32;9] = [0.6624541811,0.1340042065,0.1561876870, 0.2722287168,0.6740817658,0.0536895174, -0.0055746495,0.0040607335,1.0103391003]
+const XYZ_TO_AP1:[f32;9] = [1.6410233797,-0.3248032942,-0.2364246952, -0.6636628587,1.6153315917,0.0167563477, 0.0117218943,-0.0082844420,0.9883948585]
+const D60_TO_D65:[f32;9] = [0.98722400,-0.00611327,0.0159533, -0.00759836,1.00186000,0.0053302, 0.00307257,-0.00509595,1.0816800]
+const XYZ_TO_709:[f32;9] = [3.2409699419,-1.5373831776,-0.4986107603, -0.9692436363,1.8759675015,0.0415550574, 0.0556300797,-0.2039769589,1.0569715142]
+
+fn squeeze(c:be.core.Vec3,keep:f32) -> be.core.Vec3 {
+    let grey = c.x*0.272229+c.y*0.674082+c.z*0.0536895
+    be.core.Vec3.splat(grey).add(c.sub(be.core.Vec3.splat(grey)).scale(keep))
+}
+
+fn film_curve(x:f32) -> f32 { x*(278.5085*x+10.7772)/(x*(293.6045*x+88.7122)+80.6889) }
+
+// The ACES reference look for a 48-nit cinema, with its glow and its change of reds; the curve is Stephen Hill's fit.
+fn aces(c:be.core.Vec3) -> be.core.Vec3 {
+    let a = turn(c,SRGB_TO_AP0)
+    let hi = brightest(a)
+    let lo = be.core.min(a.x,be.core.min(a.y,a.z))
+    let strong = (be.core.max(hi,1.0e-4)-be.core.max(lo,1.0e-4))/be.core.max(hi,1.0e-2)
+    let chroma = std.f32.sqrt(be.core.max(a.z*(a.z-a.y)+a.y*(a.y-a.x)+a.x*(a.x-a.z),0.0))
+    let middle = (a.x+a.y+a.z+1.75*chroma)/3.0
+    let t = (strong-0.4)/0.2
+    let ramp = be.core.max(1.0-be.core.abs(t*0.5),0.0)
+    let s = (1.0+be.core.sign(t)*(1.0-ramp*ramp))*0.5
+    let glow = 0.05*s
+    glow = if middle <= 0.16/3.0 { glow } else if middle >= 0.16 { 0.0 } else { glow*(0.08/middle-0.5) }
+    a = a.scale(1.0+glow)
+    let hue:f32 = if a.x == a.y && a.y == a.z { 0.0 } else {
+        be.core.degrees(be.core.atan2(1.7320508*(a.y-a.z),2.0*a.x-a.y-a.z))
+    }
+    let red = be.core.smoothstep(0.0,1.0,1.0-be.core.abs(hue/67.5))
+    a.x += red*red*strong*(0.03-a.x)*0.18
+    let p = turn(a,AP0_TO_AP1)
+    p = squeeze(be.core.Vec3.new(be.core.max(p.x,0.0),be.core.max(p.y,0.0),be.core.max(p.z,0.0)),0.96)
+    p = be.core.Vec3.new(film_curve(p.x),film_curve(p.y),film_curve(p.z))
+    // A dim room round the screen.
+    let xyz = turn(p,AP1_TO_XYZ)
+    if xyz.y > 1.0e-6 { xyz = xyz.scale(be.core.pow(xyz.y,0.9811)/xyz.y) }
+    p = squeeze(turn(xyz,XYZ_TO_AP1),0.93)
+    let out = turn(turn(turn(p,AP1_TO_XYZ),D60_TO_D65),XYZ_TO_709)
+    be.core.Vec3.new(be.core.saturate(out.x),be.core.saturate(out.y),be.core.saturate(out.z))
+}
+
+const TABLE:u64 = 32
+
+// Alexa LogC (El 1000) without its straight foot, which spreads the grading table evenly over the eye's range.
+fn to_log(x:f32) -> f32 { be.core.saturate(0.244161*be.core.log10(5.555556*be.core.max(x,0.0)+0.047996)+0.386036) }
+fn from_log(x:f32) -> f32 { (be.core.exp2((x-0.386036)/0.244161*3.32192809)-0.047996)/5.555556 }
+
+// 32 steps each of red, green and blue, as the original grades through a table too.
+fn grading(look:forest.unity.Look56) -> Vec<Ray> needs { std.tasks.Tasks } {
+    let out = Vec.filled<Ray>(TABLE*TABLE*TABLE,Ray { r:0.0,g:0.0,b:0.0,mark:0 })
+    std.tasks.par_for_chunks_mut(mut out,TABLE*TABLE,{ blue,mut slab =>
+        for k in 0..slab.len() {
+            let c = be.core.Vec3.new(from_log((k%TABLE).to_f32()/31.0),from_log((k/TABLE).to_f32()/31.0),from_log(blue.to_f32()/31.0))
+            slab[k] = ray(if look.tonemapper == 1 { aces(c) } else { c })
+        }
+    })
+    out
+}
+
+// Look a colour (each part 0 to 1) up in a table, blending its eight neighbours.
+fn through(table:Vec<Ray>,c:be.core.Vec3) -> be.core.Vec3 {
+    let side = (TABLE-1).to_f32()
+    let x = be.core.saturate(c.x)*side
+    let y = be.core.saturate(c.y)*side
+    let z = be.core.saturate(c.z)*side
+    let xi = x.to_u64()
+    let yi = y.to_u64()
+    let zi = z.to_u64()
+    let sum = be.core.Vec3.ZERO
+    for k in 0..8 {
+        let wx = if k%2 == 0 { 1.0-x+xi.to_f32() } else { x-xi.to_f32() }
+        let wy = if k/2%2 == 0 { 1.0-y+yi.to_f32() } else { y-yi.to_f32() }
+        let wz = if k < 4 { 1.0-z+zi.to_f32() } else { z-zi.to_f32() }
+        let share = wx*wy*wz
+        if share <= 0.0 { continue }
+        sum = sum.add(color_of(table[((zi+k/4)*TABLE+yi+k/2%2)*TABLE+xi+k%2]).scale(share))
+    }
+    sum
+}
+
+// A 1024x32 colour table picture, bottom row first, holding display values.
+fn color_table(strip:Vec<u32>) -> Vec<Ray> {
+    if strip.len() != TABLE*TABLE*TABLE { return [] }
+    let out = Vec.with_capacity<Ray>(strip.len())
+    for b in 0..TABLE { for g in 0..TABLE { for r in 0..TABLE {
+        let c = strip[g*TABLE*TABLE+b*TABLE+r]
+        out.push(Ray { r:(c & 255).to_f32()/255.0,g:((c >> 8) & 255).to_f32()/255.0,b:((c >> 16) & 255).to_f32()/255.0,mark:0 })
+    } } }
+    out
+}
+
+const GRAIN:u64 = 192
+
+fn speck(x:u64,y:u64,part:u64) -> f32 {
+    let v = be.core.sin(x.to_f32()*12.9898+y.to_f32()*78.233+part.to_f32()*3.7)*43758.5
+    v-be.core.floor(v)
+}
+
+// One still sheet of grain. The original makes a new one every frame.
+fn grain_sheet(colored:bool) -> Vec<Ray> needs { std.tasks.Tasks } {
+    let side = GRAIN+4
+    let out = Vec.filled<Ray>(GRAIN*GRAIN,Ray { r:0.0,g:0.0,b:0.0,mark:0 })
+    let noise = Vec.with_capacity<be.core.Vec3>(side*side)
+    for k in 0..side*side {
+        let x = k%side
+        let y = k/side
+        let one = speck(x,y,0)
+        noise.push(if colored { be.core.Vec3.new(one,speck(x,y,1),speck(x,y,2)) } else { be.core.Vec3.splat(one) })
+    }
+    // What stands out from its neighbours, then softened a little.
+    let edges = Vec.filled<be.core.Vec3>(side*side,be.core.Vec3.ZERO)
+    for y in 1..side-1 { for x in 1..side-1 { edges[y*side+x] = round_about(noise,side,x,y,-12.0).scale(1.0/24.0) } }
+    std.tasks.par_for_chunks_mut(mut out,GRAIN*8,{ strip,mut row =>
+        for k in 0..row.len() { row[k] = ray(round_about(edges,side,k%GRAIN+2,strip*8+k/GRAIN+2,4.0).scale(1.0/16.0)) }
+    })
+    out
+}
+
+fn round_about(v:Vec<be.core.Vec3>,side:u64,x:u64,y:u64,own:f32) -> be.core.Vec3 {
+    let sum = v[y*side+x].scale(own)
+    for k in 0..9 {
+        if k == 4 { continue }
+        sum = sum.add(v[(y+k/3-1)*side+x+k%3-1].scale(if k%2 == 1 { 2.0 } else { 1.0 }))
+    }
+    sum
+}
+
+/// Turn the camera's light into the finished picture. Pixels are 0xAABBGGRR.
+fn develop(light:Film,look:forest.unity.Look56,strip:Vec<u32>) -> Vec<u32> needs { std.tasks.Tasks } {
+    let w = light.w
+    let h = light.h
+    let gain = exposure(light,look)
+    let spill = if look.blooms { glare(light,gain,look) } else { Glare { from:film(1,1),spread:1.0 } }
+    let graded = if look.graded { grading(look) } else { [] }
+    let colors = color_table(strip)
+    let sheet = if look.grain > 0.0 { grain_sheet(look.grain_colored) } else { [] }
+    let stops = be.core.exp2(look.stops)
+    let out = Vec.filled<u32>(w*h,0)
+    std.tasks.par_for_chunks_mut(mut out,w*8,{ part,mut row =>
+        for k in 0..row.len() {
+            let x = k%w
+            let y = part*8+k/w
+            let u = (x.to_f32()+0.5)/w.to_f32()
+            let v = (y.to_f32()+0.5)/h.to_f32()
+            let c = color_of(light.px[y*w+x])
+            if look.fringe > 0.0 { c = fringed(light,u,v,look.fringe) }
+            c = c.scale(gain)
+            if look.blooms { c = c.add(tent(spill.from,u,v,spill.spread).scale(look.bloom)) }
+            if look.vignette > 0.0 {
+                let dx = be.core.abs(u-0.5)*look.vignette*3.0
+                let dy = be.core.abs(v-0.5)*look.vignette*3.0
+                c = c.scale(be.core.pow(be.core.max(1.0-dx*dx-dy*dy,0.0),look.vignette_smooth*5.0))
+            }
+            if graded.len() > 0 {
+                c = c.scale(stops)
+                c = through(graded,be.core.Vec3.new(to_log(c.x),to_log(c.y),to_log(c.z)))
+            }
+            c = be.core.Vec3.new(be.core.saturate(c.x),be.core.saturate(c.y),be.core.saturate(c.z))
+            if colors.len() > 0 {
+                let d = through(colors,be.core.Vec3.new(be.core.todisplay(c.x),be.core.todisplay(c.y),be.core.todisplay(c.z)))
+                let t = be.core.Vec3.new(be.core.tolinear(d.x),be.core.tolinear(d.y),be.core.tolinear(d.z))
+                c = c.add(t.sub(c).scale(look.table_share))
+            }
+            if sheet.len() > 0 {
+                let g = color_of(sheet[y%GRAIN*GRAIN+x%GRAIN])
+                let grey = std.f32.sqrt(c.x*0.2126+c.y*0.7152+c.z*0.0722)
+                c = c.add(c.mul(g).scale(look.grain*20.0*(1.0-look.grain_light*grey)))
+            }
+            row[k] = 0xff000000 | level(c.x) | (level(c.y) << 8) | (level(c.z) << 16)
+        }
+    })
+    if look.smooth_edges { smooth_edges(out,w,h) } else { out }
+}
+
+fn level(v:f32) -> u32 { (be.core.saturate(be.core.todisplay(be.core.max(v,0.0)))*255.0+0.5).to_u32() }
+
+// Red, green and blue are taken from slightly different distances to the middle, as a cheap lens would bend them.
+fn fringed(f:Film,u:f32,v:f32,strength:f32) -> be.core.Vec3 {
+    let cx = 2.0*u-1.0
+    let cy = 2.0*v-1.0
+    let far = (cx*cx+cy*cy)*strength*0.03
+    let dx = -cx*far
+    let dy = -cy*far
+    let px = dx*f.w.to_f32()*0.5
+    let py = dy*f.h.to_f32()*0.5
+    let steps = be.core.clamp(std.f32.sqrt(px*px+py*py),3.0,16.0).to_u64()
+    let sum = be.core.Vec3.ZERO
+    let all = be.core.Vec3.ZERO
+    for i in 0..steps {
+        // A strip of three texels, red, green and blue, filtered smoothly and held at its ends.
+        let t = (i.to_f32()+0.5)/steps.to_f32()
+        let at = be.core.clamp(t*3.0-0.5,0.0,2.0)
+        let filter = be.core.Vec3.new(be.core.saturate(1.0-at),1.0-be.core.abs(at-1.0),be.core.saturate(at-1.0))
+        let back = i.to_f32()/steps.to_f32()
+        sum = sum.add(film_at(f,u+dx*back,v+dy*back).mul(filter))
+        all = all.add(filter)
+    }
+    be.core.Vec3.new(sum.x/all.x,sum.y/all.y,sum.z/all.z)
+}
+
+fn luma(c:u32) -> f32 { ((c & 255).to_f32()*0.299+((c >> 8) & 255).to_f32()*0.587+((c >> 16) & 255).to_f32()*0.114)/255.0 }
+
+fn blend(a:u32,b:u32,t:f32) -> u32 {
+    let k = (t*256.0).to_u32()
+    let even = (((a & 0xff00ff)*(256-k)+(b & 0xff00ff)*k) >> 8) & 0xff00ff
+    let green = (((a & 0xff00)*(256-k)+(b & 0xff00)*k) >> 8) & 0xff00
+    0xff000000 | even | green
+}
+
+// Fast approximate anti-aliasing (Timothy Lottes, NVIDIA, 2009): find the edge a pixel lies on and how far along it the
+// pixel is, then mix in that much of the pixel across the edge.
+fn smooth_edges(src:Vec<u32>,w:u64,h:u64) -> Vec<u32> needs { std.tasks.Tasks } {
+    let grey = Vec.filled<f32>(w*h,0.0)
+    std.tasks.par_for_chunks_mut(mut grey,w*16,{ part,mut row => for k in 0..row.len() { row[k] = luma(src[part*w*16+k]) } })
+    let out = src.clone()
+    std.tasks.par_for_chunks_mut(mut out,w*8,{ part,mut row =>
+        for k in 0..row.len() {
+            let x = k%w
+            let y = part*8+k/w
+            if x == 0 || y == 0 || x+1 >= w || y+1 >= h { continue }
+            row[k] = smoothed(src,grey,w,h,x,y)
+        }
+    })
+    out
+}
+
+fn smoothed(src:Vec<u32>,grey:Vec<f32>,w:u64,h:u64,x:u64,y:u64) -> u32 {
+    let at = y*w+x
+    let m = grey[at]
+    let n = grey[at-w]
+    let s = grey[at+w]
+    let e = grey[at+1]
+    let o = grey[at-1]
+    let top = be.core.max(m,be.core.max(be.core.max(n,s),be.core.max(e,o)))
+    let low = be.core.min(m,be.core.min(be.core.min(n,s),be.core.min(e,o)))
+    let range = top-low
+    if range < be.core.max(0.0312,top*0.063) { return src[at] }
+    let ne = grey[at-w+1]
+    let no = grey[at-w-1]
+    let se = grey[at+w+1]
+    let so = grey[at+w-1]
+    let across = be.core.abs(no+so-2.0*o)+2.0*be.core.abs(n+s-2.0*m)+be.core.abs(ne+se-2.0*e)
+    let down = be.core.abs(no+ne-2.0*n)+2.0*be.core.abs(o+e-2.0*m)+be.core.abs(so+se-2.0*s)
+    let flat = across >= down
+    let (one,two) = if flat { (n,s) } else { (o,e) }
+    let first = be.core.abs(one-m) >= be.core.abs(two-m)
+    let pair = if first { one } else { two }
+    let edge = (pair+m)*0.5
+    let steep = be.core.abs(pair-m)*0.25
+    let step:u64 = if flat { 1 } else { w }
+    let beside = if flat { if first { at-w } else { at+w } } else if first { at-1 } else { at+1 }
+    // Walk both ways along the edge until its brightness changes.
+    let back = if flat { x } else { y }
+    let ahead = if flat { w-1-x } else { h-1-y }
+    let a:u64 = 0
+    let da:f32 = 0.0
+    while a < std.num.min(back,12) && be.core.abs(da) < steep {
+        a += 1
+        da = (grey[at-a*step]+grey[beside-a*step])*0.5-edge
+    }
+    let b:u64 = 0
+    let db:f32 = 0.0
+    while b < std.num.min(ahead,12) && be.core.abs(db) < steep {
+        b += 1
+        db = (grey[at+b*step]+grey[beside+b*step])*0.5-edge
+    }
+    let (near,last) = if a <= b { (a,da) } else { (b,db) }
+    let shift:f32 = 0.0
+    if (last < 0.0) != (m-edge < 0.0) { shift = 0.5-near.to_f32()/(a+b).to_f32() }
+    // Single bright or dark pixels are softened too.
+    let mean = (2.0*(n+s+e+o)+ne+no+se+so)/12.0
+    let odd = be.core.smoothstep(0.0,1.0,be.core.saturate(be.core.abs(mean-m)/range))
+    blend(src[at],src[beside],be.core.max(shift,odd*odd*0.75))
+}
+
+test "grading keeps grey grey, rises and never leaves the screen's range" {
+    let last:f32 = -1.0
+    for i in 0..12 {
+        let c = aces(be.core.Vec3.splat(be.core.exp2(i.to_f32()-8.0)))
+        assert be.core.abs(c.x-c.y) < 0.004 && be.core.abs(c.y-c.z) < 0.004
+        assert c.y > last && c.y <= 1.0
+        last = c.y
+    }
+    // Mid grey comes out of this curve near a tenth of full light.
+    let mid = aces(be.core.Vec3.splat(0.18))
+    assert mid.y > 0.08 && mid.y < 0.13
+    for i in 0..5 { let x = i.to_f32()*0.7+0.01; assert be.core.abs(from_log(to_log(x))-x) < 0.002 }
+}
+
+test "the eye settles by the middle of the brightness range" {
+    let look = forest.unity.Look56 { adapts:true,dark_share:50.0,bright_share:100.0,least:-10.0,most:1.0,key:0.25,bins_from:-12.0,bins_to:13.0 }
+    let bins:[u64;64] = [0;64]
+    assert settle_eye(bins,look) == 1.0
+    bins[0] = 100
+    bins[32] = 100
+    let bright = settle_eye(bins,look) // the dark half does not count: 2^0.5
+    assert be.core.abs(bright-0.25/1.41421) < 0.001
+    bins[32] = 0
+    assert settle_eye(bins,look) > bright
+    // Past the limit, darker scenes are left dark.
+    bins[0] = 0
+    bins[1] = 100
+    assert be.core.abs(settle_eye(bins,look)-256.0) < 0.1
+}
+
+test "a colour table that changes nothing gives colours back" {
+    let strip = Vec.with_capacity<u32>(TABLE*TABLE*TABLE)
+    for g in 0..TABLE { for b in 0..TABLE { for r in 0..TABLE { strip.push(((r*255/31) | ((g*255/31) << 8) | ((b*255/31) << 16)).to_u32()) } } }
+    let t = color_table(strip)
+    let c = through(t,be.core.Vec3.new(0.2,0.55,1.0))
+    assert be.core.abs(c.x-0.2) < 0.005 && be.core.abs(c.y-0.55) < 0.005 && be.core.abs(c.z-1.0) < 0.005
+    strip.truncate(5)
+    assert color_table(strip).is_empty()
+}
+
+test "an edge is softened and a flat picture is left alone" {
+    provide { std.tasks.PoolTasks } {
+        let px = Vec.filled<u32>(24*12,0xff000000)
+        assert smooth_edges(px,24,12) == px
+        // A long step: one row lower on the right half.
+        for y in 0..12 { for x in 0..24 { if y >= (if x < 12 { 6 } else { 7 }) { px[y*24+x] = 0xffffffff } } }
+        let out = smooth_edges(px,24,12)
+        let near = out[6*24+12] & 255
+        assert near > 60 && near < 200
+        assert out[3*24+3] == 0xff000000 && out[10*24+20] == 0xffffffff
+    }
+}
+
+test "bright light spills over and a dark picture does not" {
+    provide { std.tasks.PoolTasks } {
+        let look = forest.unity.Look56 { blooms:true,bloom:1.0,threshold:1.0,knee:0.5,spread:5.0 }
+        let f = film(64,64)
+        for i in 0..f.px.len() { f.px[i] = Ray { r:0.2,g:0.2,b:0.2,mark:0 } }
+        let still = glare(f,1.0,look)
+        assert film_at(still.from,0.5,0.5).x == 0.0
+        f.px[32*64+32] = Ray { r:90.0,g:90.0,b:90.0,mark:0 }
+        let lit = glare(f,1.0,look)
+        assert film_at(lit.from,0.55,0.55).x > film_at(lit.from,0.9,0.9).x && film_at(lit.from,0.6,0.5).x > 0.0
+    }
+}

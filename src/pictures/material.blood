@@ -1,0 +1,111 @@
+namespace forest.unity
+
+// Unity 5.6 player Material, class 21. Layout cross-checked with AssetStudio
+// Classes/Material.cs. The caller supplies the entry from a v17 directory.
+// Texture file indices are relative to the material's own serialized file.
+@derive(std.Json)
+pub struct SurfaceMaterial {
+    pub name:str, pub color:Vec<f64>, pub texture:Link,
+    pub scale:Vec<f64>, pub offset:Vec<f64>, pub bump:Link
+}
+
+fn material_count(b:[u8],mut c:Cursor,stride:u64) -> u64 fails { std.Malformed } {
+    let count = number(b,mut c,4)?
+    if count > (c.end-c.pos)/stride { fail std.Malformed { at:c.pos-4 } }
+    count
+}
+
+pub fn surface_material(b:[u8],entry:Entry) -> SurfaceMaterial fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if b.len() < 20 || b[16] > 1 || entry.class_id != 21 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16] == 1 }
+    let name = aligned_text(b,mut c)?
+    let result = SurfaceMaterial { name,color:[1.0,1.0,1.0,1.0],texture:Link { file:0,path:"0" },
+        scale:[1.0,1.0],offset:[0.0,0.0],bump:Link { file:0,path:"0" } }
+    advance(mut c,12)? // shader reference
+    aligned_text(b,mut c)? // shader keywords
+    advance(mut c,12)? // lightmap flags, padded instancing flag, render queue
+    let tags = material_count(b,mut c,8)?
+    for i in 0..tags {
+        aligned_text(b,mut c)?
+        aligned_text(b,mut c)?
+    }
+    let passes = material_count(b,mut c,4)?
+    for i in 0..passes { aligned_text(b,mut c)? }
+
+    let textures = material_count(b,mut c,32)?
+    for i in 0..textures {
+        let key = aligned_text(b,mut c)?
+        if key == "_MainTex" {
+            result.texture = link(b,mut c)?
+            result.scale = vector(b,mut c,2)?
+            result.offset = vector(b,mut c,2)?
+        } else if key == "_BumpMap" {
+            result.bump = link(b,mut c)?
+            advance(mut c,16)?
+        } else { advance(mut c,28)? }
+    }
+    let scalars = material_count(b,mut c,8)?
+    for i in 0..scalars {
+        aligned_text(b,mut c)?
+        advance(mut c,4)?
+    }
+    let colors = material_count(b,mut c,20)?
+    for i in 0..colors {
+        let key = aligned_text(b,mut c)?
+        if key == "_Color" { result.color = vector(b,mut c,4)? }
+        else { advance(mut c,16)? }
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    result
+}
+
+test "material defaults, directory entry bounds and oversized property table" {
+    let b:[u8;72] = [0;72]
+    let entry = Entry { class_id:21,offset:20,size:52,name:"7",flags:0 }
+    let plain = surface_material(b,entry)?
+    assert plain.color == [1.0,1.0,1.0,1.0] && plain.texture.path == "0"
+    assert plain.scale == [1.0,1.0] && plain.offset == [0.0,0.0]
+    b[63] = 128
+    assert (try surface_material(b,entry)).is_err()
+    b[63] = 0
+    entry.size = 51
+    assert (try surface_material(b,entry)).is_err()
+    entry.size = 52
+    entry.class_id = 28
+    assert (try surface_material(b,entry)).is_err()
+    entry.class_id = 21
+    entry.offset = std.u64.MAX
+    assert (try surface_material(b,entry)).is_err()
+}
+
+test "material saved properties handle tags, pass names, pointer, UV transform and tint" {
+    let b:[u8;160] = [0;160]
+    let entry = Entry { class_id:21,offset:20,size:140,name:"9",flags:0 }
+    b[52] = 1
+    b[64] = 1
+    b[72] = 1
+    b[76] = 8
+    for i in 0..8 { b[80+i] = "_MainTex".byte(i) }
+    b[88] = 3
+    b[92] = 42
+    b[103] = 64
+    b[106] = 128
+    b[107] = 63
+    b[111] = 63
+    b[115] = 191
+    b[116] = 1
+    b[128] = 1
+    b[132] = 6
+    for i in 0..6 { b[136+i] = "_Color".byte(i) }
+    b[147] = 63
+    b[158] = 128
+    b[159] = 63
+    let m = surface_material(b,entry)?
+    assert m.texture.file == 3 && m.texture.path == "42"
+    assert m.scale == [2.0,1.0] && m.offset == [0.5,-0.5]
+    assert m.color == [0.5,0.0,0.0,1.0]
+    b[147] = 127
+    b[146] = 192
+    assert (try surface_material(b,entry)).is_err()
+}

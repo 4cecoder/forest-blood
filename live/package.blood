@@ -1,0 +1,7 @@
+Package {
+    name: "live"
+    src: "."
+    entry: "live.main"
+    caps: [.Clock,.Fs,.Stdio,.Env]
+    ffi: Ffi { symbols: ["dlopen","dlsym","dlerror","@indirect"] }
+}

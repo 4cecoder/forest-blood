@@ -1,0 +1,45 @@
+namespace viewer
+
+// What was made on the graphics card, so that all of it can be given back. The card frees nothing by itself.
+
+@derive(std.Default)
+struct Made { textures:Vec<u32> = [], buffers:Vec<u32> = [], arrays:Vec<u32> = [], targets:Vec<u32> = [], programs:Vec<u32> = [] }
+
+fn note(mut list:Vec<u32>,ids:[u32]) { for id in ids { if id != 0 { list.push(id) } } }
+
+/// A shader that goes back with the rest.
+fn noted_shade(mut made:Made,vertex:str,pixel:str) -> Option<Shade> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = make_shade(vertex,pixel) else { return .None }
+    made.programs.push(shade.id)
+    .Some(shade)
+}
+
+fn free_made(move made:Made) needs { Gl } {
+    Gl.use_program(0)
+    Gl.bind_array(0)
+    Gl.bind_target(TARGET,0)
+    for id in made.programs { Gl.no_program(id) }
+    Gl.no_targets(made.targets.len().to_u32().cast_signed(),made.targets)
+    Gl.no_arrays(made.arrays.len().to_u32().cast_signed(),made.arrays)
+    Gl.no_buffers(made.buffers.len().to_u32().cast_signed(),made.buffers)
+    Gl.no_textures(made.textures.len().to_u32().cast_signed(),made.textures)
+}
+
+/// Give back all that a world holds on the card. Its own memory goes with it.
+fn free_card(move c:Card) needs { Gl } {
+    free_made(std.mem.take(mut c.figures.made))
+    free_made(std.mem.take(mut c.made))
+}
+
+/// Before another world is read, and on the way back to the title.
+fn free_cards(mut ui:Ui) needs { Gl } {
+    for c in move std.mem.take(mut ui.cards) { free_card(move c) }
+    let _ = Gl.hand_back(0)
+}
+
+test "what is noted is kept once each, and names that the card never gave are left out" {
+    let m = Made {}
+    note(mut m.textures,[3,0,5])
+    note(mut m.textures,[6])
+    assert m.textures == [3,5,6] && m.buffers.is_empty()
+}

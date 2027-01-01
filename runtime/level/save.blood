@@ -1,0 +1,193 @@
+namespace forest.host
+
+// Host checkpoints contain only mutable viewer state. The caller must load
+// the original level and any mod first. Never accept assets or actions here.
+@derive(std.Json)
+struct Checkpoint {
+    version:u64, level:u64, scene:u64, focus:u64,
+    x:f32, y:f32, z:f32, yaw:f32, pitch:f32, step:f32, near:f32,
+    vx:f32, vy:f32, vz:f32, grounded:bool, falling:bool,
+    preview:bool, collisions:bool, hits:u64,
+    tick:u64, fired:Vec<u64>, held:Vec<u64>
+}
+
+priv fn mix_point(h:u64,p:be.core.Vec3) -> u64 {
+    let a = be.core.hash_word(h,p.x.to_bits().to_u64())
+    let b = be.core.hash_word(a,p.y.to_bits().to_u64())
+    be.core.hash_word(b,p.z.to_bits().to_u64())
+}
+
+// Compatibility fingerprint of ordered focus targets, movement settings and
+// marker definitions. This is deliberately separate from the archive digest.
+priv fn checkpoint_scene(s:Session) -> u64 {
+    let h = mix_point(be.core.HASH_START,s.gravity)
+    h = be.core.hash_word(h,s.speed.to_bits().to_u64())
+    h = be.core.hash_word(h,s.step_seconds.to_bits().to_u64())
+    h = be.core.hash_word(h,s.g.items.len())
+    for item in s.g.items {
+        h = be.core.hash_more(h,item.owner)
+        h = be.core.hash_word(h,item.mesh)
+        h = mix_point(h,item.bound.center)
+        h = be.core.hash_word(h,item.bound.radius.to_bits().to_u64())
+        h = be.core.hash_word(h,item.colors.len())
+        for tint in item.colors { h = mix_point(h,tint) }
+    }
+    h = be.core.hash_word(h,s.events.markers.len())
+    for m in s.events.markers {
+        h = mix_point(h,m.center)
+        h = be.core.hash_word(h,m.radius2.to_bits().to_u64())
+        h = be.core.hash_word(h,m.delay)
+        h = be.core.hash_more(h,m.message)
+        h = be.core.hash_more(h,m.trigger)
+        h = be.core.hash_word(h,m.after.len())
+        for j in m.after { h = be.core.hash_word(h,j) }
+    }
+    be.core.hash_end(h)
+}
+
+pub fn save_session(s:Session) -> str {
+    let p = s.eye.pos
+    let w = s.walker
+    std.json.encode(Checkpoint {
+        version:1,level:s.level,scene:checkpoint_scene(s),focus:s.selected,
+        x:p.x,y:p.y,z:p.z,yaw:s.eye.yaw,pitch:s.eye.pitch,step:s.eye.step,near:s.eye.near,
+        vx:w.vx,vy:w.vertical,vz:w.vz,grounded:w.grounded,falling:s.falling,
+        preview:s.fast,collisions:s.collisions,hits:s.hits,
+        tick:s.events.tick,fired:s.events.fired.clone(),held:s.events.held.clone()
+    })
+}
+
+priv fn valid_axis(x:f32) -> bool { x.is_finite() && be.core.abs(x) <= 1.0e9 }
+
+// Reconstruct the message in chronological and then file order. Never trust
+// a saved completion count or saved text to override the loaded event rules.
+priv fn checkpoint_progress(events:Events,c:Checkpoint) -> (u64,str) fails { std.Malformed } {
+    let n = events.markers.len()
+    if c.fired.len() != n || c.held.len() != n || c.tick > 0x7fffffffffffffff { fail std.Malformed { at:0 } }
+    let total:u64 = 0
+    let latest:u64 = 0
+    let message = ""
+    for i in 0..n {
+        let rule = events.markers[i]
+        let fired = c.fired[i]
+        let held = c.held[i]
+        if fired > c.tick || held > rule.delay || held > c.tick { fail std.Malformed { at:i } }
+        if fired == 0 && held == 0 { continue }
+        let began = c.tick-held
+        if fired > 0 {
+            if held != rule.delay || fired <= rule.delay { fail std.Malformed { at:i } }
+            began = fired-rule.delay-1
+            total += 1
+            if !rule.message.is_empty() && fired >= latest {
+                latest = fired
+                message = rule.message.clone()
+            }
+        }
+        for dep in rule.after {
+            if c.fired[dep] == 0 || c.fired[dep] > began { fail std.Malformed { at:i } }
+        }
+    }
+    (total,message)
+}
+
+pub fn restore_session(mut s:Session,text:str) fails { std.Malformed } {
+    if text.len() > 65536 { fail std.Malformed { at:0 } }
+    let .Ok(c) = (try std.json.decode<Checkpoint>(text)) else { fail std.Malformed { at:0 } }
+    // The open world has no items to focus on; saves from when it had some still tell the place.
+    let wide = s.g.items.is_empty() && s.events.markers.is_empty()
+    if c.version != 1 || c.level != s.level || !wide && (c.focus >= s.g.items.len() || c.scene != checkpoint_scene(s)) || c.hits > 0x7fffffffffffffff ||
+       !valid_axis(c.x) || !valid_axis(c.y) || !valid_axis(c.z) || !valid_axis(c.yaw) ||
+       !valid_axis(c.vx) || !valid_axis(c.vy) || !valid_axis(c.vz) ||
+       !(c.pitch >= -1.52 && c.pitch <= 1.52) || !(c.step >= 0.001 && c.step <= 100.0) ||
+       !(c.near >= 0.00001 && c.near <= 0.1) ||
+       (c.falling && (!c.collisions || s.step_seconds == 0.0)) ||
+       (!c.falling && c.grounded) ||
+       ((!c.falling || c.grounded) && (c.vx != 0.0 || c.vy != 0.0 || c.vz != 0.0)) {
+        fail std.Malformed { at:0 }
+    }
+    let (completed,message) = checkpoint_progress(s.events,c)?
+    s.eye = Eye { pos:be.core.Vec3.new(c.x,c.y,c.z), yaw:c.yaw,pitch:c.pitch,step:c.step,near:c.near,zoom:s.eye.zoom }
+    s.walker = Walker { vx:c.vx,vertical:c.vy,vz:c.vz,grounded:c.grounded }
+    s.selected = if wide { 0 } else { c.focus }
+    s.collisions = c.collisions
+    s.hits = c.hits
+    s.fast = c.preview
+    s.falling = c.falling
+    s.events.tick = c.tick
+    s.events.fired = c.fired
+    s.events.held = c.held
+    s.events.completed = completed
+    s.events.message = message
+}
+
+test "checkpoint resumes motion and a dependent event during its dwell" {
+    let a = gallery_fixture()
+    let b = gallery_fixture()
+    let text = r#"{"events":[{"name":"first","position":[0,0,0],"radius":100,"message":"Here"},{"name":"next","position":[0,0,0],"radius":100,"delay":2,"after":["first"],"message":"Done"}]}"#
+    a.events = read_events(text)?
+    b.events = read_events(text)?
+    a.step_seconds = 0.016666667
+    b.step_seconds = a.step_seconds
+    a.gravity = be.core.Vec3.new(0.0,-16.0,0.0)
+    b.gravity = a.gravity
+    let keys:Vec<str> = ["]","i","j","-","w","g","p"]
+    for k in keys { assert control(mut a,k) }
+    let _ = tick(mut a)
+    let _ = tick(mut a)
+    let saved = save_session(a)
+    restore_session(mut b,saved)?
+    assert b.events.completed == 1 && b.events.message == "Here"
+    assert save_session(b) == saved
+    for i in 0..2 {
+        let _ = tick(mut a)
+        let _ = tick(mut b)
+    }
+    assert save_session(a) == save_session(b)
+    assert b.events.completed == 2 && b.events.message == "Done"
+}
+
+test "checkpoint rejects wrong levels, changed event rules and impossible progress atomically" {
+    let s = gallery_fixture()
+    s.events = read_events(r#"{"events":[{"name":"a","position":[0,0,0],"radius":1},{"name":"b","position":[0,0,0],"radius":1,"after":["a"]}]}"#)?
+    let original = save_session(s)
+    let c = std.json.decode<Checkpoint>(original)?
+    let bad:Vec<str> = ["{}","!"]
+    c.level = 2
+    bad.push(std.json.encode(c))
+    c.level = 0
+    c.version = 2
+    bad.push(std.json.encode(c))
+    c.version = 1
+    c.focus = 10
+    bad.push(std.json.encode(c))
+    c.focus = 1
+    c.step = 0.0
+    bad.push(std.json.encode(c))
+    c.step = 1.0
+    c.hits = std.u64.MAX-1
+    bad.push(std.json.encode(c))
+    c.hits = 0
+    c.fired = [2,2]
+    c.tick = 2
+    bad.push(std.json.encode(c))
+    for text in bad {
+        assert (try restore_session(mut s,text)).is_err()
+        assert save_session(s) == original
+    }
+    s.events.markers[0].message = "modified"
+    assert (try restore_session(mut s,original)).is_err()
+}
+
+test "a save of the open world keeps its place though the level is read another way now" {
+    let old = gallery_fixture()
+    old.eye.pos.x = 77.0
+    old.selected = 1
+    let text = save_session(old)
+    let s = gallery_fixture()
+    s.g.items = []
+    restore_session(mut s,text)?
+    assert s.eye.pos.x == 77.0 && s.selected == 0
+    restore_session(mut s,save_session(s))?
+    s.level = 7
+    assert (try restore_session(mut s,text)).is_err()
+}

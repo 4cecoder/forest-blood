@@ -1,0 +1,51 @@
+namespace viewer
+
+// Where the systems of a game meet. Each keeps its state in its own struct in Game, its code in its own file, and its
+// rules in rules/. This file only says in which order they take their turns; see docs/SYSTEMS.md before adding one.
+
+/// The world is loaded, the player stands in it, and nothing has been drawn. `g.run.slot` is set when a save is opened.
+fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let base = if g.run.slot is .Some(slot) { forest.host.slot_path(ui.home,g.run.shared,slot) } else { "" }
+    begin_care(mut ui,mut g,base)
+    begin_things(mut ui,mut g,base)
+    begin_building(mut ui,mut g,base)
+    begin_figures(mut ui,mut g,base)
+    begin_scene(mut ui,mut g,base)
+    begin_story(mut ui,mut g,base)
+}
+
+/// `dt` seconds have passed and the player has walked. True when the world has to be drawn again.
+fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let moved = step_scene(mut ui,mut g,dt)
+    moved = step_care(mut ui,mut g,dt) || moved
+    moved = step_building(mut ui,mut g,dt) || moved
+    moved = step_things(mut ui,mut g,dt) || moved
+    moved = step_figures(mut ui,mut g,dt) || moved
+    moved = step_story(mut ui,mut g,dt) || moved
+    step_noises(mut ui,mut g,dt)
+    moved
+}
+
+/// Words and pictures over the world and under the HUD.
+fn draw_systems(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    draw_things(mut ui,mut g)
+    draw_story(mut ui,mut g)
+    draw_building(mut ui,mut g)
+    draw_care(mut ui,mut g)
+    draw_scene(mut ui,mut g)
+}
+
+/// Escape belongs to whoever is in the middle of something. False opens the pause menu.
+fn escape_systems(mut ui:Ui,mut g:Game) -> bool { escape_scene(mut ui,mut g) || escape_building(mut ui,mut g) }
+
+/// Each system writes its own file beside the slot's: "$base.NAME.json".
+fn save_systems(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    save_care(ui,g,base)
+    save_things(ui,g,base)
+    save_building(ui,g,base)
+    save_figures(ui,g,base)
+    save_story(ui,g,base)
+}
+
+/// More of the state for tools/play: each gives "" or a piece like `,"name":{...}`.
+fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_sound(ui)}${trace_story(ui,g)}" }

@@ -1,0 +1,109 @@
+namespace inspector
+
+// Wavefront positions, UV0 and vertex normals share the Unity vertex index.
+// Keep source-space axes, face winding and UV origin unchanged.
+priv fn obj_vectors(mut out:std.text.Builder,rows:Vec<Vec<f64>>,tag:str,dims:u64) fails { std.Malformed } {
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() < dims { fail std.Malformed { at:i } }
+        out.push_str(tag)
+        for j in 0..dims {
+            if !row[j].is_finite() { fail std.Malformed { at:i } }
+            out.push_str(" ${row[j]}")
+        }
+        out.push_str("\n")
+    }
+}
+
+priv fn obj_corner(mut out:std.text.Builder,index:u64,uv:bool,normal:bool) {
+    let n = index+1
+    out.push_str(" $n")
+    if uv { out.push_str("/$n") } else if normal { out.push_str("/") }
+    if normal { out.push_str("/$n") }
+}
+
+fn obj(g:forest.unity.Geometry) -> str fails { std.Malformed } {
+    let n = g.positions.len()
+    let uv = !g.uv0.is_empty()
+    let normal = !g.normals.is_empty()
+    if n == 0 || (uv && g.uv0.len() != n) || (normal && g.normals.len() != n) { fail std.Malformed { at:n } }
+    let out = std.text.Builder.new()
+    obj_vectors(mut out,g.positions,"v",3)?
+    obj_vectors(mut out,g.uv0,"vt",2)?
+    obj_vectors(mut out,g.normals,"vn",3)?
+    let budget:u64 = 16777216
+    for i in 0..g.sections.len() {
+        let s = g.sections[i]
+        if s.first > g.indices.len() || s.count > g.indices.len()-s.first || s.count > budget { fail std.Malformed { at:i } }
+        budget -= s.count
+        out.push_str("g submesh_$i\n")
+        if s.count == 0 { continue }
+        for j in s.first..s.first+s.count {
+            if g.indices[j] >= n { fail std.Malformed { at:j } }
+        }
+        if s.topology == 1 {
+            if s.count < 3 { fail std.Malformed { at:i } }
+            for k in 0..s.count-2 {
+                let j = s.first+k
+                let a = g.indices[j+k%2]
+                let b = g.indices[j+1-k%2]
+                let c = g.indices[j+2]
+                if a == b || b == c || a == c { continue }
+                out.push_str("f")
+                obj_corner(mut out,a,uv,normal)
+                obj_corner(mut out,b,uv,normal)
+                obj_corner(mut out,c,uv,normal)
+                out.push_str("\n")
+            }
+            continue
+        }
+        let width:u64 = match s.topology {
+            0 => 3, 2 => 4, 3 => 2, 4 => s.count, 5 => 1, _ => 0
+        }
+        if width == 0 || s.count%width != 0 || (s.topology == 4 && width < 2) { fail std.Malformed { at:i } }
+        let tag = if s.topology == 5 { "p" } else if s.topology >= 3 { "l" } else { "f" }
+        for k in 0..s.count/width {
+            out.push_str(tag)
+            for j in 0..width {
+                obj_corner(mut out,g.indices[s.first+k*width+j],uv && tag != "p",normal && tag == "f")
+            }
+            out.push_str("\n")
+        }
+    }
+    out.finish()
+}
+
+priv fn triangle_fixture() -> forest.unity.Geometry {
+    forest.unity.Geometry { positions:[[0.0,0.0,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0]],
+        normals:[],colors:[],uv0:[],uv1:[],uv2:[],uv3:[],tangents:[],indices:[0,2,1,0],
+        sections:[forest.unity.Section { first:0,count:3,topology:0 },forest.unity.Section { first:3,count:1,topology:5 }] }
+}
+
+test "OBJ retains winding, optional channels and submesh boundaries" {
+    let g = triangle_fixture()
+    assert obj(g)?.ends_with("g submesh_0\nf 1 3 2\ng submesh_1\np 1\n")
+    g.normals = [[0.0,0.0,-1.0],[0.0,0.0,-1.0],[0.0,0.0,-1.0]]
+    assert obj(g)?.ends_with("f 1//1 3//3 2//2\ng submesh_1\np 1\n")
+    g.uv0 = [[0.0,0.0],[1.0,0.0],[0.0,1.0]]
+    assert obj(g)?.ends_with("f 1/1/1 3/3/3 2/2/2\ng submesh_1\np 1\n")
+    g.normals = []
+    assert obj(g)?.ends_with("f 1/1 3/3 2/2\ng submesh_1\np 1\n")
+    g.sections[0].topology = 1
+    g.sections[0].count = 4
+    assert obj(g)?.ends_with("f 1/1 3/3 2/2\nf 2/2 3/3 1/1\ng submesh_1\np 1\n")
+}
+
+test "OBJ rejects invalid topology, references, channels and submesh ranges" {
+    let g = triangle_fixture()
+    g.sections[0].topology = 9
+    assert (try obj(g)).is_err()
+    g.sections[0].topology = 0
+    g.indices[1] = 3
+    assert (try obj(g)).is_err()
+    g.indices[1] = 1
+    g.uv0 = [[0.0,0.0]]
+    assert (try obj(g)).is_err()
+    g.uv0 = []
+    g.sections[0].first = std.u64.MAX
+    assert (try obj(g)).is_err()
+}

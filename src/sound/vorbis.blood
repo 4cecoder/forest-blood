@@ -1,0 +1,252 @@
+namespace forest.unity
+
+// Vorbis, from the public specification (Xiph.Org, "Vorbis I specification"). The chapters are named beside the code.
+
+struct Mapping { pairs:Vec<(u64,u64)>, which:Vec<u64>, floors:Vec<u64>, residues:Vec<u64> }
+
+/// All a stream needs besides its packets. It never changes, so that many voices can share one.
+pub struct Vorbis { channels:u64, books:Vec<Codebook>, floors:Vec<Floor>, residues:Vec<Residue>, mappings:Vec<Mapping>, modes:Vec<(bool,u64)>,
+    steps:Vec<f32>, short:Vec<f32>, long:Vec<f32> }
+
+/// What is left of a voice's last packet, and room to work in.
+pub struct VorbisVoice { tail:Vec<f32>, plane:Vec<f32>, last:u64, x:Vec<f32>, kinds:Vec<u8>, short:Turn, long:Turn }
+
+// Half of a block's length. libvorbis takes blocks of 256 and 2048 for 44 and 48 kHz at every quality.
+const SHORT_HALF:u64 = 128
+const LONG_HALF:u64 = 1024
+
+/// The rising half of a window (4.3.1).
+fn window_slope(n:u64) -> Vec<f32> {
+    let out:Vec<f32> = []
+    for i in 0..n {
+        let s = std.f64.sin((i.to_f64()+0.5)/n.to_f64()*std.f64.PI/2.0)
+        out.push(std.f64.sin(std.f64.PI/2.0*s*s).to_f32())
+    }
+    out
+}
+
+/// Read a setup packet (4.2.4).
+pub fn read_vorbis(b:[u8],channels:u64) -> Vorbis fails { std.Malformed } {
+    if b.len() < 16 || b[0] != 5 || channels == 0 || channels > 2 { fail std.Malformed { at:0 } }
+    let r = Bits { at:7,end:b.len() }
+    let v = Vorbis { channels,books:[],floors:[],residues:[],mappings:[],modes:[],steps:floor_steps(),short:window_slope(SHORT_HALF),long:window_slope(LONG_HALF) }
+    for _ in 0..take_bits(b,mut r,8)+1 { v.books.push(read_codebook(b,mut r)?) }
+    for _ in 0..take_bits(b,mut r,6)+1 { if take_bits(b,mut r,16) != 0 { fail std.Malformed { at:r.at } } }
+    for _ in 0..take_bits(b,mut r,6)+1 {
+        if take_bits(b,mut r,16) != 1 { fail std.Malformed { at:r.at } } // type 0 is from 2001 and nobody writes it
+        v.floors.push(read_floor(b,mut r,v.books.len())?)
+    }
+    for _ in 0..take_bits(b,mut r,6)+1 {
+        let kind = take_bits(b,mut r,16)
+        v.residues.push(read_residue(b,mut r,kind,v.books)?)
+    }
+    for _ in 0..take_bits(b,mut r,6)+1 { v.mappings.push(read_mapping(b,mut r,channels,v.floors.len(),v.residues.len())?) }
+    for _ in 0..take_bits(b,mut r,6)+1 {
+        let long = take_bits(b,mut r,1) == 1
+        let _ = take_bits(b,mut r,32)
+        let m = take_bits(b,mut r,8)
+        if m >= v.mappings.len() { fail std.Malformed { at:r.at } }
+        v.modes.push((long,m))
+    }
+    if take_bits(b,mut r,1) != 1 || ran_out(r) { fail std.Malformed { at:r.at } }
+    v
+}
+
+fn read_mapping(b:[u8],mut r:Bits,channels:u64,floors:u64,residues:u64) -> Mapping fails { std.Malformed } {
+    if take_bits(b,mut r,16) != 0 { fail std.Malformed { at:r.at } }
+    let m = Mapping { pairs:[],which:[],floors:[],residues:[] }
+    let parts = if take_bits(b,mut r,1) == 1 { take_bits(b,mut r,4)+1 } else { 1 }
+    if take_bits(b,mut r,1) == 1 {
+        let wide = bits_for(channels-1)
+        for _ in 0..take_bits(b,mut r,8)+1 {
+            let a = take_bits(b,mut r,wide)
+            let c = take_bits(b,mut r,wide)
+            if a == c || a >= channels || c >= channels { fail std.Malformed { at:r.at } }
+            m.pairs.push((a,c))
+        }
+    }
+    if take_bits(b,mut r,2) != 0 { fail std.Malformed { at:r.at } }
+    for _ in 0..channels {
+        let w = if parts > 1 { take_bits(b,mut r,4) } else { 0 }
+        if w >= parts { fail std.Malformed { at:r.at } }
+        m.which.push(w)
+    }
+    for _ in 0..parts {
+        let _ = take_bits(b,mut r,8)
+        let f = take_bits(b,mut r,8)
+        let d = take_bits(b,mut r,8)
+        if f >= floors || d >= residues { fail std.Malformed { at:r.at } }
+        m.floors.push(f)
+        m.residues.push(d)
+    }
+    m
+}
+
+pub fn vorbis_voice(v:Vorbis) -> VorbisVoice {
+    VorbisVoice { tail:Vec.filled<f32>(v.channels*LONG_HALF,0.0),plane:Vec.filled<f32>(v.channels*LONG_HALF,0.0),last:0,x:[],kinds:[],short:new_turn(SHORT_HALF),long:new_turn(LONG_HALF) }
+}
+
+/// Forget the last packet, as before a jump. The next packet then gives nothing but what the one after it needs.
+pub fn vorbis_rest(mut s:VorbisVoice) { s.last = 0 }
+
+/// Decode one packet and add its sound to `out`, channels in turn. Says how many samples of each channel came.
+pub fn vorbis_packet(v:Vorbis,mut s:VorbisVoice,b:[u8],mut out:Vec<f32>) -> u64 {
+    let r = Bits { at:0,end:b.len() }
+    if b.is_empty() || take_bits(b,mut r,1) != 0 { return 0 }
+    let mode = take_bits(b,mut r,bits_for(v.modes.len()-1))
+    if mode >= v.modes.len() { return 0 }
+    let (long,which) = v.modes[mode]
+    if long { let _ = take_bits(b,mut r,2) } // the neighbours' sizes, which their own packets tell as well
+    let m:view Mapping = v.mappings[which]
+    let n = if long { LONG_HALF } else { SHORT_HALF }
+    let heights:Vec<Option<Vec<i32>>> = []
+    let quiet:Vec<bool> = []
+    for c in 0..v.channels {
+        let h = floor_heights(v.floors[m.floors[m.which[c]]],v.books,b,mut r)
+        quiet.push(h.is_none())
+        heights.push(move h)
+    }
+    for (a,c) in m.pairs {
+        if !quiet[a] || !quiet[c] {
+            quiet[a] = false
+            quiet[c] = false
+        }
+    }
+    s.x.clear()
+    for _ in 0..n*v.channels { s.x.push(0.0) }
+    if m.residues.len() == 1 { add_residue(v.residues[m.residues[0]],v.books,b,mut r,mut s.x,n,quiet,mut s.kinds) }
+    for (a,c) in m.pairs { part_channels(mut s.x,a*n,c*n,n) }
+    for c in 0..v.channels {
+        if heights[c] is .Some(h) {
+            apply_floor(v.floors[m.floors[m.which[c]]],v.steps,h,mut s.x[c*n..(c+1)*n])
+            if long { turn_back(mut s.long,mut s.x[c*n..(c+1)*n]) } else { turn_back(mut s.short,mut s.x[c*n..(c+1)*n]) }
+        } else { for i in c*n..(c+1)*n { s.x[i] = 0.0 } }
+    }
+    join_packets(v,mut s,n,mut out)
+}
+
+/// Undo square polar coupling (4.3.5): of each pair one is the larger, the other their difference, and signs say which.
+fn part_channels(mut x:[f32],a:u64,c:u64,n:u64) {
+    let none = std.simd.f32x8.splat(0.0)
+    let i:u64 = 0
+    while i < n {
+        let m = std.simd.f32x8.load_slice(x,a+i)
+        let g = std.simd.f32x8.load_slice(x,c+i)
+        let d = std.simd.f32x8.select(m > none,g,-g)
+        let up = g > none
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(up,m,m+d),mut x,a+i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(up,m-d,m),mut x,c+i)
+        i += 8
+    }
+}
+
+/// Fade the last packet out and this one in where they lap (4.3.8). `s.x` holds the DCT, whose mirrored halves are the
+/// inverse MDCT: its first half is x[n/2..], then -x backwards; its second half -x backwards from n/2, then -x[0..n/2].
+fn join_packets(v:Vorbis,mut s:VorbisVoice,n:u64,mut out:Vec<f32>) -> u64 {
+    let was = s.last
+    let count = if was == 0 { 0 } else { was/2+n/2 }
+    if count > 0 {
+        let lap = std.num.min(was,n)
+        let lead = was/2-lap/2 // of the last packet alone
+        let skip = n/2-lap/2 // of this one before it starts
+        let slope:[f32] = if lap == LONG_HALF { v.long } else { v.short }
+        for c in 0..v.channels {
+            let old = s.tail[c*LONG_HALF..(c+1)*LONG_HALF]
+            let x = s.x[c*n..(c+1)*n]
+            // Every stretch here is a multiple of eight long.
+            let i:u64 = 0
+            while i < lead {
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(old,i),mut s.plane,c*LONG_HALF+i)
+                i += 8
+            }
+            i = 0
+            while i < lap {
+                let k = skip+i
+                let now = if k < n/2 { std.simd.f32x8.load_slice(x,k+n/2) } else { -flipped(std.simd.f32x8.load_slice(x,3*n/2-8-k)) }
+                let down = flipped(std.simd.f32x8.load_slice(slope,lap-8-i))
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(old,lead+i)*down+now*std.simd.f32x8.load_slice(slope,i),mut s.plane,c*LONG_HALF+lead+i)
+                i += 8
+            }
+            i = skip+lap
+            while i < n {
+                std.simd.f32x8.store_slice(-flipped(std.simd.f32x8.load_slice(x,3*n/2-8-i)),mut s.plane,c*LONG_HALF+lead+i-skip)
+                i += 8
+            }
+        }
+        if v.channels == 1 { for y in s.plane[0..count] { out.push(y) } } else {
+            for i in 0..count { for c in 0..v.channels { out.push(s.plane[c*LONG_HALF+i]) } }
+        }
+    }
+    for c in 0..v.channels {
+        let i:u64 = 0
+        while i < n/2 {
+            std.simd.f32x8.store_slice(-flipped(std.simd.f32x8.load_slice(s.x,c*n+n/2-8-i)),mut s.tail,c*LONG_HALF+i)
+            std.simd.f32x8.store_slice(-std.simd.f32x8.load_slice(s.x,c*n+i),mut s.tail,c*LONG_HALF+n/2+i)
+            i += 8
+        }
+    }
+    s.last = n
+    count
+}
+
+test "every setup packet reads" {
+    for (crc,channels) in [(0x2ba1a444u32,1u64),(0x355295ca,1),(0x84d3ac87,1),(0xaee2590e,1),(0xc55efa16,1),(0x4c64f0c0,2),(0x6d39bf3e,2),(0x6e53e4a3,2),(0x7de548bb,2),
+        (0xa4f666fc,2),(0xc4c30a29,2),(0xf2781a42,2)] {
+        let .Some(p) = setup_packet(crc) else { assert false }
+        let .Ok(v) = (try read_vorbis(p,channels)) else { assert false }
+        assert v.modes.len() == 2 && v.mappings[0].pairs.len() == channels-1
+        // Cut short, it's refused.
+        assert (try read_vorbis(p[0..p.len()-9],channels)).is_err()
+    }
+}
+
+test "coupled channels come apart as the specification says" {
+    let x:Vec<f32> = [3.0,3.0,-3.0,-3.0,0.0,0.0,0.0,2.0, 1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0]
+    part_channels(mut x,0,8,8)
+    let want:[f32;16] = [3.0,2.0,-3.0,-2.0,0.0,1.0,0.0,2.0, 2.0,3.0,-2.0,-3.0,1.0,0.0,0.0,2.0]
+    for i in 0..16 { assert x[i] == want[i] }
+}
+
+// The specification's window for sample `j` of a packet's first half, when the packet before had `was` samples a half.
+fn plain_window(n:u64,was:u64,j:u64) -> f32 {
+    let lap = std.num.min(n,was)
+    let skip = n/2-lap/2
+    if j < skip { return 0.0 }
+    if j >= skip+lap { return 1.0 }
+    window_slope(lap)[j-skip]
+}
+
+test "long and short packets lap as the specification's sum of windowed halves" {
+    let .Some(p) = setup_packet(0x4c64f0c0) else { assert false }
+    let .Ok(v) = (try read_vorbis(p,2)) else { assert false }
+    let s = vorbis_voice(v)
+    let sizes = [SHORT_HALF,LONG_HALF,LONG_HALF,SHORT_HALF,SHORT_HALF,LONG_HALF]
+    let old:Vec<f32> = []
+    for k in 0..6 {
+        let n = sizes[k]
+        s.x.clear()
+        for i in 0..n*2 { s.x.push(((i*37+k*101)%211).to_f32()/100.0-1.0) }
+        let x = s.x.clone()
+        let out:Vec<f32> = []
+        let count = join_packets(v,mut s,n,mut out)
+        if k == 0 { assert count == 0 && out.is_empty() } else {
+            let was = sizes[k-1]
+            assert count == was/2+n/2 && out.len() == count*2
+            for c in 0..2 { for i in 0..count {
+                // The last packet's second half begins at 0, this one's first half ends at `count`.
+                let sum:f32 = 0.0
+                if i < was {
+                    let y = if i < was/2 { -old[c*was+was/2-1-i] } else { -old[c*was+i-was/2] }
+                    sum += y*plain_window(was,n,was-1-i)
+                }
+                if i+n >= count {
+                    let j = i+n-count
+                    let y = if j < n/2 { x[c*n+n/2+j] } else { -x[c*n+3*n/2-1-j] }
+                    sum += y*plain_window(n,was,j)
+                }
+                assert std.f32.abs(out[i*2+c]-sum) < 0.0001
+            } }
+        }
+        old = move x
+    }
+}

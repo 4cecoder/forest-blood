@@ -1,0 +1,45 @@
+namespace viewer
+
+// What the story says on the screen: a line for each new task, and the seat of each passenger found. The words are the
+// player's own language file's, kept with the book.
+
+struct StoryNote { text:str, until:f64 }
+
+/// Seconds that they stay (HudGui.ShowTodoListMessage and ShowFoundPassenger), and how many there can be.
+const TASK_STAYS:f64 = 16.0
+const SEAT_STAYS:f64 = 10.0
+const STORY_NOTES:u64 = 5
+
+fn news_text(ui:Ui,n:forest.rules.News) -> (str,f64) {
+    let .Some(b) = ui.book else { return ("",0.0) }
+    let words = b.scene.story.words
+    match n {
+        .ToDo => (words.lookup("TODO_LIST_AVAILABLE_MESSAGE") ?? "",TASK_STAYS),
+        .Done => (words.lookup("TODO_LIST_DONE_MESSAGE") ?? "",TASK_STAYS),
+        .Plant => (words.lookup("COLLECTED_ITEM_MESSAGE") ?? "",TASK_STAYS),
+        .Animal => (words.lookup("INSPECTED_ANIMAL_MESSAGE") ?? "",TASK_STAYS),
+        .Passenger { number } => {
+            let seat = if b.scene.story.seats is .Some(s) { if number < s.seats.len() { s.seats[number].clone() } else { "" } } else { "" }
+            let found = words.lookup("FOUND_PASSENGER_SEAT_") ?? ""
+            ("$found$seat",SEAT_STAYS)
+        }
+        .Clue => ("",0.0)
+    }
+}
+
+/// The same line never stands there twice.
+fn add_story_note(mut notes:Vec<StoryNote>,text:str,stays:f64,now:f64) {
+    for n in notes { if n.text == text { return } }
+    if notes.len() < STORY_NOTES { notes.push(StoryNote { text:text.clone(),until:now+stays }) }
+}
+
+fn end_story_notes(mut notes:Vec<StoryNote>,now:f64) {
+    let left:Vec<StoryNote> = []
+    for n in notes { if n.until > now { left.push(StoryNote { text:n.text.clone(),until:n.until }) } }
+    notes = left
+}
+
+// The same grid as markers.blood's notes, `row` rows further down.
+fn draw_story_notes(mut ui:Ui,notes:Vec<StoryNote>,row:u64) {
+    for i in 0..notes.len() { words(mut ui,1,notes[i].text.upper(),51.0*HUD_UNIT,(-434.0+28.0*(row+i).to_f32())*HUD_UNIT,16.0*HUD_UNIT,WHITE,1.0) }
+}

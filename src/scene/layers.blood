@@ -1,0 +1,97 @@
+namespace forest.unity
+
+// What decides whether an object stops anybody: its layer, and a body that physics moves.
+
+/// The layers that the player's own, 18, meets in the table of the original's physics settings.
+const MEETS_PLAYER:u64 = 0x1636fbfd
+
+pub fn meets_player(layer:u64) -> bool { layer < 32 && (MEETS_PLAYER >> layer) & 1 == 1 }
+
+/// The GameObjects that nobody bumps into: those on layers that the player passes through, and small loose
+/// things, which a push moves.
+pub fn passable(b:[u8]) -> Set<str> fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at:8 } }
+    let out = Set.new<str>()
+    for i in 0..dir.entries.len() {
+        let kind = dir.entries[i].class_id
+        if kind == 1 {
+            let c = object_reader(b,dir,i,1)?
+            let count = number(b,mut c,4)?
+            advance(mut c,count*12)?
+            if !meets_player(number(b,mut c,4)?) { out.insert(dir.entries[i].name.clone()) }
+        } else if kind == 54 {
+            let c = object_reader(b,dir,i,54)?
+            if loose_body(b,mut c)? is .Some(owner) { out.insert(owner) }
+        }
+    }
+    out
+}
+
+/// Kilograms from which a loose thing is in the way all the same. A guess.
+const HEAVY:f64 = 5.0
+
+// A Rigidbody: its object, mass, two drags, then whether it falls and whether it stays where it is put (kinematic).
+fn loose_body(b:[u8],mut c:Cursor) -> Option<str> fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    let mass = vector(b,mut c,1)?[0]
+    advance(mut c,9)?
+    let fixed = number(b,mut c,1)?
+    if fixed > 1 { fail std.Malformed { at:c.pos } }
+    if fixed == 0 && owner.file == 0 && mass < HEAVY { .Some(owner.path) } else { .None }
+}
+
+test "the player meets props, caves and the land, and passes through ferns and what has no collision" {
+    for k in [0u64,11u64,12u64,13u64,17u64,20u64,21u64,25u64,26u64] { assert meets_player(k) }
+    for k in [10u64,16u64,19u64,22u64,29u64,30u64,31u64,40u64] { assert !meets_player(k) }
+}
+
+test "a body that stays put is no loose one" {
+    let b = Vec.filled<u8>(28,0)
+    b[4] = 9
+    let c = Cursor { pos:0,end:28,be:false }
+    assert loose_body(b,mut c)? == .Some("9")
+    b[14] = 32
+    b[15] = 65
+    c.pos = 0
+    assert loose_body(b,mut c)? == .None // ten kilograms
+    b[15] = 0
+    b[25] = 1
+    c.pos = 0
+    assert loose_body(b,mut c)? == .None
+    b[25] = 3
+    c.pos = 0
+    assert (try loose_body(b,mut c)).is_err()
+}
+
+/// The GameObjects that physics lets fall: bodies with weight that nothing holds in place.
+pub fn falling(b:[u8]) -> Set<str> fails { std.Malformed } {
+    let dir = serialized(b)?
+    let out = Set.new<str>()
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != 54 { continue }
+        let c = object_reader(b,dir,i,54)?
+        if falling_body(b,mut c)? is .Some(owner) { out.insert(owner) }
+    }
+    out
+}
+
+fn falling_body(b:[u8],mut c:Cursor) -> Option<str> fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    advance(mut c,12)?
+    let weight = number(b,mut c,1)?
+    let fixed = number(b,mut c,1)?
+    if weight > 1 || fixed > 1 { fail std.Malformed { at:c.pos } }
+    if weight == 1 && fixed == 0 && owner.file == 0 { .Some(owner.path) } else { .None }
+}
+
+test "a body falls if it has weight and nothing holds it" {
+    let b = Vec.filled<u8>(28,0)
+    b[4] = 9
+    for (weight,fixed,falls) in [(1u8,0u8,true),(0u8,0u8,false),(1u8,1u8,false)] {
+        b[24] = weight
+        b[25] = fixed
+        let c = Cursor { pos:0,end:28,be:false }
+        assert falling_body(b,mut c)?.is_some() == falls
+    }
+}

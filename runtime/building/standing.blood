@@ -1,0 +1,83 @@
+namespace forest.host
+
+// Showing and hiding a building's pieces among the world's things, and putting its solid shapes in the player's way.
+
+/// Places in `Outdoors.things` and the solid shapes that belong to one building.
+pub struct Standing { things:Vec<u64> = [], boxes:Vec<SolidBox> = [], spheres:Vec<SolidSphere> = [], capsules:Vec<SolidCapsule> = [] }
+
+/// Places among the things that hidden pieces have left free.
+pub struct Spare { free:Vec<u64> = [] }
+
+/// Show `pieces`, and nothing else of this building. `reach` is the whole building's, so that its pieces vanish together.
+pub fn show_pieces(mut o:Outdoors,mut spare:Spare,mut t:Standing,pieces:Vec<PlanPiece>,reach:f32) {
+    for i in t.things { o.things[i].models = [-1,-1,-1,-1]; spare.free.push(i) }
+    t.things = []
+    let far = reach+be.core.clamp(reach*80.0,60.0,600.0)
+    for p in pieces {
+        let m = p.model.cast_unsigned().to_u64()
+        if p.model < 0 || m >= o.models.len() { continue }
+        let wide = be.core.max(p.at.c0.length(),be.core.max(p.at.c1.length(),p.at.c2.length()))
+        let one = Thing { at:p.at,middle:p.at.transform(be.core.Vec3.ZERO),reach:o.models[m].reach*wide,models:[p.model,-1,-1,-1],until:[far,0.0,0.0,0.0] }
+        if spare.free.is_empty() { t.things.push(o.things.len()); o.things.push(one); continue }
+        let i = spare.free[spare.free.len()-1]
+        spare.free.truncate(spare.free.len()-1)
+        t.things.push(i)
+        o.things[i] = one
+    }
+}
+
+pub fn make_firm(mut s:Session,mut t:Standing,blocks:Vec<Block>) {
+    let w = CollisionWorld { boxes:[],spheres:[] }
+    for b in blocks { if b.size.len() == 2 { add_capsule(mut w,b.at,b.size,b.center,b.direction) } else { add_solid(mut w,b.at,b.size,b.center) } }
+    for x in w.boxes { s.solids.boxes.push(x); t.boxes.push(x) }
+    for x in w.spheres { s.solids.spheres.push(x); t.spheres.push(x) }
+    for x in w.capsules { s.solids.capsules.push(x); t.capsules.push(x) }
+}
+
+/// Take a building's shapes away again. Others may have come or gone since, so they are found by their place.
+pub fn make_loose(mut s:Session,mut t:Standing) {
+    let boxes:Vec<SolidBox> = []
+    for x in s.solids.boxes { if !has_box(t,x) { boxes.push(x) } }
+    s.solids.boxes = boxes
+    let spheres:Vec<SolidSphere> = []
+    for x in s.solids.spheres { let mine = false; for y in t.spheres { mine = mine || x.center == y.center && x.radius == y.radius }; if !mine { spheres.push(x) } }
+    s.solids.spheres = spheres
+    let capsules:Vec<SolidCapsule> = []
+    for x in s.solids.capsules { let mine = false; for y in t.capsules { mine = mine || x.center == y.center && x.radius == y.radius && x.half == y.half }; if !mine { capsules.push(x) } }
+    s.solids.capsules = capsules
+    t.boxes = []
+    t.spheres = []
+    t.capsules = []
+}
+
+fn has_box(t:Standing,x:SolidBox) -> bool { for y in t.boxes { if x.center == y.center && x.half == y.half { return true } }; false }
+
+test "hidden pieces leave their places to the next ones" {
+    let o = no_outdoors()
+    o.models.push(Model { base:0,parts:[],reach:2.0,low:0.0,high:1.0,wide:1.0,card:false })
+    let n = o.things.len()
+    let spare = Spare {}
+    let t = Standing {}
+    let p = PlanPiece { model:0,at:be.core.Float4x4.translate(be.core.Vec3.new(5.0,0.0,0.0)) }
+    show_pieces(mut o,mut spare,mut t,[p,p],3.0)
+    assert o.things.len() == n+2 && o.things[n].middle.x == 5.0 && o.things[n].reach == 2.0
+    show_pieces(mut o,mut spare,mut t,[p],3.0)
+    assert o.things.len() == n+2 && spare.free.len() == 1
+    show_pieces(mut o,mut spare,mut t,[],3.0)
+    assert o.things[n].models[0] == -1 && o.things[n+1].models[0] == -1
+}
+
+fn test_block(x:f32,size:Vec<f64>) -> Block { Block { at:be.core.Float4x4.translate(be.core.Vec3.new(x,0.0,0.0)),size:size.clone(),center:be.core.Vec3.ZERO,direction:1 } }
+
+test "a building's shapes go again, and the others' stay" {
+    let s = gallery_fixture()
+    let before = (s.solids.boxes.len(),s.solids.spheres.len(),s.solids.capsules.len())
+    let (one,two) = (Standing {},Standing {})
+    make_firm(mut s,mut one,[test_block(1.0,[1.0,1.0,1.0]),test_block(1.0,[0.5]),test_block(1.0,[0.5,2.0])])
+    make_firm(mut s,mut two,[test_block(4.0,[1.0,1.0,1.0]),test_block(4.0,[0.5]),test_block(4.0,[0.5,2.0])])
+    assert s.solids.boxes.len() == before.0+2 && s.solids.spheres.len() == before.1+2 && s.solids.capsules.len() == before.2+2
+    make_loose(mut s,mut one)
+    assert s.solids.boxes.len() == before.0+1 && s.solids.boxes[before.0].center.x == 4.0
+    assert s.solids.spheres.len() == before.1+1 && s.solids.spheres[before.1].center.x == 4.0
+    assert s.solids.capsules.len() == before.2+1 && s.solids.capsules[before.2].center.x == 4.0
+}

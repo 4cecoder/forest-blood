@@ -1,0 +1,131 @@
+namespace forest.rules
+
+// Athleticism, strength, weight, calories and sanity. From the original's SkillSettings, PhysicalStrength, Calories and
+// SanitySettings. Only Hard Survival counts calories.
+
+@derive(Copy, Eq, std.Json)
+pub struct Fitness {
+    /// Seconds ever run, and ever held breath.
+    ran:f32 = 0.0, dived:f32 = 0.0,
+    strength:f32 = 20.0, weight:f32 = 205.0,
+    /// What they were at the last dawn: a day changes them by two at most.
+    strength_was:f32 = 20.0, weight_was:f32 = 205.0,
+    eaten:f32 = 0.0, burnt:f32 = 0.0,
+    sanity:f32 = 100.0,
+    /// A rush of adrenaline: seconds of it left, how much stamina it brings, and seconds until the next can come.
+    rush:f32 = 0.0, lift:f32 = 0.0, calm:f32 = 0.0
+}
+
+const RUN_LEVEL:f32 = 6000.0
+const BREATH_LEVEL:f32 = 1500.0
+const HEAVY:f32 = 210.0
+const WEIGHT_MOST:f32 = 305.0
+const WEIGHT_LEAST:f32 = 155.0
+const POUNDS_PER_CALORIE:f32 = 0.00015
+const RUSH_EVERY:f32 = 120.0
+
+/// Whole levels, less when heavy.
+pub fn athleticism(v:Vitals) -> f32 {
+    let levels = be.core.floor(v.fit.ran/RUN_LEVEL)+be.core.floor(v.fit.dived/BREATH_LEVEL)
+    levels*(1.0-0.6*be.core.saturate((v.fit.weight-HEAVY)/(WEIGHT_MOST-HEAVY)))
+}
+
+/// What of the usual stamina and breath an effort takes: each level saves a twentieth, up to half.
+pub fn effort(v:Vitals) -> f32 { std.num.max(1.0-athleticism(v)*0.05,0.5) }
+
+/// Running speed gains a twentieth a level, and crouched running a hundredth: how much may be added to 1.
+pub fn run_gain(v:Vitals) -> (f32,f32) { (std.num.min(athleticism(v)*0.05,0.3),std.num.min(athleticism(v)*0.01,0.85)) }
+
+/// The page about the player counts from 20 to 99.
+pub fn athleticism_shown(v:Vitals) -> f32 { be.core.saturate((v.fit.ran/RUN_LEVEL+v.fit.dived/BREATH_LEVEL)/10.0)*79.0+20.0 }
+
+pub fn strength_shown(v:Vitals) -> f32 { v.fit.strength*blood_ratio(v) }
+
+/// Above 0 more was eaten than burnt today.
+pub fn calorie_excess(v:Vitals) -> f32 { if v.mode is .HardSurvival { v.fit.eaten-v.fit.burnt } else { 0.0 } }
+
+/// Something was hit or chopped.
+fn train(mut v:Vitals) {
+    let hard = v.mode is .HardSurvival
+    if hard { v.fit.burnt += 7.0 }
+    let by:f32 = if hard && calorie_excess(v) < 0.0 { -0.0047 } else { 0.0047 }
+    v.fit.strength = be.core.clamp(be.core.clamp(v.fit.strength+by,v.fit.strength_was-2.0,v.fit.strength_was+2.0),10.0,99.0)
+}
+
+/// A kill costs half a point, a limb cut off one, eating a person three.
+pub fn lose_sanity(mut v:Vitals,amount:f32) { if !(v.mode is .Creative) { v.fit.sanity = be.core.clamp(v.fit.sanity-amount,0.0,100.0) } }
+
+/// Music, a bench or a good meal: 0.01 a second by music, 0.15 on a bench while tired.
+pub fn calm_down(mut v:Vitals,amount:f32) { v.fit.sanity = be.core.clamp(v.fit.sanity+amount,0.0,100.0) }
+
+/// An enemy comes close: half of the missing stamina returns within a second. Not more than once in two minutes.
+pub fn rush(mut v:Vitals) {
+    if v.fit.calm > 0.0 || is_dead(v) { return }
+    v.fit.calm = RUSH_EVERY
+    v.fit.rush = 1.0
+    v.fit.lift = (100.0-v.stamina)*0.5
+}
+
+fn get_fit(mut v:Vitals,a:Around,dt:f32) {
+    if a.cave && !a.asleep { lose_sanity(mut v,0.001*dt) }
+    if a.sitting && v.energy < 100.0 { calm_down(mut v,0.15*dt) }
+    if v.mode is .HardSurvival && !a.asleep {
+        let pace:f32 = if v.chill.swim > 0.0 { 1.5 } else if a.running { 1.0 } else if a.still { 0.06 } else { 0.5 }
+        v.fit.burnt += pace*(1.0+a.logs.to_f32()*0.75)*dt
+    }
+    v.fit.calm = std.num.max(v.fit.calm-dt,0.0)
+    if v.fit.rush > 0.0 {
+        let part = std.num.min(dt,v.fit.rush)
+        v.fit.rush -= part
+        v.stamina = std.num.min(v.stamina+v.fit.lift*part,100.0)
+        v.energy = std.num.max(v.energy,v.stamina)
+    }
+}
+
+// Six in the morning: the day's food turns into weight.
+fn new_dawn(mut v:Vitals) {
+    if v.mode is .HardSurvival { v.fit.weight = be.core.clamp(be.core.clamp(v.fit.weight+calorie_excess(v)*POUNDS_PER_CALORIE,v.fit.weight_was-2.0,v.fit.weight_was+2.0),WEIGHT_LEAST,WEIGHT_MOST) }
+    v.fit.eaten = 0.0
+    v.fit.burnt = 0.0
+    v.fit.strength_was = v.fit.strength
+    v.fit.weight_was = v.fit.weight
+}
+
+test "running and diving make levels that save stamina, and weight takes them away" {
+    let v = Vitals {}
+    assert athleticism_shown(v) == 20.0 && effort(v) == 1.0
+    v.fit.ran = 12500.0
+    v.fit.dived = 1600.0
+    assert athleticism(v) == 3.0 && about_same(effort(v),0.85,0.0001) && about_same(run_gain(v).0,0.15,0.0001)
+    v.fit.ran = 600000.0
+    assert effort(v) == 0.5 && about_same(run_gain(v).0,0.3,0.0001) && athleticism_shown(v) == 99.0
+    v.fit = Fitness { ran:12000.0,weight:305.0 }
+    assert about_same(athleticism(v),0.8,0.0001)
+}
+
+test "strength grows by blows, two a day at most, and shrinks when Hard Survival's player starves" {
+    let v = Vitals {}
+    for _ in 0..100 { spend(mut v,0.0,0.0) }
+    assert about_same(v.fit.strength,20.47,0.001)
+    for _ in 0..1000 { spend(mut v,0.0,0.0) }
+    assert about_same(v.fit.strength,22.0,0.0001)
+    new_dawn(mut v)
+    for _ in 0..1000 { spend(mut v,0.0,0.0) }
+    assert about_same(v.fit.strength,24.0,0.0001) && v.fit.weight == 205.0
+    let h = Vitals { mode:.HardSurvival }
+    for _ in 0..100 { spend(mut h,0.0,0.0) }
+    assert about_same(h.fit.strength,19.53,0.001) && h.fit.burnt == 700.0
+    new_dawn(mut h)
+    assert about_same(h.fit.weight,204.895,0.001) && h.fit.burnt == 0.0
+    h.harm.infected = true
+    assert strength_shown(h) < h.fit.strength
+}
+
+test "fear gives half of the missing stamina back, once in two minutes" {
+    let v = Vitals { stamina:20.0,energy:40.0 }
+    rush(mut v)
+    for _ in 0..90 { get_fit(mut v,Around {},1.0/60.0) }
+    assert about_same(v.stamina,60.0,0.01) && about_same(v.energy,60.0,0.01) && v.fit.rush == 0.0
+    rush(mut v)
+    assert v.fit.rush == 0.0
+}

@@ -1,0 +1,32 @@
+{
+  "counts": {
+    "components": 97363,
+    "files": 65,
+    "filters": 38161,
+    "levels": 31,
+    "null_meshes": 2214,
+    "null_scripts": 13,
+    "resolved_components": 97350,
+    "resolved_meshes": 35947,
+    "scripts": 3830,
+    "transforms": 90920
+  },
+  "keyword_matches": {
+    "build": 861,
+    "craft": 145,
+    "equip": 6,
+    "health": 572,
+    "inventory": 732,
+    "pickup": 1222,
+    "save": 50,
+    "stamina": 1,
+    "storage": 9,
+    "weapon": 315
+  },
+  "max_world_position_error": 0.00162154,
+  "shared_meshes": {
+    "decoded": 2550,
+    "skipped": 0,
+    "vertices": 4362590
+  }
+}

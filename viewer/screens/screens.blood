@@ -1,0 +1,135 @@
+namespace viewer
+
+// What stands on each screen and where, copied from the original's own layout: title and pause menus, difficulty,
+// save slots, options tabs and dialogs.
+
+@derive(Copy, Eq)
+enum Kind { Words, Card, Pick, Slide, Key, Panel, Tick }
+
+/// Where a slider's picture starts and how wide it is, and where its number stands, all from its label. A negative
+/// `tell` hides the number. `mark` is where the default is shown, 0 to 1.
+@derive(Copy)
+struct Bar { start:f32 = 297.0, wide:f32 = 200.0, tell:f32 = 483.0, mark:f32 = -1.0 }
+
+/// One thing on a screen. `size` is the letter size; `act` is .Nothing for plain text.
+struct Spot {
+    label:str, x:f32, y:f32, size:f32, act:forest.host.Act = .Nothing, color:u32 = 0xffffff,
+    hint:str = "", middle:bool = false, medium:bool = false, kind:Kind = .Words,
+    value:str = "", level:f32 = 0.0, live:bool = true, slot:u64 = 0, bar:Bar = Bar {}
+}
+
+/// Text starts here on the title screens, and here when paused.
+const TITLE_LEFT:f32 = 85.0
+const PAUSE_LEFT:f32 = 160.0
+
+fn menu_spots(p:forest.host.MenuPlace,tab:u64,set:forest.host.Settings,saves:Vec<Option<forest.host.Saved>>,wide:f32) -> Vec<Spot> {
+    if p.screen is .Options { return option_spots(tab,set,TITLE_LEFT) }
+    let out:Vec<Spot> = []
+    let lines = forest.host.menu_lines(p)
+    let left:f32 = if p.screen is .Title { TITLE_LEFT } else { TITLE_LEFT-8.0 }
+    let header = forest.host.menu_header(p)
+    if header != "" && !(p.screen is .Slots) { out.push(Spot { label:header.clone(),x:left,y:90.0,size:44.0,color:YELLOW }) }
+    if p.screen is .Slots {
+        out.push(Spot { label:if p.shared { "MULTIPLAYER" } else { "SINGLE PLAYER" },x:left,y:90.0,size:25.0,color:YELLOW })
+        out.push(Spot { label:header,x:left,y:30.0,size:40.0 })
+        add_cards(mut out,saves,72.0,-36.0,wide,false)
+    }
+    if p.screen is .Join {
+        out.push(Spot { label:"NETWORK PLAY ISN'T BUILT YET, SO THERE ARE NO GAMES TO JOIN.",x:left,y:39.0,size:20.0,color:GREY })
+    }
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if p.screen is .Slots && i < forest.host.SLOTS { continue }
+        let last = i+1 == lines.len()
+        let (y,size,color) = if last { (-391.0f32,18.0f32,WHITE) } else { match p.screen {
+            .Difficulty => (39.0-35.0*i.to_f32(),26.0f32,0x8a8a8au32),
+            .Title => if i == 2 { (-79.0f32,33.0f32,GREY) } else { (43.0-52.0*i.to_f32(),44.0f32,WHITE) },
+            _ => (43.0-52.0*i.to_f32(),44.0f32,WHITE)
+        } }
+        out.push(Spot { label:l.label.clone(),x:if last && !(p.screen is .Title) { 87.0 } else { left },y,size,color,act:l.act,hint:l.hint.clone() })
+    }
+    out
+}
+
+const CARD_W:f32 = 250.0
+const CARD_H:f32 = 175.0
+
+// Five cards, 280 apart; drawn closer together on a narrow screen.
+fn add_cards(mut out:Vec<Spot>,saves:Vec<Option<forest.host.Saved>>,x:f32,y:f32,wide:f32,saving:bool) {
+    let k = be.core.min(1.0,(wide-x-40.0)/(279.75*4.0+CARD_W))
+    for i in 0..forest.host.SLOTS {
+        let value = "EMPTY"
+        let used = false
+        if i < saves.len() {
+            if saves[i] is .Some(s) { value = forest.host.mode_label(s.mode); used = true }
+        }
+        out.push(Spot { label:"SLOT ${i+1}",x:x+279.75*k*i.to_f32(),y,size:17.5*k,level:k,kind:.Card,value,slot:i,live:used || saving,
+            act:if saving { .Save { slot:i } } else if used { .Load { slot:i } } else { .Nothing } })
+    }
+}
+
+fn pause_spots() -> Vec<Spot> {
+    [Spot { label:"CONTINUE",x:PAUSE_LEFT,y:44.0,size:44.0,act:.Resume },
+     Spot { label:"OPTIONS",x:PAUSE_LEFT,y:-8.0,size:44.0,act:.Go { to:.Options } },
+     Spot { label:"EXIT TO MAIN MENU",x:PAUSE_LEFT,y:-80.0,size:33.0,act:.Menu },
+     Spot { label:"EXIT TO DESKTOP",x:PAUSE_LEFT,y:-391.0,size:18.0,act:.Quit }]
+}
+
+fn save_spots(saves:Vec<Option<forest.host.Saved>>,shared:bool,saving:bool,wide:f32) -> Vec<Spot> {
+    let out:Vec<Spot> = [Spot { label:if shared { "MULTIPLAYER" } else { "SINGLE PLAYER" },x:PAUSE_LEFT,y:122.0,size:26.0,color:YELLOW }]
+    add_cards(mut out,saves,74.0,-37.0,wide,saving)
+    out.push(Spot { label:"CANCEL",x:145.0,y:-390.0,size:18.0,act:.Back })
+    out
+}
+
+fn overwrite_spots(wide:f32) -> Vec<Spot> {
+    let c = wide*0.5
+    [Spot { label:"OVERWRITE SAVE ?",x:c,y:0.0,size:24.0,middle:true },
+     Spot { label:"CANCEL",x:c-150.0,y:-100.0,size:24.0,middle:true,act:.Back },
+     Spot { label:"CONFIRM",x:c+150.0,y:-100.0,size:24.0,middle:true,act:.Yes }]
+}
+
+fn death_spots(any:bool,wide:f32) -> Vec<Spot> {
+    let out:Vec<Spot> = [Spot { label:"YOU DIED",x:wide*0.5,y:120.0,size:50.0,middle:true,medium:true }]
+    if any { out.push(Spot { label:"CONTINUE",x:wide*0.5,y:-60.0,size:33.0,middle:true,act:.Go { to:.Slots } }) }
+    out.push(Spot { label:"MAIN MENU",x:wide*0.5,y:-120.0,size:33.0,middle:true,act:.Menu })
+    out
+}
+
+/// The next spot that can be chosen, going round. Stays put when nothing else can be.
+fn step_spot(spots:Vec<Spot>,sel:u64,down:bool) -> u64 {
+    let n = spots.len()
+    let at = sel
+    for i in 0..n {
+        at = forest.host.menu_step(at,n,down)
+        if spots[at].live && !(spots[at].act is .Nothing) { return at }
+    }
+    sel
+}
+
+fn first_spot(spots:Vec<Spot>) -> u64 { if spots.is_empty() { 0 } else { step_spot(spots,spots.len()-1,true) } }
+
+test "title screen has the original's lines at the original's places" {
+    let s = menu_spots(forest.host.MenuPlace {},0,forest.host.Settings {},[],1621.0)
+    assert s.len() == 4 && s[0].label == "SINGLE PLAYER" && s[0].x == 85.0 && s[0].y == 43.0 && s[0].size == 44.0
+    assert s[1].y == -9.0 && s[2].label == "OPTIONS" && s[2].y == -79.0 && s[2].size == 33.0 && s[2].color == GREY
+    assert s[3].y == -391.0 && s[3].size == 18.0
+    assert first_spot(s) == 0 && step_spot(s,0,false) == 3 && step_spot(s,3,true) == 0
+}
+
+test "difficulty: header can't be chosen, rows are 35 apart" {
+    let s = menu_spots(forest.host.MenuPlace { screen:.Difficulty,shared:false },0,forest.host.Settings {},[],1621.0)
+    assert s.len() == 7 && first_spot(s) == 1 && s[1].y == 39.0 && s[5].y == -101.0
+    assert step_spot(s,1,false) == 6
+}
+
+test "empty slots can't be loaded but can be saved into, and cards fit a narrow screen" {
+    let place = forest.host.MenuPlace { screen:.Slots,shared:false }
+    let saves:Vec<Option<forest.host.Saved>> = [.None,.Some(forest.host.Saved { mode:.Hard,level:2,saved:0,checkpoint:"" }),.None,.None,.None]
+    let s = menu_spots(place,0,forest.host.Settings {},saves,1216.0)
+    assert s[first_spot(s)].act == .Load { slot:1 } && s[first_spot(s)].value == "HARD"
+    let last = s[6]
+    assert last.kind == .Card && last.x+CARD_W*last.level <= 1216.0
+    let w = save_spots(saves,false,true,1621.0)
+    assert w[first_spot(w)].act == .Save { slot:0 }
+}

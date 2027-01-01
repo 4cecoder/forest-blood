@@ -1,0 +1,18 @@
+namespace forest.host
+
+// Grass, lakes and rivers.
+
+pub struct Scenery { pub grass:Grass = Grass {},
+    /// Pictures of the clouds and of the moon, or -1.
+    pub clouds:i64 = -1, pub moon:i64 = -1,
+    /// Each star's place on the sky and its colour.
+    pub stars:Vec<f32> = []
+}
+
+/// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects;
+/// models asked for here (see `prefab_model`) reach the graphics card with the rest. Fill `w.out.scenery`.
+fn read_scenery(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+    read_water(s,mut w,c)?
+    read_grass(s,mut w)?
+    read_heavens(s,mut w)?
+}

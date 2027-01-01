@@ -1,0 +1,160 @@
+namespace forest.host
+
+// The story's side of the survival book: entries, papers, ticks, pages and bookmarks that come and go. book.blood walks
+// the prefab and asks here what a thing is; `tell_book` then switches it all to what the story says.
+
+/// Something in the book that isn't always there. `within` is the part that it lies in, `up` the way it rises on the page.
+pub struct Inlay { pub on:bool = false, within:u32 = NOWHERE, leaf:u32 = EVERY, up:be.core.Vec3 = be.core.Vec3.ZERO, home:f32 = 0.0, rise:f32 = 0.0 }
+
+// The parts' own views, after the pages' and the bookmarks'.
+const PART_VIEWS:u32 = 1048576
+
+/// What of the story is in the book, by the parts' numbers.
+pub struct StoryPages {
+    papers:Vec<forest.unity.Paper> = [], found:Option<forest.unity.FoundPages> = .None, ticks:Vec<(u64,u64)> = [],
+    pub seats:Option<forest.unity.SeatList> = .None, pub areas:Vec<Vec<(u64,u64)>> = [], pub words:Map<str,str> = Map.new<str,str>(),
+    /// An item, and what the hand shows of it; then the leaf that it's drawn as.
+    held:Vec<(u64,u64)> = [], pub sheets:Map<u64,u32> = Map.new<u64,u32>(),
+    /// Things that are parts, and the parts of the list's entries and their lines.
+    parts:Map<u64,u32> = Map.new<u64,u32>(), jobs:Vec<u32> = [], lines:Vec<u32> = []
+}
+
+/// Metres from one row of the list to the next (SurvivalBookTodo's `_displayOffset`).
+const ROW_RISE:f32 = -0.0035
+
+// A script that the story needs. False when it's none of them.
+fn story_script(mut p:StoryPages,name:str,b:[u8]) -> bool {
+    match name {
+        "StoryCluesFolder" => { if (try forest.unity.clue_papers(b)) is .Ok(x) { p.papers = x } }
+        "DynamicBookPages" => { if (try forest.unity.found_pages(b)) is .Ok(x) { p.found = .Some(x) } }
+        "TickOffSystem" => { if (try forest.unity.ticks(b)) is .Ok(x) { p.ticks = x } }
+        "PassengerManifest" => { if (try forest.unity.seat_list(b)) is .Ok(x) { p.seats = .Some(x) } }
+        "CaveMapDrawer" => { if (try forest.unity.map_areas(b)) is .Ok(x) { p.areas = x } }
+        "InventoryItemView" => { if (try forest.unity.held_thing(b)) is .Ok((item,thing)) { if thing != 0 && is_sheet(item) { p.held.push((item,thing)) } } }
+        _ => { return false }
+    }
+    true
+}
+
+// Papers that are read in the hand.
+fn is_sheet(item:u64) -> bool { item == forest.rules.ITEM_MANIFEST || forest.rules.is_clue(item) }
+
+/// What the screen says about the story, by its names in the language file.
+const STORY_WORDS:[str;5] = ["TODO_LIST_AVAILABLE_MESSAGE","TODO_LIST_DONE_MESSAGE","FOUND_PASSENGER_SEAT_","COLLECTED_ITEM_MESSAGE","INSPECTED_ANIMAL_MESSAGE"]
+
+// Number the things that the scripts name. The list's entries are met by name on the way down.
+fn name_parts(mut b:BookScene) {
+    let things:Vec<u64> = []
+    for p in b.story.papers { for t in p.things { things.push(t) } }
+    for t in b.story.ticks { things.push(t.1) }
+    if b.story.found is .Some(f) { for t in f.tabs { things.push(t) } }
+    if b.story.seats is .Some(s) { for t in s.lines { things.push(t) } }
+    for t in things { if !b.story.parts.contains(t) { new_part(mut b,t) } }
+    b.story.jobs = Vec.filled<u32>(forest.rules.JOBS,NOWHERE)
+    b.story.lines = Vec.filled<u32>(forest.rules.JOBS,NOWHERE)
+}
+
+fn new_part(mut b:BookScene,thing:u64) { b.story.parts.insert(thing,b.parts.len().to_u32()); b.parts.push(Inlay {}) }
+
+// The part that a thing is, or the one it lies in. `frame` is its parent's place.
+fn part_of(mut b:BookScene,thing:u64,name:str,from:Branch,frame:be.core.Float4x4,height:f32) -> u32 {
+    if !b.story.parts.contains(thing) {
+        let job = job_named(name)
+        if job < forest.rules.JOBS { new_part(mut b,thing); b.story.jobs[job] = b.parts.len().to_u32()-1 }
+        else if name == "Done" || name.starts_with("Done (") {
+            for k in 0..b.story.jobs.len() { if b.story.jobs[k] == from.part && from.part != NOWHERE { new_part(mut b,thing); b.story.lines[k] = b.parts.len().to_u32()-1 } }
+        }
+    }
+    let .Some(k) = b.story.parts.lookup(thing) else { return from.part }
+    b.parts[k.to_u64()] = Inlay { within:from.part,leaf:from.leaf,up:frame.rotate(be.core.Vec3.new(0.0,1.0,0.0)),home:height }
+    k
+}
+
+fn job_named(name:str) -> u64 {
+    for k in 0..forest.rules.JOBS { if forest.rules.JOB_NAMES[k] == name { return k } }
+    forest.rules.JOBS
+}
+
+// A page that opens when its drawing is found.
+fn is_found_page(p:StoryPages,thing:u64) -> bool {
+    if p.found is .Some(f) { for g in f.pages { if g.things.contains(thing) { return true } } }
+    false
+}
+
+/// Whether a part, and everything it lies in, is there.
+fn part_shown(parts:Vec<Inlay>,part:u32) -> bool {
+    let k = part
+    while k != NOWHERE { if !parts[k.to_u64()].on { return false }; k = parts[k.to_u64()].within }
+    true
+}
+
+/// How far a part, with everything it lies in, has moved on its page.
+fn part_rise(parts:Vec<Inlay>,part:u32) -> be.core.Vec3 {
+    let out = be.core.Vec3.ZERO
+    let k = part
+    while k != NOWHERE { let p = parts[k.to_u64()]; out = out.add(p.up.scale(p.rise)); k = p.within }
+    out
+}
+
+fn switch(mut b:BookScene,thing:u64,on:bool) { if b.story.parts.lookup(thing) is .Some(k) { b.parts[k.to_u64()].on = on } }
+
+/// Show what the story has come to.
+pub fn tell_book(mut b:BookScene,t:forest.rules.Tale) {
+    let tall = Vec.filled<bool>(forest.rules.JOBS,false)
+    for l in b.lines { for k in 0..tall.len() { if l.part == b.story.jobs[k] && l.part != NOWHERE && l.text.contains("\n") { tall[k] = true } } }
+    let rows = forest.rules.job_rows(t.jobs,tall)
+    for k in 0..forest.rules.JOBS {
+        let text = b.story.jobs[k]
+        if text == NOWHERE { continue }
+        b.parts[text.to_u64()].on = rows[k].is_some()
+        if rows[k] is .Some(row) { b.parts[text.to_u64()].rise = ROW_RISE*row.to_f32()-b.parts[text.to_u64()].home }
+        if b.story.lines[k] != NOWHERE { b.parts[b.story.lines[k].to_u64()].on = t.jobs[k].done }
+    }
+    for i in 0..b.story.papers.len() { let on = forest.rules.has_clue(t,b.story.papers[i].item); for thing in b.story.papers[i].things.clone() { switch(mut b,thing,on) } }
+    for (kind,mark) in b.story.ticks.clone() { switch(mut b,mark,t.inspected.contains(kind)) }
+    if b.story.seats.clone() is .Some(s) {
+        for l in mut b.lines { if l.source == s.count { l.text = "${t.passengers.len()}/${s.lines.len()}" } }
+        for k in 0..s.lines.len() { switch(mut b,s.lines[k],t.passengers.contains(k)) }
+    }
+    let .Some(f) = b.story.found.clone() else { return }
+    // The bookmarks are handed out in order to the pages that are there.
+    let next:u64 = 0
+    for tab in f.tabs { switch(mut b,tab,false) }
+    for p in f.pages {
+        let on = forest.rules.has_clue(t,p.item)
+        for k in 0..b.leaves.len() {
+            if !p.things.contains(b.leaves[k].thing) { continue }
+            b.leaves[k].open = on
+            if !on || next >= f.tabs.len() { continue }
+            switch(mut b,f.tabs[next],true)
+            if b.story.parts.lookup(f.tabs[next]) is .Some(part) { for tap in mut b.taps { if tap.part == part && tap.tab { tap.touch = Touch.Turn { leaf:k.to_u32() } } } }
+            next += 1
+        }
+    }
+}
+
+/// What a link to a page that isn't there says: the same as that page's own link onwards.
+fn link_text(b:BookScene,line:u64) -> str {
+    let at = line
+    for step in 0..b.leaves.len() {
+        let tap = b.lines[at].link
+        if tap == NOWHERE { break }
+        let way = b.taps[tap.to_u64()].way
+        let to = NOWHERE
+        if b.taps[tap.to_u64()].touch is .Turn { leaf } { to = leaf }
+        if way == 0 || to == NOWHERE || b.leaves[to.to_u64()].open { break }
+        let next = at
+        for k in 0..b.lines.len() { if b.lines[k].link != NOWHERE && b.lines[k].leaf == to && b.taps[b.lines[k].link.to_u64()].way == way { next = k } }
+        if next == at { break }
+        at = next
+    }
+    b.lines[at].text.clone()
+}
+
+test "a part is there only with what it lies in, and moves with it" {
+    let up = be.core.Vec3.new(0.0,1.0,0.0)
+    let parts:Vec<Inlay> = [Inlay { on:true,up,rise:-2.0 },Inlay { on:true,within:0 },Inlay { on:true,within:1,up,rise:0.5 }]
+    assert part_shown(parts,2) && part_shown(parts,NOWHERE) && part_rise(parts,2).y == -1.5 && part_rise(parts,NOWHERE).y == 0.0
+    parts[0].on = false
+    assert !part_shown(parts,2) && !part_shown(parts,1)
+}

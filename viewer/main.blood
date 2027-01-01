@@ -1,0 +1,86 @@
+namespace viewer
+
+// Saves and settings go where the desktop keeps programs' data.
+fn data_home() -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    let base = std.os.env("XDG_DATA_HOME") ?? ""
+    if base == "" {
+        let home = std.os.env("HOME") ?? ""
+        if home == "" { return .None }
+        base = "$home/.local/share"
+    }
+    let path = "$base/forest-blood"
+    // Failing because it's there already is the usual case. Writes report any other trouble.
+    let _ = try std.sys.Fs.create_dir(path)
+    .Some(path)
+}
+
+/// The window with everything that the menus draw with. None when it can't be had; why is told.
+fn open_window(data:str,home:str) -> Option<Ui> needs { std.sys.Process,Call,Display,std.sys.Clock,Gl,XAsk,Sys,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let .Some(way) = start_display() else { return .None }
+    let opened = open_view(way.name)
+    if way.fd >= 0 { let _ = Sys.close(way.fd) }
+    let .Some(s) = opened else {
+        std.sys.Stdio.eprintln("The X server turned the game away or has no 24-bit colour. Run forest-view --preflight --plain to see which.")
+        return .None
+    }
+    let .Some(ui) = dress_window(s,data,home) else { close_view(s); return .None }
+    let _ = resize(mut ui,1280,720)
+    if ui.set.fullscreen { fullscreen(ui.s,true) }
+    ui.gl = (std.os.env("FOREST_RENDERER") ?? "") != "software" && start_gl(ui.s)
+    .Some(ui)
+}
+
+// Everything of `Ui` that is read from files, for a window that is there already.
+fn dress_window(move s:ViewWindow,data:str,home:str) -> Option<Ui> needs { Display,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let .Some(look) = open_look(data) else {
+        std.sys.Stdio.eprintln("The menu's fonts weren't found in $data.")
+        return .None
+    }
+    take_hand(mut s,data)
+    .Some(Ui { s,look,hud:open_hud(data),home:home.clone(),set:forest.host.read_settings(home),t:be.raster.Target.new(1280,720,1),trace:(std.os.env("FOREST_TRACE") ?? "") != "" })
+}
+
+pub fn main() -> u8 fails { std.Malformed,std.sys.IoError,forest.host.NoVisibleGeometry, std.Overflow } {
+    provide { std.Unsafe,std.sys.Host,Display,Gl,XAsk,Sys,Call,SoundCall,Late,std.tasks.PoolTasks } {
+        // One pool of memory for all threads (M_ARENA_MAX). With one each, every resize left pieces behind in several of them.
+        let _ = Sys.allocator(-8,1)
+        let args = std.os.args()
+        if args.contains("--preflight") { return run_preflight(args) }
+        if args.len() > 3 {
+            std.sys.Stdio.eprintln("usage: forest-view [INSTALL_ROOT [LEVEL [EVENTS.json]]]\n       forest-view --preflight [--plain] [INSTALL_ROOT]")
+            return 2
+        }
+        let root = if args.is_empty() { "" } else { args[0].clone() }
+        let p = forest.host.preflight(root,std.os.env("HOME") ?? "")
+        if p.status != "data_found" {
+            let (wrong,cure) = game_trouble(p.status)
+            std.sys.Stdio.eprintln("$wrong $cure")
+            return 2
+        }
+        let chosen = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 0 }
+        // FOREST_PICTURE="x,y,z,yaw,pitch,width,height,FILE.ppm": draw the world from there and stop. See tools/play view.
+        let spots = std.os.env("FOREST_PICTURE") ?? ""
+        if spots != "" { return if world_pictures(p.data,spots) { 0 } else { 1 } }
+        let .Some(home) = data_home() else {
+            std.sys.Stdio.eprintln("Set HOME or XDG_DATA_HOME: there is nowhere to keep saves.")
+            return 2
+        }
+        let .Some(ui) = open_window(p.data,home) else { return 1 }
+        defer { close_view(ui.s) }
+        if chosen == 0 {
+            play_from_title(mut ui,p.data)
+            return 0
+        }
+        let session = forest.host.open_session(p.data,chosen) catch {
+            forest.host.NoVisibleGeometry { .. } => {
+                std.sys.Stdio.eprintln("Level $chosen has nothing to draw")
+                return 2
+            },
+            _ => ?
+        }
+        if args.len() == 3 { forest.host.attach_events(mut session,args[2])? }
+        std.sys.Stdio.eprintln("Loaded level $chosen from ${p.data}")
+        if inspect_level(mut ui,mut session,"forest-view-level$chosen.json") is .Title { play_from_title(mut ui,p.data) }
+        0
+    }
+}

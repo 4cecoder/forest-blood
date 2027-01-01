@@ -1,0 +1,92 @@
+namespace forest.unity
+
+// Unity 5.6 player MeshRenderer prefix, verified against AssetStudio
+// Classes/Renderer.cs. An owner is visible if any of its renderers is enabled.
+// GameObject and ancestor activation are applied separately by the caller.
+fn add_renderer(b:[u8],mut c:Cursor,mut flags:Map<str,bool>) fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    let enabled = number(b,mut c,1)?
+    if enabled > 1 { fail std.Malformed { at:c.pos-1 } }
+    if owner.file != 0 || owner.path == "0" { return }
+    let visible = enabled == 1 || (flags.lookup(owner.path) ?? false)
+    flags.insert(owner.path,visible)
+}
+
+pub fn renderer_flags(b:[u8]) -> Map<str,bool> fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at:8 } }
+    let flags = Map.new<str,bool>()
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != 23 { continue }
+        let c = object_reader(b,dir,i,23)?
+        add_renderer(b,mut c,mut flags)?
+    }
+    flags
+}
+
+/// Each MeshRenderer's GameObject, by component ID.
+pub fn renderer_owners(b:[u8]) -> Map<str,str> fails { std.Malformed } {
+    let dir = serialized(b)?
+    let out = Map.new<str,str>()
+    for i in 0..dir.entries.len() {
+        if dir.entries[i].class_id != 23 { continue }
+        let c = object_reader(b,dir,i,23)?
+        let owner = link(b,mut c)?
+        if owner.file == 0 { out.insert(dir.entries[i].name.clone(),owner.path) }
+    }
+    out
+}
+
+test "renderer flags respect serialized entry boundaries and version" {
+    let b:[u8;109] = [0;109]
+    b[3] = 64
+    b[7] = 109
+    b[11] = 17
+    b[15] = 96
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[31] = 1
+    b[35] = 23
+    b[58] = 1
+    b[64] = 1
+    b[76] = 13
+    b[100] = 42
+    assert renderer_flags(b)?.lookup("42") == .Some(false)
+    b[108] = 1
+    assert renderer_flags(b)?.lookup("42") == .Some(true)
+    b[108] = 2
+    let invalid = try renderer_flags(b)
+    assert invalid.is_err()
+    b[108] = 1
+    b[76] = 12
+    let truncated = try renderer_flags(b)
+    assert truncated.is_err()
+    b[35] = 33
+    assert renderer_flags(b)?.len() == 0
+    b[22] = 53
+    let wrong = try renderer_flags(b)
+    assert wrong.is_err()
+}
+
+test "renderer flags merge local owners and exclude null or external references" {
+    let b:[u8;13] = [0;13]
+    let c = Cursor { pos:0,end:13,be:true }
+    let flags = Map.new<str,bool>()
+    add_renderer(b,mut c,mut flags)?
+    b[3] = 1
+    b[11] = 9
+    b[12] = 1
+    c.pos = 0
+    add_renderer(b,mut c,mut flags)?
+    assert flags.len() == 0
+    b[3] = 0
+    for i in 0..3 {
+        b[12] = if i == 1 { 1 } else { 0 }
+        c.pos = 0
+        add_renderer(b,mut c,mut flags)?
+        assert flags.lookup("9") == .Some(i > 0)
+    }
+}

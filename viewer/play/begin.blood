@@ -1,0 +1,158 @@
+namespace viewer
+
+// From the title into a game and back: loading the level, bringing the plane down, standing the player up.
+
+struct Opened { session:Option<forest.host.Session>, world:Option<forest.host.Outdoors> }
+
+/// Read a level behind the loading screen. The open world comes too if there is a card to draw it.
+fn load_level(mut ui:Ui,root:str,level:u64) -> Opened needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    let done = std.sync.Atomic.new(false)
+    let wide = ui.gl && level == forest.host.NEW_GAME_LEVEL
+    let bag = ui.mat.is_none()
+    let pages = ui.book.is_none()
+    let w = ui.w
+    let h = ui.h
+    scope {
+        let screens = fork { warm_screens(root,bag,pages,w,h) }
+        let job = fork {
+            let world:Option<forest.host.Outdoors> = .None
+            let session:Option<forest.host.Session> = .None
+            if wide {
+                let read:Option<forest.host.Outdoors> = try forest.host.open_outdoors(root)
+                if move read is .Some(out) { session = try forest.host.walk_session(root,mut out); world = .Some(out) }
+            }
+            if session.is_none() { session = try forest.host.open_session(root,level) }
+            done.store(true,.Release)
+            Opened { session,world }
+        }
+        show_loading(mut ui,root,done)
+        let warm = std.tasks.Task.join_ok(move screens)
+        if bag { ui.mat = std.mem.take(mut warm.mat) }
+        if pages { ui.book = std.mem.take(mut warm.book) }
+        std.tasks.Task.join_ok(move job)
+    }
+}
+
+/// The player prefab's eye over its feet.
+const EYE_HEIGHT:f32 = 4.281
+
+// The world is drawn off-screen, so another X server can do it. Tests on a hidden screen name the desktop's in
+// FOREST_GL_DISPLAY, to use its graphics card through a window that is never shown.
+fn start_gl(s:ViewWindow) -> bool needs { Display,Gl,std.sys.Env } {
+    let other = std.os.env("FOREST_GL_DISPLAY") ?? ""
+    if other != "" {
+        let display = open_display(other)
+        if display != 0 {
+            let screen = Display.screen(display)
+            if open_gl(display,Display.window(display,Display.root(display,screen),0,0,64,64,0,0,0),screen) { return true }
+            Display.close(display)
+        }
+    }
+    open_gl(s.display,s.window,Display.screen(s.display))
+}
+
+// Bring the plane down, and put a new player in its aisle.
+fn arrive(mut world:forest.host.Outdoors,mut s:forest.host.Session,site:u64) {
+    let .Some((at,yaw)) = forest.host.crash(mut world,site) else { return }
+    s.eye.pos = at.add(be.core.Vec3.new(0.0,EYE_HEIGHT,0.0))
+    s.eye.yaw = yaw
+    s.eye.pitch = 0.0
+}
+
+// What a new game starts with. Tests add to it: FOREST_GIVE="57:20,78:4" gives twenty sticks and four logs.
+fn given_satchel(c:forest.rules.Catalog) -> forest.rules.Satchel needs { std.sys.Env } {
+    let out = forest.rules.new_satchel(c)
+    for part in (std.os.env("FOREST_GIVE") ?? "").split(",") {
+        let pair:Vec<u64> = []
+        for p in part.trim().split(":") { let n:Option<u64> = try std.num.parse_u64(p); if n is .Some(v) { pair.push(v) } }
+        if pair.len() == 2 { let _ = forest.rules.gain_item(c,mut out,pair[0],pair[1]) }
+    }
+    out
+}
+
+/// Where playing goes on from, and where it stopped. The last two let newer code take over: see viewer/live.
+enum Standing { Title, Open { run:Run, home:str, own:Option<Run> }, Playing { game:Game }, Left }
+
+// Load the game that `run` names, or a new one. `home` is where its save lies, and
+// `own` the slot that it goes on with if that is another. None: there is nothing to play.
+fn open_game(mut ui:Ui,data:str,move run:Run,home:str,own:Option<Run>) -> Option<Game> needs { Display,Gl,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let level = forest.host.NEW_GAME_LEVEL
+    let saved:Option<forest.host.Saved> = .None
+    if run.slot is .Some(slot) {
+        saved = forest.host.read_slot(home,run.shared,slot)
+        if saved is .Some(s) { run.mode = s.mode; level = s.level }
+    }
+    if saved is .Some(s) { run.site = s.site; run.time = s.time } else { run.site = std.sys.Clock.now()/1000; run.time = forest.host.FIRST_TIME }
+    free_cards(mut ui)
+    let opened = load_level(mut ui,data,level)
+    let .Some(session) = move opened.session else {
+        std.sys.Stdio.eprintln("Could not load level $level")
+        return .None
+    }
+    if move opened.world is .Some(world) {
+        arrive(mut world,mut session,run.site)
+        forest.host.make_solid(world,mut session)
+        forest.host.settle(mut world,session)
+        if make_card(move world) is .Some(card) { ui.cards.push(card) }
+    }
+    if saved is .Some(s) {
+        if (try forest.host.restore_session(mut session,s.checkpoint)).is_err() { std.sys.Stdio.eprintln("That save doesn't match this level; starting it afresh") }
+    }
+    forest.host.start_walking(mut session,if saved.is_none() { land_under(ui,session) } else { .None })
+    let g = Game { session,run,data:data.clone() }
+    if ui.mat is .Some(mat) { g.bag = if g.run.slot is .Some(slot) { forest.host.load_satchel(mat.scene.catalog,forest.host.satchel_path(home,g.run.shared,slot)) } else { given_satchel(mat.scene.catalog) } }
+    let usual = std.mem.replace(mut ui.home,home.clone())
+    begin_systems(mut ui,mut g)
+    ui.home = usual
+    if own is .Some(r) { g.run.slot = r.slot; g.run.shared = r.shared }
+    .Some(g)
+}
+
+/// Play from there until the player leaves, or newer code wants to go on from where this stops.
+fn play_on(mut ui:Ui,data:str,move from:Standing) -> Standing needs { Display,Gl,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let place = from
+    loop {
+        place = match move place {
+            .Left => { return .Left }
+            .Title => match title_with_music(mut ui,data) {
+                .Leave => .Left,
+                .Swap => { return .Title }
+                .Begin { mode,shared } => .Open { run:Run { mode,shared },home:ui.home.clone(),own:.None },
+                .Resume { shared,slot } => .Open { run:Run { shared,slot:.Some(slot) },home:ui.home.clone(),own:.None }
+            },
+            .Open { run,home,own } => match open_game(mut ui,data,move run,home,own) { .Some(game) => .Playing { game }, .None => .Title },
+            .Playing { game } => match play_game(mut ui,mut game) {
+                .Title => { free_cards(mut ui); .Title }
+                .Leave => .Left,
+                .Swap => { return .Playing { game } }
+                .Load { slot } => { game.run.slot = .Some(slot); .Open { run:game.run.clone(),home:ui.home.clone(),own:.None } }
+            }
+        }
+    }
+}
+
+fn title_with_music(mut ui:Ui,data:str) -> Start needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    title_noises(mut ui,true)
+    let next = run_title(mut ui,data)
+    title_noises(mut ui,false)
+    next
+}
+
+/// Play with the mixer beside it, on a thread of its own.
+fn play_aloud(mut ui:Ui,data:str,move from:Standing) -> Standing needs { Display,Gl,SoundCall,Late,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    ui.sound = Sound {}
+    start_sound(mut ui)
+    let post = ui.sound.post
+    let asked = std.os.env("FOREST_SOUND") ?? ""
+    scope {
+        let mixer = fork { run_mixer(post,data,asked) }
+        let end = play_on(mut ui,data,move from)
+        // Saves and settings are written by now, and X closes the window of a program that is gone. A live game is
+        // opened again from its last save.
+        if !stop_sound(ui) { Late.exit(if end is .Left { 0 } else { 1 }) }
+        std.tasks.Task.join_ok(move mixer)
+        end
+    }
+}
+
+fn play_from_title(mut ui:Ui,data:str) needs { Display,Gl,SoundCall,Late,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { let _ = play_aloud(mut ui,data,.Title) }

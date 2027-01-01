@@ -1,0 +1,84 @@
+namespace viewer
+
+// Draws the ground plants round the eye, kind by kind.
+
+struct GrassCard { shade:Shade, size:i32, tone:i32, blades:u32, list:u32, array:u32 }
+
+const INDIRECT:u32 = 0x8f3f
+
+/// The blades move to the card, and are gone from `out`.
+fn make_grass_card(mut made:Made,mut out:forest.host.Outdoors) -> Option<GrassCard> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = noted_shade(mut made,GRASS_VERTEX,"$SUNLIT$GRASS_PIXEL") else { return .None }
+    let b:[u32;2] = [0;2]
+    Gl.buffers(2,mut b)
+    note(mut made.buffers,b)
+    let a:[u32;1] = [0]
+    Gl.arrays(1,mut a)
+    note(mut made.arrays,a)
+    Gl.bind_array(a[0])
+    Gl.bind_buffer(ARRAY,b[0])
+    let all = std.mem.take(mut out.scenery.grass.blades)
+    let size:u64 = 0
+    for row in all { size += row.len()*4 }
+    Gl.room(ARRAY,size.to_i64(),0,0x88e4)
+    let at:u64 = 0
+    for row in all {
+        if row.is_empty() { continue }
+        Gl.part_of_words(ARRAY,at.to_i64(),(row.len()*4).to_i64(),row)
+        at += row.len()*4
+    }
+    Gl.enable_input(0)
+    Gl.whole_input(0,2,0x1405,8,0)
+    Gl.each(0,1)
+    Gl.use_program(shade.id)
+    for (name,unit) in [(c"tall",0i32),(c"albedo",1i32),(c"near_sun",12i32),(c"far_sun",13i32)] { Gl.set_int(Gl.uniform(shade.id,name),unit) }
+    .Some(GrassCard { shade,size:Gl.uniform(shade.id,c"size"),tone:Gl.uniform(shade.id,c"tone"),blades:b[0],list:b[1],array:a[0] })
+}
+
+// How much of a sward shows from `away` metres: as the shader thins it, with the sward's own width in hand.
+fn thinned(count:u32,away:f32) -> u32 { be.core.min(count.to_f32()*be.core.min(40.0/be.core.max(away,1.0),1.0)+1.0,count.to_f32()).to_u32() }
+
+// What to draw: for each kind, its draws one after another.
+fn cut_grass(g:forest.host.Grass,s:Sight,far:f32) -> Vec<Vec<u32>> {
+    let lists = Vec.from_fn(g.kinds.len(),|_| Vec.new<u32>())
+    for p in g.patches {
+        let away = p.middle.sub(s.eye).length()-p.reach
+        if away > far || !in_sight(s,p.middle,p.reach) { continue }
+        for i in p.first..p.first+p.count {
+            let w = g.swards[i]
+            for v in [4u32,thinned(w.count,away),0u32,w.first] { lists[w.kind].push(v) }
+        }
+    }
+    lists
+}
+
+fn show_grass(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
+    let far = if c.slow { 30.0 } else { forest.host.GRASS_FAR }
+    let lists = cut_grass(c.out.scenery.grass,s,far)
+    Gl.off(0x0b44)
+    Gl.use_program(c.grass.shade.id)
+    Gl.set_four(c.grass.shade.frame,20,frame)
+    Gl.bind_array(c.grass.array)
+    Gl.bind_buffer(INDIRECT,c.grass.list)
+    show_picture(0,c.heights)
+    for i in 0..lists.len() {
+        let k = c.out.scenery.grass.kinds[i]
+        if lists[i].is_empty() || k.sheet < 0 { continue }
+        show_picture(1,c.pictures[k.sheet.cast_unsigned()])
+        Gl.set_four(c.grass.size,1,k.size)
+        Gl.set_four(c.grass.tone,1,[k.noise,k.tints[0],k.tints[1],far])
+        Gl.words(INDIRECT,(lists[i].len()*4).to_i64(),lists[i],0x88e0)
+        Gl.draw_list(5,0,(lists[i].len()/4).to_u32().cast_signed(),0)
+        c.calls += 1
+    }
+    Gl.bind_buffer(INDIRECT,0)
+}
+
+test "grass is drawn where one looks, all of it underfoot and little of it far off" {
+    let g = forest.host.Grass { kinds:[forest.host.GrassKind { sheet:0,size:[1.0;4],noise:0.1,tints:[1.0;2] }],wide:1000.0,blades:[],patches:[],
+        swards:[forest.host.Sward { kind:0,first:0,count:1000 },forest.host.Sward { kind:0,first:1000,count:1000 },forest.host.Sward { kind:0,first:2000,count:1000 }] }
+    for (i,z) in [(0u64,0.0f32),(1u64,220.0f32),(2u64,-100.0f32)] { g.patches.push(forest.host.GrassPatch { middle:be.core.Vec3.new(0.0,0.0,z),reach:20.0,first:i,count:1 }) }
+    let list = cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),250.0)
+    assert list[0] == [4,1000,0,0,4,201,0,1000]
+    assert cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),100.0)[0].len() == 4
+}

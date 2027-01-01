@@ -1,0 +1,79 @@
+namespace viewer
+
+// Finished things that keep something: log, stick and rock holders, rain collectors, drying racks and shelters.
+
+fn step_stores(mut g:Game,dt:f32) {
+    for i in 0..g.building.all.len() {
+        if !g.building.all[i].lot.done { continue }
+        g.building.all[i].lot.water = forest.rules.collect(g.building.all[i].lot.water,g.building.rain,dt,(forest.host.later(0.0,dt))/360.0)
+    }
+}
+
+fn step_use(mut ui:Ui,mut g:Game,i:u64,u:u64,dt:f32) -> bool {
+    let uses = ui.cards[0].out.plans.all[plan_at(ui,g.building.all[i].lot.kind)].uses[u]
+    match uses.what {
+        .Fire => use_fire(mut ui,mut g,i,dt),
+        .Holder { item } => use_holder(mut ui,mut g,i,item,uses.shown.len()),
+        .Water => use_water(mut ui,mut g,i,dt),
+        .Rack => use_rack(mut ui,mut g,i,dt),
+        .Rest => false
+    }
+}
+
+// ItemHolder: the take key takes one, the craft key puts one in.
+fn use_holder(mut ui:Ui,mut g:Game,i:u64,item:u64,most:u64) -> bool {
+    if take_press(mut g,bit(ACT_TAKE) | bit(ACT_BUILD)) {
+        let .Some(mat) = ui.mat else { return false }
+        if g.building.all[i].lot.store == 0 || forest.rules.gain_item(mat.scene.catalog,mut g.bag,item,1) == 0 { return false }
+        g.building.all[i].lot.store -= 1
+        play_cue(mut ui,.Take)
+    } else if take_press(mut g,bit(ACT_CRAFT)) {
+        if g.building.all[i].lot.store >= most || !forest.rules.spend_one(mut g.bag,item) { return false }
+        g.building.all[i].lot.store += 1
+        play_cue(mut ui,.AddPiece)
+    } else { return false }
+    show_stead(mut ui,mut g,i)
+    true
+}
+
+fn use_water(mut ui:Ui,mut g:Game,i:u64,dt:f32) -> bool {
+    if !held_long(mut g,ACT_TAKE,dt) { return false }
+    let .Some(left) = forest.rules.drink_rain(mut g.vitals,g.building.all[i].lot.water) else { return false }
+    g.building.all[i].lot.water = left
+    play_cue(mut ui,.Drink)
+    true
+}
+
+fn use_rack(mut ui:Ui,mut g:Game,i:u64,dt:f32) -> bool {
+    choose_food(mut g,false)
+    if ready_meal(g.building.all[i].lot,true) is .Some(k) && held_long(mut g,ACT_TAKE,dt) { return eat_meal(mut ui,mut g,i,k,true) }
+    if take_press(mut g,bit(ACT_CRAFT)) { return lay_meal(mut ui,mut g,i) }
+    false
+}
+
+/// The shelter that the player is at, if any: for saving and sleeping.
+fn shelter_near(ui:Ui,g:Game) -> Option<u64> {
+    let p = hands_at(g)
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        if !s.lot.done || s.spot.sub(p).length() > s.reach+6.0 { continue }
+        for u in ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)].uses { if u.what == .Rest && s.up.at.transform(u.middle).sub(p).length() < u.reach+HANDS_REACH { return .Some(i) } }
+    }
+    .None
+}
+
+/// Whether the player is where the original lets them save.
+fn near_shelter(ui:Ui,g:Game) -> bool { !ui.cards.is_empty() && shelter_near(ui,g).is_some() }
+
+/// Whether the player is where the original lets them sleep: at a finished shelter or bed, with nothing in hand to place.
+/// Whether it is time to sleep again is the clock's to say (ShelterTrigger.CanSleep: elapsed time past NextSleepTime).
+fn can_sleep_here(ui:Ui,g:Game) -> bool { g.building.placing.is_none() && near_shelter(ui,g) }
+
+/// The player has slept: a leaf shelter falls in (ShelterTrigger.DelayedCollapse). True when one did.
+fn slept_here(mut ui:Ui,mut g:Game) -> bool {
+    if ui.cards.is_empty() { return false }
+    let .Some(i) = shelter_near(ui,g) else { return false }
+    if !forest.rules.falls_after_sleep(g.building.all[i].lot.kind) { return false }
+    drop_stead(mut ui,mut g,i)
+    true
+}

@@ -1,0 +1,122 @@
+namespace forest.unity
+
+// Player layouts for Unity 5.6 Light (108), Camera (20) and Font (128) objects: only the leading fields that drawing needs.
+
+@derive(Copy, std.Eq)
+pub enum LightKind { Spot, Directional, Point, Area }
+
+pub struct Lamp { pub owner:str, pub kind:LightKind, pub color:Vec<f64>, pub intensity:f64, pub range:f64, pub angle:f64, pub shadow:bool }
+pub struct Lens { pub owner:str, pub clear:u64, pub background:Vec<f64>, pub fov:f64 }
+pub struct Stage { pub lamps:Vec<Lamp>, pub lenses:Vec<Lens> }
+
+fn head(b:[u8],mut c:Cursor) -> (str,bool) fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    let on = number(b,mut c,1)? != 0
+    advance(mut c,3)?
+    (owner.path,on && owner.file == 0)
+}
+
+/// Every enabled light and camera, whether or not its owner is active.
+pub fn stage(b:[u8]) -> Stage fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at:8 } }
+    let out = Stage { lamps:[],lenses:[] }
+    for item in dir.entries {
+        if item.class_id != 108 && item.class_id != 20 { continue }
+        let c = Cursor { pos:item.offset,end:item.offset+item.size,be:b[16] == 1 }
+        let (owner,on) = head(b,mut c)?
+        if !on { continue }
+        if item.class_id == 108 {
+            let code = number(b,mut c,4)?
+            let kind = match code { 0 => LightKind.Spot, 1 => LightKind.Directional, 2 => LightKind.Point, 3 => LightKind.Area, _ => { fail std.Malformed { at:c.pos } } }
+            let color = vector(b,mut c,4)?
+            let v = vector(b,mut c,3)?
+            advance(mut c,4)? // cookie size
+            let shadow = number(b,mut c,4)? != 0
+            out.lamps.push(Lamp { owner,kind,color,intensity:v[0],range:v[1],angle:v[2],shadow })
+        } else {
+            let clear = number(b,mut c,4)?
+            let background = vector(b,mut c,4)?
+            advance(mut c,24)? // viewport rectangle, near and far
+            let v = vector(b,mut c,1)?
+            out.lenses.push(Lens { owner,clear,background,fov:v[0] })
+        }
+    }
+    out
+}
+
+/// The TrueType file inside a dynamic Font, if it has this name. Its place in the object depends on a saved glyph cache,
+/// so look for a length, a TrueType signature and a table count that all agree.
+pub fn piece_font(p:Piece,name:str) -> Option<Vec<u8>> fails { std.Malformed } {
+    if p.entry.class_id != 128 { fail std.Malformed { at:0 } }
+    let b:[u8] = p.b
+    let end = p.entry.offset+p.entry.size
+    let c = Cursor { pos:p.entry.offset,end,be:b[16] == 1 }
+    if aligned_text(b,mut c)? != name { return .None }
+    while c.pos+16 <= end {
+        let size = number(b,mut c,4)?
+        let q = c.pos
+        if size < 1024 || size > end-q || b[q] != 0 || b[q+1] != 1 || b[q+2] != 0 || b[q+3] != 0 || b[q+4] != 0 || b[q+5] < 4 || b[q+5] > 64 { continue }
+        return .Some(b[q..q+size].to_vec())
+    }
+    .None
+}
+
+test "a font's file is found by its name and signature" {
+    let body = Vec.filled<u8>(1060,0)
+    body[0] = 1
+    body[4] = 'F'
+    body[20] = 0
+    body[21] = 4 // 1024 bytes, from 24
+    body[25] = 1
+    body[29] = 9
+    let l = Ledger { rows:[],externals:[],big:false }
+    let p = piece(l,Row { id:1,offset:0,size:1060,class:128 },body)
+    let .Some(f) = piece_font(p,"F")? else { fail std.Malformed { at:0 } }
+    assert f.len() == 1024 && f[1] == 1 && f[5] == 9
+    assert piece_font(p,"G")?.is_none()
+    p.b[49] = 200
+    assert piece_font(p,"F")?.is_none()
+}
+
+/// A script component and the first asset it keeps.
+pub struct Attached { pub script:Link, pub asset:Link }
+
+/// Every enabled script component of one object that starts with a link to an asset.
+pub fn attached(b:[u8],l:Ledger,owner:u64) -> Vec<Attached> fails { std.Malformed } {
+    let out:Vec<Attached> = []
+    for r in l.rows {
+        if r.class != 114 || r.size < 44 { continue }
+        check_range(r.offset,r.size,b.len())?
+        let c = Cursor { pos:r.offset,end:r.offset+r.size,be:l.big }
+        let at = link(b,mut c)?
+        let on = number(b,mut c,4)? != 0
+        let script = link(b,mut c)?
+        if !on || at.file != 0 || path_bits(at.path) != .Some(owner) { continue }
+        aligned_text(b,mut c)?
+        if c.end-c.pos < 12 { continue }
+        out.push(Attached { script,asset:link(b,mut c)? })
+    }
+    out
+}
+
+test "a stage is refused when its archive isn't one" {
+    let b:[u8;8] = [0;8]
+    assert (try stage(b)).is_err()
+}
+
+test "only the owner's enabled scripts are attached" {
+    let b:[u8;44] = [0;44]
+    b[4] = 9 // owner
+    b[12] = 1
+    b[20] = 5 // script
+    b[36] = 6 // asset
+    let l = Ledger { rows:[Row { id:1,offset:0,size:44,class:114 }],externals:[],big:false }
+    let found = attached(b,l,9)?
+    assert found.len() == 1 && found[0].script.path == "5" && found[0].asset.path == "6"
+    assert attached(b,l,8)?.is_empty()
+    b[12] = 0
+    assert attached(b,l,9)?.is_empty()
+    l.rows[0].size = 45
+    assert (try attached(b,l,9)).is_err()
+}

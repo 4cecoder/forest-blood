@@ -1,0 +1,162 @@
+namespace viewer
+
+// The story as time passes: what other systems publish goes through `tell_story`, and what comes of it is said and shown.
+// The rules are in rules/story, what is read from the installation in runtime/story.
+
+struct Story {
+    tale:forest.rules.Tale = forest.rules.new_tale(1),
+    /// Seconds since the places, the breath and the map were last looked at, and of play.
+    places:f32 = 0.0, breath:f32 = 0.0, clock:f64 = 0.0,
+    notes:Vec<StoryNote> = [],
+    /// Seconds that the list of passengers still stays up by itself, and what the hand held before.
+    lifted:f32 = 0.0, before:Option<u64> = .None,
+    sheet:Sheet = Sheet {}
+}
+
+fn begin_story(mut ui:Ui,mut g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    let _ = ui
+    if base == "" { return }
+    match forest.host.load_tale(forest.host.story_path(base)) {
+        .Ok(.Some(t)) => { g.story.tale = t }
+        // A save from before the story was kept: it goes on from here, and what's in the bag counts.
+        .Ok(.None) => { g.story.tale.wait = 0.0; g.story.tale.jobs[forest.rules.JOB_CAMP].seen = !g.run.shared; for s in g.bag.owned { let _ = forest.rules.happen(mut g.story.tale,.Gained { item:s.item },g.run.shared) } }
+        .Err(why) => { std.sys.Stdio.eprintln("The story in ${forest.host.story_path(base)} $why; it starts afresh") }
+    }
+}
+
+/// The book shows what the story has come to; it's opened from the bag too.
+fn share_story(mut ui:Ui,g:Game) {
+    let .Some(book) = std.mem.take(mut ui.book) else { return }
+    forest.host.tell_book(mut book.scene,g.story.tale)
+    ui.book = .Some(book)
+}
+
+/// Publish something that happened. Any system may call this, as often as it happens.
+fn tell_story(mut ui:Ui,mut g:Game,what:forest.rules.Happening) {
+    let news = forest.rules.happen(mut g.story.tale,what,g.run.shared)
+    say_news(mut ui,mut g,news)
+}
+
+/// For doors, walls and steps of other systems: whether it opens from `away` metres. Trying a wall may be news.
+fn story_gate(mut ui:Ui,mut g:Game,gate:forest.rules.Gate,away:f32) -> bool {
+    let (open,tells) = forest.rules.try_gate(gate,g.bag,away)
+    if tells is .Some(what) { tell_story(mut ui,mut g,what) }
+    open
+}
+
+fn say_news(mut ui:Ui,mut g:Game,news:Vec<forest.rules.News>) {
+    for n in news {
+        let (text,stays) = news_text(ui,n)
+        if text != "" { add_story_note(mut g.story.notes,text,stays,g.story.clock) }
+        // The original scratches with a pencil here; paper is the nearest sound that is asked for so far.
+        if n is .Clue { play_cue(mut ui,.TurnPage) }
+    }
+}
+
+/// Something was picked up: `got` of it, with whatever came along. What the story shows goes into the hand at once.
+fn story_took(mut ui:Ui,mut g:Game,what:forest.unity.Pickup,got:u64) {
+    if got == 0 { return }
+    if what.shown && ui.mat is .Some(mat) { let _ = forest.rules.equip_item(mat.scene.catalog,mut g.bag,what.item,false) }
+    if what.drawing != 0 { tell_story(mut ui,mut g,.Drawing { id:what.drawing }) }
+    tell_story(mut ui,mut g,.Gained { item:what.item })
+    for (_,_,item) in what.extra { tell_story(mut ui,mut g,.Gained { item }) }
+}
+
+fn step_story(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return false }
+    g.story.clock += dt.to_f64()
+    let notes = g.story.notes.len()
+    end_story_notes(mut g.story.notes,g.story.clock)
+    let changed = g.story.notes.len() != notes
+    let news = forest.rules.tale_passes(mut g.story.tale,dt,g.run.shared)
+    let feet = forest.host.feet(g.session)
+    g.story.places += dt
+    if g.story.places >= forest.rules.PLACES_EVERY {
+        g.story.places = 0.0
+        news.append_move(forest.rules.look_round(mut g.story.tale,ui.cards[0].out.story.marks,feet,g.care.cave))
+    }
+    g.story.breath += dt
+    if g.story.breath >= forest.rules.BREATH_EVERY {
+        g.story.breath = 0.0
+        let air:f32 = if forest.rules.breath_left(g.vitals) is .Some((left,_)) { left } else { 1.0 }
+        news.append_move(forest.rules.feel_breath(mut g.story.tale,air))
+    }
+    say_news(mut ui,mut g,news)
+    if forest.rules.carries(g.bag,forest.rules.ITEM_MAP) && forest.rules.visit(mut g.story.tale,feet,g.care.cave) { map_grew(mut ui,mut g) }
+    find_body(mut ui,mut g)
+    hold_list(mut ui,mut g,dt) || changed || !news.is_empty() || g.story.notes.len() != notes
+}
+
+fn map_grew(mut ui:Ui,mut g:Game) {
+    let seen:Vec<u64> = []
+    if ui.book is .Some(b) { seen = forest.rules.areas_seen(g.story.tale,b.scene.story.areas) }
+    for area in seen { tell_story(mut ui,mut g,.Explored { area }) }
+}
+
+// A body in reach is enough: no key is pressed for it.
+fn find_body(mut ui:Ui,mut g:Game) {
+    let first = g.story.tale.passengers.is_empty()
+    let listed = forest.rules.carries(g.bag,forest.rules.ITEM_MANIFEST) && !care_dozes(g)
+    let .Some(id) = forest.rules.body_found(g.story.tale,listed,gaze_of(g.session.eye),ui.cards[0].out.story.bodies) else { return }
+    tell_story(mut ui,mut g,.Body { id })
+    if !first || g.care.enemies || forest.rules.equipped(g.bag,forest.rules.ITEM_MANIFEST) { return }
+    // The first time, the list comes up by itself for a moment.
+    let .Some(mat) = ui.mat else { return }
+    g.story.before = forest.rules.in_slot(g.bag,0)
+    if forest.rules.equip_item(mat.scene.catalog,mut g.bag,forest.rules.ITEM_MANIFEST,false) { g.story.lifted = forest.rules.LIST_SHOWN }
+}
+
+// Put the paper away when its time is over or the mouse is clicked. True when the picture changed.
+fn hold_list(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    let .Some(item) = sheet_held(ui,g) else { let was = g.story.sheet.up; g.story.sheet.up = false; g.story.lifted = 0.0; return was }
+    let was = g.story.sheet.up
+    g.story.sheet.up = true
+    let over = false
+    if g.story.lifted > 0.0 { g.story.lifted -= dt; over = g.story.lifted <= 0.0 }
+    if !over && !(was && g.hands.struck) { return !was }
+    g.hands.struck = false
+    g.story.sheet.up = false
+    let _ = item
+    let _ = forest.rules.put_away(mut g.bag,0)
+    if over && ui.mat is .Some(mat) { if g.story.before is .Some(old) { let _ = forest.rules.equip_item(mat.scene.catalog,mut g.bag,old,false) } }
+    g.story.lifted = 0.0
+    g.story.before = .None
+    true
+}
+
+fn draw_story(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return }
+    draw_sheet(mut ui,mut g)
+    // They share the grid with what was picked up, and stand under it.
+    if ui.set.hud { draw_story_notes(mut ui,g.story.notes,g.things.notes.len()) }
+}
+
+fn save_story(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    let _ = ui
+    let path = forest.host.story_path(base)
+    if (try forest.host.write_tale(path,g.story.tale)).is_err() { std.sys.Stdio.eprintln("Could not save $path") }
+}
+
+fn trace_story(ui:Ui,g:Game) -> str {
+    let t = g.story.tale
+    let list = ""
+    for k in 0..t.jobs.len() { if t.jobs[k].seen { list = "$list${if list == "" { "" } else { "," }}\"${forest.rules.JOB_NAMES[k]}${if t.jobs[k].done { " done" } else { "" }}\"" } }
+    let notes = ""
+    for n in g.story.notes { notes = "$notes${if notes == "" { "" } else { "," }}${std.json.encode(n.text)}" }
+    let bodies:u64 = if ui.cards.is_empty() { 0 } else { ui.cards[0].out.story.bodies.len() }
+    let marks:u64 = if ui.cards.is_empty() { 0 } else { ui.cards[0].out.story.marks.len() }
+    let held = sheet_held(ui,g) ?? 0
+    ",\"story\":{\"todo\":[$list],\"passengers\":${t.passengers.len()},\"clues\":${t.clues.len()},\"drawings\":${t.drawings.len()},\"elements\":${t.elements},\"areas\":${t.areas},\"reading\":$held,\"bodies\":$bodies,\"marks\":$marks,\"notes\":[$notes]}"
+}
+
+test "the list comes down after its time and gives the hand back what it held" {
+    let g = Game { session:forest.host.gallery_fixture(),run:Run {},data:"" }
+    assert g.story.tale.jobs.len() == forest.rules.JOBS && g.story.notes.is_empty()
+    add_story_note(mut g.story.notes,"A",16.0,0.0)
+    add_story_note(mut g.story.notes,"A",16.0,1.0)
+    assert g.story.notes.len() == 1
+    for k in 0..9 { add_story_note(mut g.story.notes,"N$k",10.0,1.0) }
+    assert g.story.notes.len() == 5
+    end_story_notes(mut g.story.notes,11.5)
+    assert g.story.notes.len() == 1 && g.story.notes[0].text == "A"
+}

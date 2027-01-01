@@ -1,0 +1,665 @@
+namespace viewer
+
+// forest-view --preflight: will the game run here, and if not, what to do. Facts come from probe.blood; this file only judges
+// them, so that every case can be tested without the system that has it.
+
+@derive(Copy, Eq)
+enum Health { Ok, Limited, Failed }
+
+@derive(Eq, std.Json)
+struct Check { name:str, state:str, found:str, fix:str }
+
+@derive(std.Json)
+struct Report { status:str, renderer:str, summary:str, items:Vec<Check> }
+
+fn checked(name:str,state:Health,found:str,fix:str) -> Check {
+    Check { name:name.clone(),state:match state { .Ok => "ok", .Limited => "limited", .Failed => "failed" },found:found.clone(),fix:fix.clone() }
+}
+
+// --- Names and words
+
+/// Cut control characters, and anything after 120 bytes, from text that another program wrote.
+fn printable(s:str) -> str {
+    let out = ""
+    for c in s.chars() { if c >= 32 && c != 127 && out.len() < 120 { out.push_scalar(c) } }
+    out.trim()
+}
+
+/// Take the player's name out of paths.
+fn private(text:str,home:str) -> str {
+    let out = if home.len() > 1 { text.replace(home,"~") } else { text.clone() }
+    for root in ["/run/media/","/home/","/media/","/run/user/","/var/home/"] {
+        let parts = std.text.split(out,root)
+        if parts.len() < 2 { continue }
+        out = parts[0].clone()
+        for i in 1..parts.len() {
+            let p = parts[i]
+            let end:u64 = 0
+            while end < p.len() && p.byte(end) != 47 && p.byte(end) != 32 { end += 1 }
+            out = "$out${root}...${p[end..p.len()]}"
+        }
+    }
+    out
+}
+
+struct DisplayName { path:str = "", number:Option<u64> = .None, remote:bool = false }
+
+/// Read DISPLAY as Xlib does: ":0", "unix:0.0", "/path/socket", "unix:/path/socket" or "computer:10.0".
+fn display_name(name:str) -> DisplayName {
+    if name.starts_with("/") { return DisplayName { path:name.clone() } }
+    if name.starts_with("unix:/") { return DisplayName { path:name[5..name.len()].clone() } }
+    let .Ok(colon) = (try name.rfind(":")) else { return DisplayName {} }
+    let digits = colon+1
+    while digits < name.len() && name.byte(digits) >= 48 && name.byte(digits) <= 57 { digits += 1 }
+    let parsed:Option<u64> = try std.num.parse_u64(name[colon+1..digits])
+    let .Some(n) = parsed else { return DisplayName {} }
+    let host = name[0..colon]
+    if host != "" && host != "unix" && !host.ends_with("/unix") { return DisplayName { number:.Some(n),remote:true } }
+    DisplayName { path:"/tmp/.X11-unix/X$n",number:.Some(n) }
+}
+
+fn shown_display(name:str) -> str { if display_name(name).remote { "another computer" } else { printable(name) } }
+
+fn no_display_fix(others:Vec<str>,wayland:bool) -> str {
+    if !others.is_empty() { return "Start the game from a terminal of your desktop, or set DISPLAY. X sockets here: ${std.text.join(others,", ")}." }
+    if wayland { return "Your desktop runs without XWayland. Install it (the package is called xwayland), turn it on in the compositor, and log in again." }
+    "Start the game from inside a graphical desktop, not from a text console or a service."
+}
+
+fn door_trouble(door:Door,path:str,name:str,sockets:Vec<str>) -> Reach {
+    let others:Vec<str> = []
+    for s in sockets { if s != name { others.push(s.clone()) } }
+    let else_where = if others.is_empty() { "Log out and in again; the compositor then starts its X server." } else { "Set DISPLAY to one that runs; sockets here: ${std.text.join(others,", ")}." }
+    match door {
+        .Missing => Reach { ok:false,found:"DISPLAY is $name, but its socket $path doesn't exist.",fix:else_where }
+        .Nobody => Reach { ok:false,found:"The socket $path is left over from an X server that has ended.",fix:else_where }
+        .Denied => Reach { ok:false,found:"The system doesn't let this user open $path.",fix:"Run the game as the user who is logged in to the desktop, without sudo." }
+        .Silent => Reach { ok:false,found:"The X server on $name doesn't answer.",fix:"Restart the desktop session; its X server hangs." }
+        _ => Reach { ok:false,found:"The X server on $name can't be reached.",fix:"Check that DISPLAY names your desktop's X server." }
+    }
+}
+
+// Words "Key: value" in the kernel's tables.
+fn field_text(table:str,key:str) -> str {
+    for line in table.lines() { if line.starts_with(key) { return line[key.len()..line.len()].trim() } }
+    ""
+}
+
+fn field_number(table:str,key:str) -> u64 {
+    let t = field_text(table,key)
+    let n:Option<u64> = try std.num.parse_u64(std.text.split(t," ")[0])
+    n ?? 0
+}
+
+/// Processors allowed by a mask such as "ff,ffffffff".
+fn count_mask(mask:str) -> u64 {
+    let n:u64 = 0
+    for i in 0..mask.len() {
+        let c = mask.byte(i)
+        let d = if c >= 48 && c <= 57 { c-48 } else if c >= 97 && c <= 102 { c-87 } else { 0 }
+        for b in 0..4u8 { if (d >> b) & 1 == 1 { n += 1 } }
+    }
+    n
+}
+
+/// Xft.dpi of the X resources; 0 when it isn't set.
+fn dpi_of(resources:str) -> u64 {
+    for line in resources.lines() {
+        if !line.starts_with("Xft.dpi:") { continue }
+        let n:Option<u64> = try std.num.parse_u64(std.text.split(line[8..line.len()].trim(),".")[0])
+        return n ?? 0
+    }
+    0
+}
+
+// --- Which desktop
+
+struct SessionHints { hyprland:bool = false, sway:bool = false, niri:bool = false, gamescope:bool = false, desktop:str = "", kind:str = "", ssh:bool = false, wsl:bool = false }
+
+fn has_env(name:str) -> bool needs { std.sys.Env } { (std.os.env(name) ?? "") != "" }
+
+fn session_hints() -> SessionHints needs { std.sys.Env } {
+    SessionHints { hyprland:has_env("HYPRLAND_INSTANCE_SIGNATURE"),sway:has_env("SWAYSOCK"),niri:has_env("NIRI_SOCKET"),gamescope:has_env("GAMESCOPE_WAYLAND_DISPLAY"),
+        desktop:printable(std.os.env("XDG_CURRENT_DESKTOP") ?? ""),kind:printable(std.os.env("XDG_SESSION_TYPE") ?? ""),
+        ssh:has_env("SSH_CONNECTION") || has_env("SSH_CLIENT"),wsl:has_env("WSL_DISTRO_NAME") }
+}
+
+@derive(Copy, Eq)
+enum ServerKind { Native, XWayland, Vnc, OffScreen, Remote }
+
+fn kind_of(x:XFacts,remote:bool) -> ServerKind {
+    if remote { return .Remote }
+    if x.vnc { return .Vnc }
+    if x.xwayland { return .XWayland }
+    for m in x.monitors {
+        if m.name.starts_with("XWAYLAND") { return .XWayland }
+        if m.name.starts_with("VNC-") { return .Vnc }
+    }
+    // Xvfb calls its only monitor "screen".
+    if x.monitors.len() == 1 && x.monitors[0].name == "screen" { return .OffScreen }
+    .Native
+}
+
+@derive(Copy, Eq)
+enum Desk { Hyprland, Gnome, Kde, Sway, Niri, Gamescope, Weston, Wlroots, I3, Openbox, Other, Alone }
+
+// The manager's own name comes first. Variables are believed only under XWayland: a private X screen inherits those of the
+// desktop it was started from.
+fn desk_of(x:XFacts,kind:ServerKind,s:SessionHints) -> Desk {
+    let n = x.wm.name
+    if n.starts_with("Hyprland") { return .Hyprland }
+    if n == "GNOME Shell" || n.starts_with("Mutter") { return .Gnome }
+    if n == "KWin" { return .Kde }
+    if n == "steamcompmgr" || n == "gamescope" { return .Gamescope }
+    if n.starts_with("Weston") { return .Weston }
+    if n == "i3" { return .I3 }
+    if n == "Openbox" { return .Openbox }
+    let wlroots = n.starts_with("wlroots")
+    if x.wm.present && n != "" && !wlroots { return .Other }
+    if kind == .XWayland {
+        let d = s.desktop.lower()
+        if s.sway || d == "sway" { return .Sway }
+        if wlroots { return .Wlroots }
+        if s.gamescope { return .Gamescope }
+        if s.niri || d == "niri" { return .Niri }
+        if s.hyprland || d.contains("hyprland") { return .Hyprland }
+        if d.contains("gnome") { return .Gnome }
+        if d.contains("kde") { return .Kde }
+    }
+    if x.wm.present { .Other } else { .Alone }
+}
+
+fn desk_name(d:Desk,wm:str) -> str {
+    match d {
+        .Hyprland => "Hyprland", .Gnome => "GNOME (Mutter)", .Kde => "KDE (KWin)", .Sway => "Sway", .Niri => "niri", .Gamescope => "gamescope",
+        .Weston => "Weston", .Wlroots => "a wlroots compositor", .I3 => "i3", .Openbox => "Openbox", .Other => if wm == "" { "an unnamed window manager" } else { wm.clone() },
+        .Alone => "no window manager"
+    }
+}
+
+/// What a player of this desktop should know, in a sentence.
+fn desk_note(d:Desk) -> str {
+    match d {
+        .Hyprland => "It tiles the window to any size; the picture follows.",
+        .Gnome => "The game answers GNOME's question whether it still responds.",
+        .Kde => "The game answers KWin's question whether it still responds, and asks it not to slow full screen.",
+        .Sway | .I3 | .Niri => "It tiles the window to any size; the picture follows.",
+        .Alone => "The game places its own window and takes the keyboard itself.",
+        _ => ""
+    }
+}
+
+fn blur_fix(d:Desk) -> str {
+    match d {
+        .Hyprland => "In hyprland.conf set: xwayland { force_zero_scaling = true }",
+        .Gnome => "In Settings > Displays choose a whole-number scale (100% or 200%), or on GNOME 47 and later turn on the experimental feature xwayland-native-scaling.",
+        .Kde => "In System Settings > Display & Monitor set Legacy applications (X11) to: Apply scaling themselves.",
+        .Sway => "Give the monitor scale 1 in sway's config: output NAME scale 1",
+        .Niri => "Give the monitor scale 1 in niri's config.",
+        _ => "Set the monitor's scale to 100% and its resolution to its own best one."
+    }
+}
+
+// --- Judgements, one item each
+
+fn judge_kind(k:ServerKind,s:SessionHints) -> Check {
+    match k {
+        .Native => if s.wsl { checked("session",.Limited,"Windows' Linux subsystem; the mouse may not be held in the window.","Play on a Linux desktop if the mouse escapes.") } else { checked("session",.Ok,"X11","") }
+        .XWayland => checked("session",.Ok,"Wayland, through XWayland",""),
+        .Vnc => checked("session",.Limited,"A VNC screen: no graphics card and a slow picture. Fine for tests.","To play, run the game on the computer's own screen."),
+        .OffScreen => checked("session",.Limited,"An off-screen X server that nobody sees. Fine for tests.","To play, run the game on the computer's own screen."),
+        .Remote => checked("session",.Limited,if s.ssh { "The window goes to another computer over ssh, which is very slow." } else { "The window goes to another computer, which is very slow." },"Run the game on the computer whose screen you look at.")
+    }
+}
+
+fn judge_desk(x:XFacts,d:Desk) -> Check {
+    let name = desk_name(d,x.wm.name)
+    let note = desk_note(d)
+    checked("compositor",.Ok,if note == "" { name } else { "$name. $note" },"")
+}
+
+fn judge_full(x:XFacts) -> Check {
+    checked("full_screen",.Ok,if full_plan(x.wm.present,x.wm.fullscreen) == .Ask { "Asked from the window manager (_NET_WM_STATE_FULLSCREEN)." } else { "No window manager offers it, so a bare window covers the monitor." },"")
+}
+
+fn judge_pixels(x:XFacts) -> Check {
+    if x.pixels { return checked("colours",.Ok,"${x.depth} bits, ${if x.little { "little" } else { "big" }}-endian","") }
+    checked("colours",.Failed,"The screen has ${x.depth} bits a pixel in an order that the game can't draw.","Set the screen to 24-bit colour (DefaultDepth 24 in xorg.conf, or -depth 24 for a virtual screen).")
+}
+
+// "3840x2160" against a monitor as X sees it, either way up.
+fn shrunk(native:str,w:i32,h:i32) -> bool {
+    let parts = std.text.split(native,"x")
+    if parts.len() != 2 { return false }
+    let a:Option<u64> = try std.num.parse_u64(parts[0])
+    let b:Option<u64> = try std.num.parse_u64(parts[1])
+    let long = std.num.max(a ?? 0,b ?? 0)
+    long > std.num.max(w,h).cast_unsigned().to_u64()
+}
+
+fn judge_monitor(x:XFacts,kind:ServerKind,d:Desk,native:Vec<str>) -> Check {
+    if x.monitors.is_empty() { return checked("monitor",if x.wide >= 640 && x.tall >= 360 { .Ok } else { .Limited },"${x.wide}x${x.tall}; the server lists no monitors.","") }
+    let words:Vec<str> = []
+    let blurred = ""
+    for i in 0..x.monitors.len() {
+        let m = x.monitors[i]
+        words.push("${m.name} ${m.w}x${m.h}${if m.hz > 0 { " at ${m.hz} Hz" } else { "" }}")
+        if kind == .XWayland && i < native.len() && shrunk(native[i],m.w,m.h) && blurred == "" { blurred = "${m.name} can show ${native[i]}, but X programs get ${m.w}x${m.h}, so the picture is stretched and blurred." }
+    }
+    let all = std.text.join(words,", ")
+    let scale = if x.dpi > 0 && x.dpi != 96 { " The desktop's scale for X programs is ${x.dpi*100/96}%." } else { "" }
+    if blurred != "" { return checked("monitor",.Limited,"$all. $blurred$scale",blur_fix(d)) }
+    checked("monitor",.Ok,"$all.$scale","")
+}
+
+fn judge_input(x:XFacts,kind:ServerKind) -> Check {
+    let repeat = if x.repeat { "Held keys are told from repeated ones." } else { "Held keys are told from repeated ones by their times." }
+    if !x.raw_mouse { return checked("input",.Limited,"The server has no XInput, so the mouse moves in whole pixels and may stop at the screen's edge. $repeat","Use a current X server (X.Org or XWayland).") }
+    checked("input",.Ok,"${if kind == .XWayland { "The compositor holds the mouse in the window only while the window has the focus." } else { "The mouse can be held in the window." }} $repeat","")
+}
+
+/// How the world gets drawn.
+enum GlState { Hardware, Slow { why:str, fix:str }, Software { why:str, fix:str } }
+
+fn GlState.uses_gl(s:GlState) -> bool { match s { .Software { .. } => false, _ => true } }
+
+fn soft_driver(renderer:str) -> bool {
+    let r = renderer.lower()
+    r.contains("llvmpipe") || r.contains("softpipe") || r.contains("swrast") || r.contains("software rasterizer") || r.contains("swiftshader")
+}
+
+/// Choose between OpenGL and software drawing. `wanted` is FOREST_RENDERER: "software" always wins; "gl" also takes an
+/// OpenGL that is sent over a network; neither can make up for one that is missing or too old.
+fn gl_ready(f:GlFacts,wanted:str) -> GlState {
+    let driver = "Install your graphics card's driver (Mesa for AMD and Intel, the nvidia package for NVIDIA) and restart."
+    if wanted == "software" { return .Software { why:"FOREST_RENDERER=software asks for it",fix:"Unset FOREST_RENDERER to use OpenGL." } }
+    if !f.library { return .Software { why:"libGL.so.1 is not installed",fix:"Install libglvnd and $driver" } }
+    if !f.glx { return .Software { why:"this X server has no GLX",fix:driver } }
+    if !f.visual { return .Software { why:"the screen's own colour format has no OpenGL",fix:"Set the screen to 24-bit colour. $driver" } }
+    if !f.context { return .Software { why:"the driver refused to start OpenGL",fix:driver } }
+    if f.major < 4 || (f.major == 4 && f.minor < 3) { return .Software { why:"${f.renderer} has OpenGL ${f.major}.${f.minor}, and the world needs 4.3",fix:"Update the graphics driver. Cards older than about 2012 can't do it." } }
+    if !f.missing.is_empty() { return .Software { why:"the driver lacks ${std.text.join(f.missing,", ")}",fix:driver } }
+    if !f.compute { return .Software { why:"the driver offers OpenGL ${f.major}.${f.minor} but fails to make a compute shader",fix:driver } }
+    if !f.packed { return .Software { why:"the driver can't read compressed textures (S3TC)",fix:driver } }
+    if !f.direct && wanted != "gl" { return .Software { why:"OpenGL would go through the X connection, which is slower than drawing here",fix:"Run the game on the computer whose screen you look at, or set FOREST_RENDERER=gl to try anyway." } }
+    if !f.direct { return .Slow { why:"OpenGL goes through the X connection",fix:"Run the game on the computer whose screen you look at." } }
+    if soft_driver(f.renderer) { return .Slow { why:"OpenGL runs on the processor (${f.renderer}), not on a graphics card",fix:"$driver Set FOREST_RENDERER=software if the game is too slow." } }
+    .Hardware
+}
+
+fn judge_gl(f:GlFacts,wanted:str,kind:ServerKind) -> Check {
+    let what = "${f.renderer}, OpenGL ${f.major}.${f.minor}"
+    match gl_ready(f,wanted) {
+        .Hardware => checked("graphics",.Ok,"$what.",""),
+        .Slow { why,fix } => {
+            // A private screen never has a card, so a driver wouldn't help.
+            let hidden = kind == .Vnc || kind == .OffScreen
+            checked("graphics",.Limited,"OpenGL ${f.major}.${f.minor}; $why.",if hidden { "To play, run the game on the computer's own screen." } else { fix })
+        }
+        .Software { why,fix } => checked("graphics",.Limited,"The world is drawn by the processor: $why.",fix)
+    }
+}
+
+fn judge_cards(list:Vec<GraphicsCard>,f:GlFacts) -> Check {
+    if list.is_empty() { return checked("cards",.Limited,"The kernel shows no graphics card to this user.","Check that the driver is loaded and that this user may open /dev/dri.") }
+    let names:Vec<str> = []
+    let nvidia = false
+    for c in list {
+        names.push(if c.driver == "" { c.maker.clone() } else { "${c.maker} (${c.driver})" })
+        nvidia = nvidia || c.maker == "NVIDIA"
+    }
+    let all = std.text.join(names,", ")
+    if list.len() > 1 && f.context && !soft_driver(f.renderer) {
+        if nvidia && !f.vendor.contains("NVIDIA") {
+            return checked("cards",.Limited,"$all. The game draws on ${f.renderer}, probably the slower one.","Start the game with __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia set.")
+        }
+        return checked("cards",.Ok,"$all. The game draws on ${f.renderer}; DRI_PRIME=1 chooses another Mesa card.","")
+    }
+    checked("cards",.Ok,all,"")
+}
+
+fn judge_memory(m:Machine) -> Check {
+    if m.free_mb == 0 { return checked("memory",.Ok,"The system doesn't say how much is free; about 1.5 GB is needed.","") }
+    let gb = "${m.free_mb/1024}.${m.free_mb%1024*10/1024} GB free"
+    if m.free_mb < 1536 { return checked("memory",.Limited,"$gb; the game needs about 1.5 GB.","Close other programs, such as the browser.") }
+    checked("memory",.Ok,gb,"")
+}
+
+fn judge_threads(m:Machine) -> Check {
+    if m.threads > 0 && m.threads < 4 { return checked("processor",.Limited,"${m.threads} threads; loading will be slow.","Nothing to mend; four or more threads are better.") }
+    checked("processor",.Ok,if m.threads == 0 { "unknown" } else { "${m.threads} threads" },"")
+}
+
+fn judge_saves(place:Option<str>,s:Shelf,home:str) -> Check {
+    let .Some(path) = place else { return checked("saves",.Failed,"Neither HOME nor XDG_DATA_HOME is set.","Set HOME to your home folder.") }
+    let at = private(path,home)
+    if !s.ok { return checked("saves",.Limited,"$at can't be written, so games can't be saved.","Make the folder writable for your user, or set XDG_DATA_HOME to one that is.") }
+    if s.free_mb < 50 { return checked("saves",.Limited,"$at has only ${s.free_mb} MB left.","Free some space on that disk.") }
+    checked("saves",.Ok,"$at, ${s.free_mb/1024} GB free","")
+}
+
+/// What is wrong with the installation, and its cure. Empty for a good one.
+fn game_trouble(status:str) -> (str,str) {
+    let verify = "In Steam: The Forest > Properties > Installed Files > Verify integrity of game files."
+    match status {
+        "data_found" => ("",""),
+        "not_found" => ("The Forest isn't installed in any Steam library that was found.","Install The Forest with Steam, or give its folder: forest-view \"/path/to/The Forest\""),
+        "choose_data_directory" => ("Several copies of The Forest were found.","Say which one: forest-view \"/path/to/The Forest\""),
+        "unsupported_format" => ("This copy of The Forest was made with another Unity version than 5.6.","Use the current release from Steam, not an old or beta branch."),
+        "no_levels" => ("The Forest's folder holds no levels.",verify),
+        "unreadable_managers" | "unreadable_directory" => ("The Forest's files can't be read by this user.","Give your user read access to the game's folder."),
+        _ => ("The Forest's files are damaged ($status).",verify)
+    }
+}
+
+fn judge_game(p:forest.host.Preflight,f:DataFiles,home:str) -> Check {
+    let (wrong,cure) = game_trouble(p.status)
+    if wrong != "" {
+        let seen:Vec<str> = []
+        for c in p.candidates { seen.push(private(c,home)) }
+        return checked("game",.Failed,if seen.len() > 1 { "$wrong ${std.text.join(seen,", ")}" } else if p.engine != "" && p.status == "unsupported_format" { "$wrong It says ${printable(p.engine)}." } else { wrong },cure)
+    }
+    let at = private(p.data,home)
+    if !f.closed.is_empty() { return checked("game",.Failed,"${f.closed.len()} of ${f.total} files in $at can't be read, ${f.closed[0]} among them.","Give your user read access to the game's folder.") }
+    if !p.levels.contains(forest.host.NEW_GAME_LEVEL) { return checked("game",.Failed,"$at has no level ${forest.host.NEW_GAME_LEVEL}, where a new game starts.",game_trouble("no_levels").1) }
+    checked("game",.Ok,"$at: Unity ${printable(p.engine)}, ${p.levels.len()} levels, ${f.total} files readable","")
+}
+
+// --- The report
+
+fn worst(items:Vec<Check>) -> Health {
+    let out:Health = .Ok
+    for i in items { if i.state == "failed" { return .Failed } else if i.state == "limited" { out = .Limited } }
+    out
+}
+
+fn sum_up(items:Vec<Check>,gl:bool) -> Report {
+    let bad:Vec<str> = []
+    let state = worst(items)
+    for i in items { if i.state != "ok" && (state != .Failed || i.state == "failed") { bad.push(i.name.clone()) } }
+    let names = std.text.join(bad,", ")
+    let (status,summary) = match state {
+        .Ok => ("ready","The game can be played here."),
+        .Limited => ("limited","The game runs here, with limits: $names."),
+        .Failed => ("blocked","The game can't run here until this is mended: $names.")
+    }
+    Report { status,renderer:if gl { "gl" } else { "software" },summary,items:items.clone() }
+}
+
+fn plain_report(r:Report) -> str {
+    let out = ""
+    for i in r.items {
+        let mark = match i.state { "ok" => "ok     ", "limited" => "LIMITED", _ => "FAILED " }
+        out.push("$mark  ${i.name}: ${i.found}\n")
+        if i.fix != "" { out.push("         -> ${i.fix}\n") }
+    }
+    out.push("${r.summary}\n")
+    out
+}
+
+// The folder that saves go in, by the same rule as data_home, without making it.
+fn save_place() -> Option<str> needs { std.sys.Env } {
+    let base = std.os.env("XDG_DATA_HOME") ?? ""
+    let home = std.os.env("HOME") ?? ""
+    if base != "" { return .Some("$base/forest-blood") }
+    if home == "" { .None } else { .Some("$home/.local/share/forest-blood") }
+}
+
+fn judge_screen(mut items:Vec<Check>,cards:Vec<GraphicsCard>,home:str) -> bool needs { Display,XAsk,Sys,Call,std.sys.Env,std.sys.Fs } {
+    let wanted = std.os.env("FOREST_RENDERER") ?? ""
+    let way = reach()
+    if !way.ok { items.push(checked("screen",.Failed,private(way.found,home),private(way.fix,home))); return false }
+    let d = open_display(way.name)
+    if way.fd >= 0 { let _ = Sys.close(way.fd) }
+    if d == 0 {
+        items.push(checked("screen",.Failed,"${way.found} It turned this program away.","Run the game as the user who is logged in to the desktop, and check XAUTHORITY."))
+        return false
+    }
+    defer { let _ = Display.close(d) }
+    items.push(checked("screen",if way.fix == "" { .Ok } else { .Limited },private(way.found,home),private(way.fix,home)))
+    let s = session_hints()
+    let x = x_facts(d)
+    let kind = kind_of(x,way.remote)
+    let desk = desk_of(x,kind,s)
+    let native:Vec<str> = []
+    for m in x.monitors { native.push(native_mode(m.name)) }
+    items.push(judge_kind(kind,s))
+    items.push(judge_desk(x,desk))
+    items.push(judge_full(x))
+    items.push(judge_pixels(x))
+    items.push(judge_monitor(x,kind,desk,native))
+    items.push(judge_input(x,kind))
+    let gl = gl_probe(d)
+    items.push(judge_gl(gl,wanted,kind))
+    if wanted != "" && wanted != "gl" && wanted != "software" { items.push(checked("renderer_choice",.Limited,"FOREST_RENDERER is ${printable(wanted)}, which means nothing and is ignored.","Set it to gl or software, or unset it.")) }
+    items.push(judge_cards(cards,gl))
+    gl_ready(gl,wanted).uses_gl()
+}
+
+/// forest-view --preflight [--plain] [INSTALL_ROOT]. Returns the exit code: 0 ready, 1 limited, 2 blocked.
+fn run_preflight(args:Vec<str>) -> u8 needs { Display,XAsk,Sys,Call,std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+    let root = ""
+    let words = false
+    for a in args {
+        if a == "--preflight" { continue }
+        if a == "--plain" { words = true; continue }
+        if a.starts_with("-") || root != "" {
+            std.sys.Stdio.eprintln("usage: forest-view --preflight [--plain] [INSTALL_ROOT]")
+            return 2
+        }
+        root = a.clone()
+    }
+    let _ = Sys.signal(14,if words { Sys.late_plain() } else { Sys.late_json() })
+    let _ = Sys.alarm(20)
+    let home = std.os.env("HOME") ?? ""
+    let p = forest.host.preflight(root,home)
+    let m = machine()
+    let items:Vec<Check> = []
+    items.push(judge_game(p,if p.data == "" { DataFiles {} } else { data_files(p.data) },home))
+    let place = save_place()
+    items.push(judge_saves(place,shelf(place ?? "/"),home))
+    items.push(judge_memory(m))
+    items.push(judge_threads(m))
+    let gl = judge_screen(mut items,m.cards,home)
+    let _ = Sys.alarm(0)
+    let r = sum_up(items,gl)
+    let out = if words { plain_report(r) } else { "${std.json.encode(r)}\n" }
+    let .Ok(_) = (try std.sys.Stdio.write_out(out)) else { return 2 }
+    match worst(items) { .Ok => 0, .Limited => 1, .Failed => 2 }
+}
+
+/// The part that every start runs, in a few milliseconds: is there an X server that answers? Says why not in one line.
+fn start_display() -> Option<Reach> needs { Sys,std.sys.Env,std.sys.Fs,std.sys.Stdio } {
+    let way = reach()
+    let home = std.os.env("HOME") ?? ""
+    if !way.ok { std.sys.Stdio.eprintln("${private(way.found,home)} ${private(way.fix,home)}"); return .None }
+    if way.fix != "" { std.sys.Stdio.eprintln("${private(way.found,home)} ${private(way.fix,home)}") }
+    let free = judge_memory(Machine { free_mb:field_number(read_or_empty("/proc/meminfo"),"MemAvailable:")/1024 })
+    if free.state != "ok" { std.sys.Stdio.eprintln("${free.found} ${free.fix}") }
+    .Some(way)
+}
+
+fn read_or_empty(path:str) -> str needs { std.sys.Fs } {
+    let t:Option<str> = try std.sys.Fs.read_text(path)
+    t ?? ""
+}
+
+// --- Tests
+
+test "DISPLAY is read as Xlib reads it" {
+    assert display_name(":0").path == "/tmp/.X11-unix/X0" && display_name(":12.1").number == .Some(12)
+    assert display_name("unix:3").path == "/tmp/.X11-unix/X3" && display_name("box/unix:3").path == "/tmp/.X11-unix/X3"
+    assert display_name("unix:/tmp/.X11-unix/X0_").path == "/tmp/.X11-unix/X0_"
+    assert display_name("/tmp/launch/org.x:0").path == "/tmp/launch/org.x:0"
+    let far = display_name("localhost:10.0")
+    assert far.remote && far.path == "" && far.number == .Some(10)
+    assert shown_display("myhost:10") == "another computer" && shown_display(":0") == ":0"
+    for bad in ["","0",":",":x","host:"] {
+        let d = display_name(bad)
+        assert d.path == "" && !d.remote
+    }
+}
+
+test "every door has a cause and a cure" {
+    for d in [Door.Missing,Door.Nobody,Door.Denied,Door.Silent,Door.Other] {
+        let r = door_trouble(d,"/tmp/.X11-unix/X7",":7",[])
+        assert !r.ok && r.found != "" && r.fix != "" && r.fd == -1
+    }
+    assert door_trouble(.Nobody,"/p",":7",[":1",":2",":7"]).fix.contains("here: :1, :2.")
+    assert no_display_fix([":0"],true).contains(":0") && no_display_fix([],true).contains("XWayland") && no_display_fix([],false).contains("desktop")
+}
+
+test "names of people stay out of reports" {
+    assert private("/home/ann/games/x","/home/ann") == "~/games/x"
+    assert private("/home/bob/x and /run/media/ann/Disk One/y","/home/ann") == "/home/.../x and /run/media/.../Disk One/y"
+    assert private("/home/bob","") == "/home/..." && private("/opt/x","/") == "/opt/x"
+    assert printable("a\u{1b}[31mb\n") == "a[31mb"
+}
+
+test "kernel tables and X resources" {
+    let table = "MemTotal:       65000000 kB\nMemAvailable:   27000000 kB\n"
+    assert field_number(table,"MemAvailable:") == 27000000 && field_number(table,"Nothing:") == 0
+    assert count_mask("ffffffff") == 32 && count_mask("3,0000000f") == 6 && count_mask("") == 0
+    assert dpi_of("Xcursor.size:\t24\nXft.dpi:\t144\n") == 144 && dpi_of("Xft.dpi: 96.5") == 96 && dpi_of("") == 0
+}
+
+priv fn managed(name:str,full:bool) -> XFacts { XFacts { wm:Manager { present:true,name:name.clone(),fullscreen:full } } }
+
+test "desktops are known by what their managers call themselves" {
+    let none = SessionHints {}
+    for (name,desk) in [("Hyprland :D",Desk.Hyprland),("GNOME Shell",Desk.Gnome),("Mutter",Desk.Gnome),("KWin",Desk.Kde),("steamcompmgr",Desk.Gamescope),
+        ("Weston WM",Desk.Weston),("i3",Desk.I3),("Openbox",Desk.Openbox),("Xfwm4",Desk.Other)] {
+        assert desk_of(managed(name,true),.Native,none) == desk
+    }
+    assert desk_of(XFacts {},.Native,none) == .Alone
+    assert desk_name(.Other,"Xfwm4") == "Xfwm4" && desk_name(.Other,"") != ""
+}
+
+test "wlroots hides its compositor's name, and variables tell it" {
+    let x = managed("wlroots wm",true)
+    assert desk_of(x,.XWayland,SessionHints { sway:true }) == .Sway
+    assert desk_of(x,.XWayland,SessionHints {}) == .Wlroots
+    assert desk_of(XFacts {},.XWayland,SessionHints { niri:true }) == .Niri
+    assert desk_of(XFacts {},.XWayland,SessionHints { desktop:"ubuntu:GNOME" }) == .Gnome
+    assert desk_of(XFacts {},.XWayland,SessionHints { desktop:"KDE" }) == .Kde
+}
+
+test "a private screen doesn't believe the desktop it was started from" {
+    let s = SessionHints { hyprland:true,desktop:"Hyprland",kind:"wayland" }
+    let x = XFacts { vnc:true }
+    assert kind_of(x,false) == .Vnc && desk_of(x,.Vnc,s) == .Alone
+    // And a manager's name wins over stale variables.
+    assert desk_of(managed("KWin",true),.XWayland,s) == .Kde
+}
+
+test "kinds of X server" {
+    assert kind_of(XFacts { xwayland:true },false) == .XWayland && kind_of(XFacts { xwayland:true },true) == .Remote
+    assert kind_of(XFacts { monitors:[Monitor { name:"XWAYLAND0" }] },false) == .XWayland
+    assert kind_of(XFacts { monitors:[Monitor { name:"screen" }] },false) == .OffScreen
+    assert kind_of(XFacts { monitors:[Monitor { name:"VNC-0" }] },false) == .Vnc
+    assert kind_of(XFacts { monitors:[Monitor { name:"DP-1" }] },false) == .Native
+}
+
+test "scaled monitors are found under XWayland, with each desktop's own cure" {
+    let x = XFacts { monitors:[Monitor { name:"DP-1",w:2560,h:1440,hz:144 }],dpi:96 }
+    for (d,word) in [(Desk.Hyprland,"force_zero_scaling"),(Desk.Gnome,"xwayland-native-scaling"),(Desk.Kde,"Legacy applications")] {
+        let i = judge_monitor(x,.XWayland,d,["3840x2160"])
+        assert i.state == "limited" && i.fix.contains(word) && i.found.contains("2560x1440 at 144 Hz")
+        assert judge_monitor(x,.XWayland,d,["2560x1440"]).state == "ok"
+    }
+    // A real X server shows what it was set to, and a turned monitor isn't a scaled one.
+    assert judge_monitor(x,.Native,.Kde,["3840x2160"]).state == "ok"
+    assert !shrunk("2560x1440",1440,2560) && !shrunk("",100,100) && !shrunk("nonsense",100,100)
+    assert judge_monitor(XFacts { monitors:x.monitors.clone(),dpi:192 },.XWayland,.Kde,[""]).found.contains("200%")
+}
+
+priv fn good_gl() -> GlFacts {
+    GlFacts { library:true,glx:true,visual:true,context:true,direct:true,major:4,minor:6,vendor:"NVIDIA Corporation",renderer:"NVIDIA GeForce GTX 1080",packed:true,compute:true }
+}
+
+test "a good driver draws with OpenGL, unless told not to" {
+    assert gl_ready(good_gl(),"") is .Hardware && gl_ready(good_gl(),"gl") is .Hardware
+    assert !gl_ready(good_gl(),"software").uses_gl()
+    let old = good_gl()
+    old.minor = 3
+    assert old.major == 4 && gl_ready(old,"") is .Hardware
+}
+
+test "every missing piece of OpenGL leads to software drawing, even when OpenGL is asked for" {
+    for k in 0..9 {
+        let f = good_gl()
+        match k {
+            0 => { f.library = false }
+            1 => { f.glx = false }
+            2 => { f.visual = false }
+            3 => { f.context = false }
+            4 => { f.minor = 2 }
+            5 => { f.major = 3; f.minor = 9 }
+            6 => { f.missing = ["glDispatchCompute"] }
+            7 => { f.compute = false }
+            _ => { f.packed = false }
+        }
+        for wanted in ["","gl"] {
+            let s = gl_ready(f,wanted)
+            assert !s.uses_gl()
+            if s is .Software { why,fix } { assert why != "" && fix != "" }
+        }
+        assert judge_gl(f,"",.Native).state == "limited"
+    }
+}
+
+test "OpenGL on the processor is slow but used; over a network only when asked for" {
+    let f = good_gl()
+    f.renderer = "llvmpipe (LLVM 22.1.8, 256 bits)"
+    assert gl_ready(f,"") is .Slow { .. }
+    assert gl_ready(f,"").uses_gl() && judge_gl(f,"",.Native).state == "limited"
+    let far = good_gl()
+    far.direct = false
+    assert !gl_ready(far,"").uses_gl() && gl_ready(far,"gl").uses_gl()
+}
+
+test "two cards: say which one draws, and how to get the other" {
+    let two:Vec<GraphicsCard> = [GraphicsCard { maker:"Intel",driver:"i915" },GraphicsCard { maker:"NVIDIA",driver:"nvidia" }]
+    assert judge_cards(two,good_gl()).state == "ok"
+    let f = good_gl()
+    f.vendor = "Intel"
+    f.renderer = "Mesa Intel(R) UHD 630"
+    assert judge_cards(two,f).state == "limited" && judge_cards(two,f).fix.contains("__GLX_VENDOR_LIBRARY_NAME")
+    assert judge_cards([two[0].clone()],f).state == "ok" && judge_cards([],f).state == "limited"
+}
+
+test "the machine: memory, threads and saves" {
+    assert judge_memory(Machine { free_mb:1535 }).state == "limited" && judge_memory(Machine { free_mb:1536 }).state == "ok"
+    assert judge_memory(Machine { free_mb:1536 }).found == "1.5 GB free"
+    assert judge_threads(Machine { threads:2 }).state == "limited" && judge_threads(Machine { threads:4 }).state == "ok"
+    assert judge_saves(.None,Shelf {},"").state == "failed"
+    assert judge_saves(.Some("/home/ann/x"),Shelf { ok:false },"/home/ann").found.starts_with("~/x")
+    assert judge_saves(.Some("/x"),Shelf { ok:true,free_mb:10 },"").state == "limited" && judge_saves(.Some("/x"),Shelf { ok:true,free_mb:9000 },"").state == "ok"
+}
+
+test "the installation: every trouble has a cure" {
+    for status in ["not_found","choose_data_directory","unreadable_managers","invalid_managers","unsupported_format","invalid_settings","unreadable_directory","no_levels"] {
+        let (wrong,cure) = game_trouble(status)
+        assert wrong != "" && cure != ""
+    }
+    let p = forest.host.Preflight { status:"data_found",data:"/home/ann/Forest",candidates:[],engine:"5.6.5p4",levels:[0,1,2] }
+    assert judge_game(p,DataFiles { total:9 },"/home/ann").state == "ok" && !judge_game(p,DataFiles { total:9 },"/home/ann").found.contains("ann")
+    assert judge_game(p,DataFiles { total:9,closed:["level2"] },"").state == "failed"
+    p.levels = [0,1]
+    assert judge_game(p,DataFiles { total:9 },"").state == "failed"
+}
+
+test "the worst item decides, and the summary names what matters" {
+    let ok = checked("a",.Ok,"","")
+    let some = checked("b",.Limited,"","x")
+    let bad = checked("c",.Failed,"","y")
+    assert sum_up([ok.clone()],true).status == "ready" && sum_up([ok.clone()],true).renderer == "gl"
+    assert sum_up([ok.clone(),some.clone()],false).status == "limited" && sum_up([some.clone()],false).summary.contains("b")
+    let r = sum_up([ok,some,bad],false)
+    assert r.status == "blocked" && r.summary.contains(" c.") && !r.summary.contains("b,")
+    assert plain_report(r).contains("FAILED   c") && plain_report(r).contains("-> y")
+}
+
+test "the stuck-check lines are written whole" {
+    assert c_text(.Some(LATE)).len() == 147 && c_text(.Some(LATE)).ends_with("}\n") && c_text(.Some(LATE_PLAIN)).len() == 112
+}

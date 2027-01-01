@@ -1,0 +1,55 @@
+/// Integer helpers whose answers C leaves open and Cheetah closes: arithmetic wraps, division and
+/// remainder by zero give 0, shift counts use their low bits, and >> keeps the sign (as C# does).
+/// Conversions from floats are Blood's own `to_i32` and `to_i64`: they truncate toward zero,
+/// saturate, and turn NaN into 0, as Cheetah's `i_from_f` and `l_from_d` do.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the int and long scalars (MIT).
+namespace be.core
+
+@overflow(wrap)
+pub fn neg_i(a: i32) -> i32 { -a }
+
+/// MIN / -1 wraps to MIN.
+@overflow(wrap)
+pub fn div_i(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0 }
+    if b == -1 { return -a }
+    a / b
+}
+
+pub fn mod_i(a: i32, b: i32) -> i32 { if b == 0 || b == -1 { 0 } else { a % b } }
+
+@overflow(wrap)
+pub fn shl_i(a: i32, n: i32) -> i32 { (a.to_u32() << (n & 31).to_u32()).to_i32() }
+
+pub fn shr_i(a: i32, n: i32) -> i32 { a >> (n & 31) }
+
+/// The absolute value of MIN is MIN.
+@overflow(wrap)
+pub fn abs_i(x: i32) -> i32 { if x < 0 { -x } else { x } }
+
+pub fn sign_i(x: i32) -> i32 { (if x > 0 { 1 } else { 0 }) - (if x < 0 { 1 } else { 0 }) }
+
+@overflow(wrap)
+pub fn neg_l(a: i64) -> i64 { -a }
+
+@overflow(wrap)
+pub fn div_l(a: i64, b: i64) -> i64 {
+    if b == 0 { return 0 }
+    if b == -1 { return -a }
+    a / b
+}
+
+pub fn mod_l(a: i64, b: i64) -> i64 { if b == 0 || b == -1 { 0 } else { a % b } }
+
+@overflow(wrap)
+pub fn shl_l(a: i64, n: i32) -> i64 { (a.to_u64() << (n & 63).to_u64()).to_i64() }
+
+pub fn shr_l(a: i64, n: i32) -> i64 { a >> (n & 63).to_i64() }
+
+@overflow(wrap)
+pub fn abs_l(x: i64) -> i64 { if x < 0 { -x } else { x } }
+
+pub fn sign_l(x: i64) -> i64 { (if x > 0 { 1 } else { 0 }) - (if x < 0 { 1 } else { 0 }) }
+
+/// The low 32 bits, as C#'s unchecked cast keeps them.
+pub fn i_from_l(x: i64) -> i32 { x.to_u64().to_u32().to_i32() }

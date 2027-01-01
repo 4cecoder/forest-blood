@@ -1,0 +1,89 @@
+namespace forest.rules
+
+// Days survived and sleep. From the original's Clock, `TimeLapse` and `PlayerStats.GoToSleep` and `Wake`.
+
+@derive(Copy, Eq, std.Json)
+pub struct Rest {
+    /// Days lived since the crash, and from when on the player can sleep again.
+    days:f64 = 0.0, next:f64 = 0.5,
+    /// The time of day at the last step, to see the dawn.
+    time:f32 = -1.0
+}
+
+/// Seconds that pass in each second of sleep.
+const SLEEP_SPEED:f32 = 600.0
+const DEGREES_PER_SECOND:f32 = 0.13
+
+@derive(Copy, Eq)
+pub enum Refusal { NoShelter, NotTired, Enemies }
+
+/// Share of a day in a second at this time of day. The night is twice as fast.
+pub fn day_share(time:f32) -> f32 { DEGREES_PER_SECOND/360.0*(if be.core.cos(time*0.01745329252) < 0.0 { 2.0 } else { 1.0 }) }
+
+/// What keeps the player from sleeping. `sheltered` is for whoever knows the buildings; enemies count within 65 units.
+pub fn can_sleep(v:Vitals,sheltered:bool,enemies:bool) -> Option<Refusal> {
+    if !sheltered { return .Some(.NoShelter) }
+    if v.rest.days < v.rest.next { return .Some(.NotTired) }
+    if enemies { .Some(.Enemies) } else { .None }
+}
+
+fn count_days(mut v:Vitals,a:Around,dt:f32) {
+    v.rest.days += (dt*a.days).to_f64()
+    if v.rest.time >= 180.0 && v.rest.time < 270.0 && a.time >= 270.0 { new_dawn(mut v) }
+    v.rest.time = a.time
+}
+
+/// Sleep until the morning, or for about seven hours by day. Returns the time of day on waking.
+pub fn sleep(mut v:Vitals,around:Around) -> f32 {
+    let from = v.rest.days
+    let dark = is_dark(around.time)
+    let a = around
+    a.asleep = true
+    a.still = true
+    a.running = false
+    v.energy = 100.0
+    // A house keeps rain out and the sleeper warm enough.
+    a.rain = false
+    let dt:f32 = 1.0/60.0
+    while !is_dead(v) && (if dark { is_dark(a.time) } else { v.rest.days-from < 0.3 }) {
+        a.days = day_share(a.time)*SLEEP_SPEED
+        let t = a.time+a.days*360.0*dt
+        a.time = if t >= 360.0 { t-360.0 } else { t }
+        live(mut v,a,dt)
+    }
+    let slept = v.rest.days-from
+    v.rest.next = v.rest.days+0.95-slept
+    calm_down(mut v,0.75*slept.to_f32()*24.0)
+    v.harm.queasy = false
+    v.energy = 100.0
+    a.time
+}
+
+test "nobody sleeps in the open, on the first morning or with enemies near" {
+    let v = first_day(.Normal,1)
+    assert can_sleep(v,false,false) == .Some(.NoShelter) && can_sleep(v,true,false) == .Some(.NotTired)
+    v.rest.days = 0.6
+    assert can_sleep(v,true,true) == .Some(.Enemies) && can_sleep(v,true,false).is_none()
+}
+
+test "a night's sleep ends at dawn, rests, and isn't to be had twice" {
+    let v = Vitals { energy:30.0,fullness:1.0,thirst:0.1,fit:Fitness { sanity:50.0,eaten:10.0 },harm:Harm { queasy:true } }
+    v.rest.days = 1.0
+    let woke = sleep(mut v,Around { time:120.0 })
+    assert woke >= 270.0 && woke < 273.0 && v.energy == 100.0 && !v.harm.queasy && v.fit.eaten == 0.0
+    let slept = v.rest.days-1.0
+    assert slept > 0.41 && slept < 0.43 && v.fit.sanity > 57.0 && v.fit.sanity < 58.0
+    assert about_same(v.fullness,1.0-slept.to_f32()*1.35,0.02) && about_same(v.thirst,0.1+slept.to_f32(),0.02)
+    assert can_sleep(v,true,false) == .Some(.NotTired)
+    let d = Vitals {}
+    let t = sleep(mut d,Around { time:330.0 })
+    assert d.rest.days > 0.29 && d.rest.days < 0.32 && t > 75.0 && t < 85.0
+}
+
+test "days add up the same by any step" {
+    let v = Vitals {}
+    let time:f32 = 302.0
+    for _ in 0..5000 { live(mut v,Around { time,days:day_share(time) },0.1); time += day_share(time)*36.0; if time >= 360.0 { time -= 360.0 } }
+    // 500 seconds of day at 0.13 degrees each.
+    assert v.rest.days > 0.1805 && v.rest.days < 0.1807
+}

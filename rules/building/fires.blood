@@ -1,0 +1,149 @@
+namespace forest.rules
+
+// Fires: the original's Fire2 (lighting, fuel, rain, going out) and Cook (meat on the fire and on the drying rack).
+
+/// What kind of fire a building is, from the Fire2 on each finished prefab.
+@derive(Copy)
+pub struct Hearth {
+    /// Fuel when built and lit, and how much of it goes each second, dry and in rain.
+    pub most:f32, pub drain:f32, pub rain:f32,
+    /// A fire with stones round it can be lit again for ever; the others fall apart once they have gone out.
+    pub lasts:bool,
+    pub cooks:bool,
+    /// How far its warmth reaches: the radius of its Warmth trigger.
+    pub warm:f32
+}
+
+/// The fires that the book lists, by kind. None for what isn't a fire.
+pub fn hearth_of(kind:u64) -> Option<Hearth> {
+    match kind {
+        60 => .Some(Hearth { most:120.0,drain:0.3,rain:0.5,lasts:false,cooks:true,warm:7.735 }),
+        70 => .Some(Hearth { most:120.0,drain:0.2,rain:0.4,lasts:true,cooks:true,warm:7.526 }),
+        80 => .Some(Hearth { most:100.0,drain:0.2,rain:0.5,lasts:true,cooks:false,warm:2.42 }),
+        330 => .Some(Hearth { most:120.0,drain:0.1,rain:0.15,lasts:false,cooks:false,warm:12.13 }),
+        _ => .None
+    }
+}
+
+/// A leaf. The original also burns money.
+pub const LEAF:u64 = 34
+/// Seconds between two leaves, and that a fire flares up after one.
+pub const LEAF_WAIT:f32 = 2.0
+
+/// One fire: what is left to burn, and if it does.
+@derive(Copy, Eq, std.Json)
+pub struct Flame { pub fuel:f32, pub lit:bool = false, pub wait:f32 = 0.0, pub fed:u64 = 0 }
+
+pub fn new_flame(h:Hearth) -> Flame { Flame { fuel:h.most } }
+
+/// Light it. A fire that is nearly burnt down gets enough for a moment.
+pub fn light_fire(mut f:Flame) -> bool {
+    if f.lit { return false }
+    if f.fuel < 5.0 { f.fuel = 10.0 }
+    f.lit = true
+    true
+}
+
+/// A leaf adds 10 to 29 seconds' worth; `luck` is any number.
+pub fn feed_fire(mut f:Flame,luck:u64) -> bool {
+    if !f.lit || f.wait > 0.0 { return false }
+    f.fuel += 10.0+(luck%20).to_f32()
+    f.wait = LEAF_WAIT
+    f.fed += 1
+    true
+}
+
+@derive(Copy, Eq)
+pub enum Burnt { Goes, Out, Falls }
+
+/// Burn for `dt` seconds.
+pub fn burn_down(mut f:Flame,h:Hearth,rain:bool,dt:f32) -> Burnt {
+    f.wait = be.core.max(0.0,f.wait-dt)
+    if !f.lit { return .Goes }
+    f.fuel -= (if rain { h.rain } else { h.drain })*dt
+    if f.fuel > 0.01 { return .Goes }
+    f.fuel = 0.0
+    f.lit = false
+    if h.lasts { .Out } else { .Falls }
+}
+
+/// How tall the flames stand, from 0 to 1: full until half the fuel is gone.
+pub fn flame_size(f:Flame,h:Hearth) -> f32 { if f.lit { be.core.clamp(f.fuel/(h.most*0.5),0.0,1.0) } else { 0.0 } }
+
+// ---- Food
+
+/// Raw food that can lie on a fire or hang on a rack, in the order that the rotate key goes through: generic meat, lizard,
+/// rabbit, head, fish, arm, leg and small meat.
+pub const RAW_FOOD:[u64;8] = [35,127,76,46,123,90,47,207]
+
+pub fn is_raw(item:u64) -> bool { for f in RAW_FOOD { if f == item { return true } }; false }
+
+/// The next food of the list that the player has, after `now`. The one held now when there is no other.
+pub fn next_food(now:u64,has:[bool;8]) -> Option<u64> {
+    let at:u64 = 7
+    for k in 0..8 { if RAW_FOOD[k] == now { at = k } }
+    for k in 1..9 { if has[(at+k)%8] { return .Some(RAW_FOOD[(at+k)%8]) } }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum Cooked { Raw, Done, Burnt }
+
+/// Seconds until food is done and until it is burnt, over a fire or drying in the air (Cook._cookDuration, _overcookDuration).
+pub fn cooked(age:f32,rack:bool) -> Cooked {
+    let (done,burnt) = if rack { (500.0f32,15000.0f32) } else { (25.0f32,90.0f32) }
+    if age >= burnt { .Burnt } else if age >= done { .Done } else { .Raw }
+}
+
+/// Eating it. That the small one is two fifths of a meal is a guess.
+pub fn eat_cooked(mut p:Vitals,item:u64,state:Cooked,rack:bool) -> bool {
+    if state is .Raw { return false }
+    eat_meat(mut p,if state is .Burnt { .Burnt } else { .Fresh },item == 90 || item == 47,rack,if item == 207 { 0.4 } else { 1.0 })
+    true
+}
+
+test "a simple fire burns 400 seconds, sooner in rain, and falls apart" {
+    let .Some(h) = hearth_of(60) else { assert false; return }
+    let f = new_flame(h)
+    assert burn_down(mut f,h,false,50.0) is .Goes && f.fuel == 120.0
+    assert light_fire(mut f) && !light_fire(mut f)
+    assert burn_down(mut f,h,false,390.0) is .Goes && burn_down(mut f,h,false,20.0) is .Falls && !f.lit
+    let wet = new_flame(h)
+    light_fire(mut wet)
+    assert burn_down(mut wet,h,true,241.0) is .Falls
+}
+
+test "a fire with stones goes out and can be lit again for a while" {
+    let .Some(h) = hearth_of(70) else { assert false; return }
+    let f = Flame { fuel:1.0,lit:true }
+    assert burn_down(mut f,h,false,10.0) is .Out && !f.lit
+    assert light_fire(mut f) && f.fuel == 10.0
+    assert flame_size(f,h) < 0.2 && flame_size(Flame { fuel:60.0,lit:true },h) == 1.0 && flame_size(new_flame(h),h) == 0.0
+    assert hearth_of(190).is_none()
+}
+
+test "leaves feed a burning fire, one every two seconds" {
+    let .Some(h) = hearth_of(60) else { assert false; return }
+    let f = new_flame(h)
+    assert !feed_fire(mut f,0)
+    light_fire(mut f)
+    assert feed_fire(mut f,19) && f.fuel == 149.0 && !feed_fire(mut f,0)
+    burn_down(mut f,h,false,2.0)
+    assert feed_fire(mut f,20) && f.fed == 2
+}
+
+test "food is done after 25 seconds, burnt after 90, and dries for much longer" {
+    assert cooked(24.0,false) is .Raw && cooked(26.0,false) is .Done && cooked(91.0,false) is .Burnt
+    assert cooked(499.0,true) is .Raw && cooked(501.0,true) is .Done && cooked(15001.0,true) is .Burnt
+    let p = Vitals { fullness:0.1,thirst:0.5 }
+    assert !eat_cooked(mut p,35,.Raw,false) && p.fullness == 0.1
+    assert eat_cooked(mut p,35,.Done,false) && p.fullness > 0.8 && p.thirst == 0.5
+    let q = Vitals { fullness:0.1,thirst:0.5 }
+    assert eat_cooked(mut q,207,.Burnt,true) && q.fullness > 0.1 && q.fullness < 0.2 && q.thirst > 0.5
+}
+
+test "the rotate key goes through the food that is carried, round and round" {
+    let has:[bool;8] = [true,false,true,false,false,false,false,false]
+    assert next_food(0,has) == .Some(35) && next_food(35,has) == .Some(76) && next_food(76,has) == .Some(35)
+    assert next_food(35,[false;8]).is_none() && is_raw(207) && !is_raw(34)
+}

@@ -1,0 +1,30 @@
+/// Vectors and matrices between f32 and f64. f32 to f64 is exact; f64 to f32 rounds to the nearest
+/// and overflows to an infinity of the same sign, as Cheetah's `f_from_d` does.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the conversions (MIT).
+namespace be.core
+
+pub fn Double2.from_float(v: Float2) -> Double2 { Double2 { x: v.x.to_f64(), y: v.y.to_f64() } }
+pub fn Double3.from_float(v: Vec3) -> Double3 { Double3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+pub fn Double4.from_float(v: Float4) -> Double4 { Double4 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64(), w: v.w.to_f64() } }
+pub fn Float2.from_double(v: Double2) -> Float2 { Float2 { x: v.x.to_f32(), y: v.y.to_f32() } }
+pub fn Vec3.from_double(v: Double3) -> Vec3 { Vec3 { x: v.x.to_f32(), y: v.y.to_f32(), z: v.z.to_f32() } }
+pub fn Float4.from_double(v: Double4) -> Float4 { Float4 { x: v.x.to_f32(), y: v.y.to_f32(), z: v.z.to_f32(), w: v.w.to_f32() } }
+
+pub fn Double2x2.from_float(m: Float2x2) -> Double2x2 { Double2x2 { c0: Double2.from_float(m.c0), c1: Double2.from_float(m.c1) } }
+pub fn Float2x2.from_double(m: Double2x2) -> Float2x2 { Float2x2 { c0: Float2.from_double(m.c0), c1: Float2.from_double(m.c1) } }
+
+pub fn Double3x3.from_float(m: Float3x3) -> Double3x3 {
+    Double3x3 { c0: Double3.from_float(m.c0), c1: Double3.from_float(m.c1), c2: Double3.from_float(m.c2) }
+}
+
+pub fn Float3x3.from_double(m: Double3x3) -> Float3x3 {
+    Float3x3 { c0: Vec3.from_double(m.c0), c1: Vec3.from_double(m.c1), c2: Vec3.from_double(m.c2) }
+}
+
+pub fn Double4x4.from_float(m: Float4x4) -> Double4x4 {
+    Double4x4 { c0: Double4.from_float(m.c0), c1: Double4.from_float(m.c1), c2: Double4.from_float(m.c2), c3: Double4.from_float(m.c3) }
+}
+
+pub fn Float4x4.from_double(m: Double4x4) -> Float4x4 {
+    Float4x4 { c0: Float4.from_double(m.c0), c1: Float4.from_double(m.c1), c2: Float4.from_double(m.c2), c3: Float4.from_double(m.c3) }
+}

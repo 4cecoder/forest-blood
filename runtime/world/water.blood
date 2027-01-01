@@ -1,0 +1,138 @@
+namespace forest.host
+
+// Lakes, rivers and ponds: their surfaces, what they look like, and where there is water to wade and swim in.
+
+/// A lake's surface: a model in the corners and faces, where it lies, and its looks by number.
+pub struct Pool { pub at:be.core.Float4x4, pub middle:be.core.Vec3, pub reach:f32, pub base:u64, pub first:u64, pub count:u64, pub look:u64 }
+
+/// How a lake looks. Sheets: what it mirrors (six sides), what hides its depths, and two of ripples. Numbers and lists are in
+/// the order of `forest.unity.WATER_NUMBERS` and `WATER_LISTS`.
+pub struct PoolLook { pub sheets:[i64;4], pub local:bool, pub numbers:[f32;19], pub lists:[[f32;4];12] }
+
+/// A box of water to be in. `back` takes places of the world into it, where it reaches `half` each way.
+@derive(Copy)
+struct Wet { back:be.core.Float4x4, half:be.core.Vec3, top:f32, tall:f32 }
+
+pub struct Waters { pub pools:Vec<Pool> = [], pub looks:Vec<PoolLook> = [], wet:Vec<Wet> = [] }
+
+/// The sea's level as it is drawn: Ceto's own, not the 41.9 of the original's fog.
+pub const SEA_LEVEL:f32 = 41.5
+
+/// The water's surface over the ground at a place, or none on dry land.
+pub fn water_height(o:Outdoors,x:f32,z:f32) -> Option<f32> {
+    let ground = ground_height(o.land,x,z) ?? -1.0e9
+    let out:Option<f32> = .None
+    for w in o.waters.wet { if over_wet(w,x,z) && w.top > ground && w.top > (out ?? -1.0e9) { out = .Some(w.top) } }
+    out
+}
+
+/// The surface of the water that someone with their feet at `p` stands in, also in caves, or none. The original's boxes of
+/// water are often thinner than the water is deep, and a body touches them all the same.
+pub fn water_over(o:Outdoors,p:be.core.Vec3) -> Option<f32> {
+    let out:Option<f32> = .None
+    // The sea's boxes go through the caves too, where the original tells its player to pay them no heed.
+    let cave = (ground_height(o.land,p.x,p.z) ?? -1.0e9) > p.y+UNDER_LAND
+    for w in o.waters.wet {
+        if cave && be.core.abs(w.top-SEA_LEVEL) < 0.5 { continue }
+        if p.y > w.top || w.top < (out ?? -1.0e9) || !over_wet(w,p.x,p.z) { continue }
+        if w.top-2.0*w.half.y*w.tall <= p.y+BODY_TALL { out = .Some(w.top) }
+    }
+    out
+}
+
+// Their boxes lean by nothing that matters.
+fn over_wet(w:Wet,x:f32,z:f32) -> bool {
+    let q = w.back.transform(be.core.Vec3.new(x,w.top,z))
+    be.core.abs(q.x) <= w.half.x && be.core.abs(q.z) <= w.half.z
+}
+
+fn read_water(s:Stock,mut w:Work,c:Cast) fails { std.Malformed } {
+    let kinds = Map.new<str,Option<u64>>()
+    for i in 0..c.live.len() {
+        if !c.live[i] || !shown(c,i) { continue }
+        let owner = c.scene.transforms[i].owner.path
+        for l in c.slots.lookup(owner) ?? [] {
+            let .Some(k) = follow(s,0,l) else { continue }
+            let key = "$k/${l.path}"
+            if !kinds.contains(key) { kinds.insert(key.clone(),pool_look(s,mut w,k,l.path)?) }
+            let .Some(look) = (kinds.lookup(key) ?? .None) else { continue }
+            let .Some(mesh) = c.meshes.get_view(owner) else { continue }
+            add_pool(s,mut w,mesh,c.matrices[i],look)
+        }
+    }
+    let names = Map.new<str,bool>()
+    for e in c.scene.entities { if e.name.contains("aterZone") { names.insert(e.id.clone(),true) } }
+    for p in forest.unity.primitive_colliders(s.crates[0].bytes)? {
+        if !p.enabled || !p.trigger || p.size.len() != 3 || !names.contains(p.owner.path) { continue }
+        let .Some(i) = c.owners.lookup(p.owner.path) else { continue }
+        if c.live[i] { if wet_box(c.matrices[i],xyz(p.center),xyz(p.size)) is .Some(box) { w.out.waters.wet.push(box) } }
+    }
+}
+
+fn wet_box(m:be.core.Float4x4,center:be.core.Vec3,size:be.core.Vec3) -> Option<Wet> {
+    if be.core.abs(m.determinant()) < 1.0e-9 { return .None }
+    let h = be.core.Vec3.new(be.core.abs(size.x),be.core.abs(size.y),be.core.abs(size.z)).scale(0.5)
+    // The original takes the top of the box that stands straight around it.
+    let top = m.transform(center).y+be.core.abs(m.c0.y)*h.x+be.core.abs(m.c1.y)*h.y+be.core.abs(m.c2.y)*h.z
+    .Some(Wet { back:be.core.Float4x4.translate(center.scale(-1.0)).mul(m.inverse()),half:h,top,tall:m.c1.length() })
+}
+
+fn pool_look(s:Stock,mut w:Work,k:u64,path:str) -> Option<u64> fails { std.Malformed } {
+    let .Some(i) = s.crates[k].at.lookup(path) else { return .None }
+    let .Some(m) = forest.unity.water_skin(s.crates[k].bytes,s.crates[k].dir.entries[i])? else { return .None }
+    let out = PoolLook { sheets:[want_sheet(s,mut w,k,m.cube),want_sheet(s,mut w,k,m.fog),want_sheet(s,mut w,k,m.waves[0]),want_sheet(s,mut w,k,m.waves[1])],local:m.local,numbers:[0.0;19],lists:[[0.0,0.0,0.0,0.0];12] }
+    for j in 0..19 { out.numbers[j] = m.numbers[j].to_f32() }
+    for j in 0..12 { out.lists[j] = four(m.lists[j]) }
+    w.out.waters.looks.push(out)
+    .Some(w.out.waters.looks.len()-1)
+}
+
+fn add_pool(s:Stock,mut w:Work,mesh:forest.unity.Link,at:be.core.Float4x4,look:u64) {
+    level_tints(mut w.out)
+    let base = w.out.corners.len()/SHAPE
+    let first = w.out.faces.len()
+    let flat = flat_sheet()
+    let .Some(k) = follow(s,0,mesh) else { add_surface(mut w.out,flat); push_pool(mut w.out,at,base,first,flat,look); return }
+    let .Some(g) = w.shapes.get_view("$k/${mesh.path}") else { return }
+    add_surface(mut w.out,g)
+    push_pool(mut w.out,at,base,first,g,look)
+}
+
+fn add_surface(mut out:Outdoors,g:forest.unity.Geometry) {
+    let one = be.core.Float4x4.IDENTITY
+    for i in 0..g.positions.len() { add_corner(mut out,g,i,one,one,1.0) }
+    for i in g.indices { out.faces.push(i.to_u32()) }
+}
+
+fn push_pool(mut out:Outdoors,at:be.core.Float4x4,base:u64,first:u64,g:forest.unity.Geometry,look:u64) {
+    let middle = at.transform(be.core.Vec3.ZERO)
+    let reach:f32 = 0.0
+    for p in g.positions { reach = be.core.max(reach,at.transform(xyz(p)).sub(middle).length()) }
+    out.waters.pools.push(Pool { at,middle,reach,base,first,count:out.faces.len()-first,look })
+}
+
+// Unity's own plane, which is in an archive of the engine's.
+fn flat_sheet() -> forest.unity.Geometry {
+    let up:Vec<f64> = [0.0,1.0,0.0]
+    forest.unity.Geometry { positions:[[-5.0,0.0,-5.0],[5.0,0.0,-5.0],[5.0,0.0,5.0],[-5.0,0.0,5.0]],normals:[up.clone(),up.clone(),up.clone(),up],tangents:[],uv0:[],uv1:[],uv2:[],uv3:[],colors:[],indices:[0,2,1,0,3,2],sections:[] }
+}
+
+test "water is as high as its box's top, over the ground only, and is found in caves by being in it" {
+    let o = no_outdoors()
+    o.land = Land { side:3,cell:100.0,tall:0.0,origin:be.core.Vec3.new(-100.0,10.0,-100.0),heights:[0,0,0,0,0,0,0,0,0],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let m = be.core.Float4x4.trs_quat(be.core.Vec3.new(20.0,11.0,0.0),be.core.Quat.new(0.0,0.0,0.0,1.0),be.core.Vec3.new(10.0,2.0,4.0))
+    let .Some(lake) = wet_box(m,be.core.Vec3.ZERO,be.core.Vec3.new(1.0,1.0,1.0)) else { assert false; return }
+    let .Some(cave) = wet_box(be.core.Float4x4.translate(be.core.Vec3.new(20.0,-50.0,0.0)),be.core.Vec3.ZERO,be.core.Vec3.new(90.0,6.0,90.0)) else { assert false; return }
+    o.waters.wet = [cave,lake]
+    assert water_height(o,20.0,0.0) == .Some(12.0) && water_height(o,24.0,1.9) == .Some(12.0)
+    assert water_height(o,26.0,0.0) == .None && water_height(o,20.0,3.0) == .None
+    assert water_over(o,be.core.Vec3.new(20.0,11.5,0.0)) == .Some(12.0)
+    assert water_over(o,be.core.Vec3.new(20.0,-49.0,30.0)) == .Some(-47.0)
+    let .Some(sea) = wet_box(be.core.Float4x4.translate(be.core.Vec3.new(0.0,41.2-85.0,0.0)),be.core.Vec3.ZERO,be.core.Vec3.new(900.0,170.0,900.0)) else { assert false; return }
+    o.land.origin.y = 60.0
+    o.waters.wet.push(sea)
+    assert water_over(o,be.core.Vec3.new(90.0,-20.0,90.0)) == .None
+    o.land.origin.y = 10.0
+    o.waters.wet = [cave,lake]
+    assert water_over(o,be.core.Vec3.new(20.0,0.0,0.0)) == .None && water_over(o,be.core.Vec3.new(20.0,12.5,0.0)) == .None
+}

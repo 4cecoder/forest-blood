@@ -1,0 +1,285 @@
+namespace forest.host
+
+// One sample being played: fetched from the pages, brought to its speed, filtered and added to what is heard.
+
+pub const MIX_RATE:u64 = 48000
+/// Frames mixed at once: 10.7 ms. Loudness, place and pitch move in straight lines over one block.
+pub const MIX_BLOCK:u64 = 512
+/// Quieter than -64 dB isn't worth decoding; such a voice only keeps its place.
+const UNHEARD:f32 = 0.0006
+/// Most voices that are mixed at once, and how many there may be before the quietest give way to the rest.
+const VOICES_MOST:u64 = 64
+const VOICES_FEW:u64 = 7
+const VOICES_MANY:u64 = 11
+/// What is louder than this never gives way: -24 dB.
+const FLOOR_MOST:f32 = 0.06
+const FILTER_OPEN:f32 = 20000.0
+const FILTER_SHUT:f32 = 20.0
+
+/// What a voice should sound like by the end of this block: shares of its channels for each ear as `ears` gives them, and
+/// the frequencies between which it is heard. A `shy` one gives way when there are many; the player's own sounds don't.
+@derive(Copy)
+struct SoundAim { ears:[f32;4], rate:f32, low:f32, high:f32, shy:bool = false }
+
+struct SoundVoice {
+    wave:forest.unity.SoundWave, pos:u64 = 0, frac:f32 = 0.0, ears:[f32;4] = [0.0;4], fresh:bool = true, loud:bool = false,
+    /// The last four frames of both channels, for the curve between samples.
+    tail:[f32;8] = [0.0;8],
+    below:Sieve = Sieve {}, above:Sieve = Sieve {}
+}
+
+/// A second-order filter for two channels.
+@derive(Copy)
+struct Sieve { at:f32 = 0.0, b0:f32 = 1.0, b1:f32 = 0.0, b2:f32 = 0.0, a1:f32 = 0.0, a2:f32 = 0.0, held:[f32;4] = [0.0;4] }
+
+/// Where the voices meet: in `sum` the left ear's block and then the right's, in `out` both in turn, and room to work in.
+/// What is quieter than `floor` isn't mixed.
+pub struct SoundDesk { pub out:Vec<f32>, sum:Vec<f32>, pub pages:SoundPages, pub voices:u64 = 0, floor:f32 = UNHEARD, src:Vec<f32> = [], left:Vec<f32>, right:Vec<f32>, rolls:u64 = 0 }
+
+pub fn new_desk() -> SoundDesk {
+    SoundDesk { out:Vec.filled<f32>(MIX_BLOCK*2,0.0),sum:Vec.filled<f32>(MIX_BLOCK*2,0.0),pages:no_pages(),left:Vec.filled<f32>(MIX_BLOCK,0.0),right:Vec.filled<f32>(MIX_BLOCK,0.0) }
+}
+
+/// Butterworth, by the bilinear transform (Robert Bristow-Johnson, Cookbook formulae for audio EQ).
+fn tune_sieve(mut s:Sieve,frequency:f32,high:bool) {
+    if be.core.abs(frequency-s.at) < s.at*0.005 { return }
+    s.at = frequency
+    let (sin,cos) = std.f32.sin_cos(6.2831855*std.f32.clamp(frequency,10.0,23000.0)/MIX_RATE.to_f32())
+    let alpha = sin*0.70710677
+    let a0 = 1.0/(1.0+alpha)
+    let side = if high { (1.0+cos)*0.5 } else { (1.0-cos)*0.5 }
+    s.b0 = side*a0
+    s.b1 = (if high { -2.0 } else { 2.0 })*side*a0
+    s.b2 = side*a0
+    s.a1 = -2.0*cos*a0
+    s.a2 = (1.0-alpha)*a0
+}
+
+fn sift(mut s:Sieve,mut x:[f32],mut y:[f32],both:bool) {
+    let f = s
+    let (z1,z2) = (f.held[0],f.held[1])
+    let (w1,w2) = (f.held[2],f.held[3])
+    if both { for i in 0..std.num.min(x.len(),y.len()) {
+        let (v,u) = (x[i],y[i])
+        let a = f.b0*v+z1
+        let b = f.b0*u+w1
+        z1 = f.b1*v-f.a1*a+z2
+        w1 = f.b1*u-f.a1*b+w2
+        z2 = f.b2*v-f.a2*a
+        w2 = f.b2*u-f.a2*b
+        x[i] = a
+        y[i] = b
+    } } else { for i in 0..x.len() {
+        let v = x[i]
+        let a = f.b0*v+z1
+        z1 = f.b1*v-f.a1*a+z2
+        z2 = f.b2*v-f.a2*a
+        x[i] = a
+    } }
+    s.held = [sift_rest(z1),sift_rest(z2),sift_rest(w1),sift_rest(w2)]
+}
+
+// Nothing smaller than this is heard, and the processor is slow with the very smallest numbers.
+fn sift_rest(x:f32) -> f32 { if be.core.abs(x) < 1e-15 { 0.0 } else { x } }
+
+/// Move a place in a sample on by `n` frames. A round sample starts again. True when it came to its end.
+fn pass_frames(mut pos:u64,n:u64,frames:u64,round:bool) -> bool {
+    pos += n
+    if pos < frames { return false }
+    if round && frames > 0 {
+        pos = pos%frames
+        return false
+    }
+    pos = frames
+    true
+}
+
+/// Mix a block of a voice. True when the sample has ended.
+fn mix_voice(l:SoundLibrary,mut d:SoundDesk,mut v:SoundVoice,aim:SoundAim,round:bool) -> bool needs { std.sys.Fs } {
+    let .Some(s) = sample_of(l,v.wave) else { return true }
+    if s.frames == 0 { return true }
+    let step = std.f32.clamp(aim.rate*s.rate.to_f32()/MIX_RATE.to_f32(),0.01,16.0)
+    let to = aim.ears
+    let loudest = std.f32.max(std.f32.max(to[0],to[1]),std.f32.max(to[2],to[3]))
+    // Out of hearing it fades within this block, and comes back once it's clearly louder.
+    let floor = if aim.shy { d.floor } else { UNHEARD }
+    if loudest < (if v.loud { floor } else { floor*1.4 }) { to = [0.0;4] }
+    loudest = 0.0
+    for k in 0..4 { loudest = std.f32.max(loudest,std.f32.max(to[k],v.ears[k])) }
+    let far = v.frac+step*MIX_BLOCK.to_f32()
+    let need = far.to_u64()
+    v.loud = loudest > 0.0 && d.voices < VOICES_MOST
+    if !v.loud {
+        // Out of hearing. What it would have left in the filters is forgotten.
+        v.frac = far-need.to_f32()
+        v.ears = [0.0;4]
+        v.tail = [0.0;8]
+        v.fresh = false
+        return pass_frames(mut v.pos,need,s.frames,round)
+    }
+    d.voices += 1
+    let wide = s.channels
+    d.src.clear()
+    for i in 0..4*wide { d.src.push(v.tail[i]) }
+    let ended = fetch_sound(l,mut d.pages,mut d.src,v.wave,s,mut v.pos,need,round)
+    resample_voice(d.src,wide == 2,v.frac,step,mut d.left,mut d.right)
+    v.frac = far-need.to_f32()
+    for i in 0..4*wide { v.tail[i] = d.src[need*wide+i] }
+    if aim.high < FILTER_OPEN {
+        tune_sieve(mut v.below,aim.high,false)
+        sift(mut v.below,mut d.left,mut d.right,wide == 2)
+    }
+    if aim.low > FILTER_SHUT {
+        tune_sieve(mut v.above,aim.low,true)
+        sift(mut v.above,mut d.left,mut d.right,wide == 2)
+    }
+    // A sound's own start is kept sharp; every later change is drawn over the block.
+    if v.fresh && v.pos <= need { v.ears = to }
+    v.fresh = false
+    add_ears(mut d.sum,d.left,d.right,v.ears,to,wide == 2)
+    v.ears = to
+    ended
+}
+
+/// With many voices the quietest are left out, as the others cover them; when it's calm they come back.
+fn move_floor(mut d:SoundDesk) {
+    if d.voices > VOICES_MANY { d.floor = std.f32.min(d.floor*1.2,FLOOR_MOST) }
+    if d.voices < VOICES_FEW { d.floor = std.f32.max(d.floor*0.985,UNHEARD) }
+}
+
+/// Each channel goes to both ears, eight frames at a time. `sum` has the whole left ear first, then the right.
+fn add_ears(mut sum:[f32],left:[f32],right:[f32],from:[f32;4],to:[f32;4],stereo:bool) {
+    let count = std.simd.f32x8.from_array([1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0])
+    let pairs:u64 = if stereo { 4 } else { 2 }
+    for k in 0..pairs {
+        // In the order of `ears`: left to left, right to left, left to right, right to right.
+        let pair = if stereo { k } else { k*2 }
+        let src = if pair%2 == 0 { left } else { right }
+        let at = (pair/2)*MIX_BLOCK
+        let step = (to[pair]-from[pair])/MIX_BLOCK.to_f32()
+        let steps = count*std.simd.f32x8.splat(step)
+        let i:u64 = 0
+        while i < MIX_BLOCK {
+            let gain = std.simd.f32x8.splat(from[pair]+step*i.to_f32())+steps
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sum,at+i)+std.simd.f32x8.load_slice(src,i)*gain,mut sum,at+i)
+            i += 8
+        }
+    }
+}
+
+/// Add `n` frames from the pages to `into`, with silence after the end.
+fn fetch_sound(l:SoundLibrary,mut pages:SoundPages,mut into:Vec<f32>,w:forest.unity.SoundWave,s:forest.unity.Sample,mut pos:u64,n:u64,round:bool) -> bool needs { std.sys.Fs } {
+    let left = n
+    let ended = false
+    while left > 0 && !ended {
+        let got:u64 = 0
+        if page_of(l,mut pages,w,s,pos) is .Some(at) {
+            let p:view SoundPage = pages.all[at]
+            if pos >= p.first && pos < p.last {
+                got = std.num.min(left,p.last-pos)
+                let from = (pos-p.first)*s.channels
+                let part = p.pcm[from..from+got*s.channels]
+                for x in part { into.push(x.to_f32()*(1.0/PAGE_SCALE)) }
+            }
+        }
+        if got == 0 {
+            // Unreadable: give up the sound, not the game.
+            ended = true
+            pos = s.frames
+            break
+        }
+        left -= got
+        ended = pass_frames(mut pos,got,s.frames,round)
+    }
+    for _ in 0..left*s.channels { into.push(0.0) }
+    ended
+}
+
+/// A library of one bank whose samples are already in the pages: ramps, tones and the like, for tests.
+fn test_sounds(mut d:SoundDesk,all:Vec<Vec<i16>>) -> SoundLibrary {
+    let l = SoundLibrary { book:forest.unity.sound_book(),folder:"",heads:[[]],samples:[[]] }
+    for i in 0..all.len() {
+        l.samples[0].push(forest.unity.plain_sample(all[i].len(),1))
+        let _ = keep_page(mut d.pages,SoundPage { key:page_key(forest.unity.SoundWave { bank:0,sample:i },0),first:0,last:all[i].len(),pcm:all[i].clone(),used:1 })
+    }
+    l
+}
+
+fn test_tone(frames:u64,hertz:f32) -> Vec<i16> {
+    let out:Vec<i16> = []
+    for i in 0..frames { out.push((be.core.sin(6.2831855*hertz*(i.to_f32()/48000.0))*8000.0).to_i16()) }
+    out
+}
+
+test "a voice plays its sample whole, at its speed, and ends" {
+    provide { std.sys.Host } {
+        let d = new_desk()
+        let l = test_sounds(mut d,[Vec.from_fn(1000,|i| (i*16).to_i16())])
+        let w = forest.unity.SoundWave { bank:0,sample:0 }
+        let v = SoundVoice { wave:w }
+        let aim = SoundAim { ears:[1.0,0.0,0.5,0.0],rate:1.0,low:0.0,high:22000.0 }
+        assert !mix_voice(l,mut d,mut v,aim,false)
+        // Three frames late, as the curve looks ahead. Each step is 16 of 16384.
+        assert d.sum[3] == 0.0 && be.core.abs(d.sum[100]-97.0/1024.0) < 1e-6 && d.sum[MIX_BLOCK+100] == d.sum[100]*0.5
+        assert mix_voice(l,mut d,mut v,aim,false) && d.voices == 2
+        // Twice as fast it ends within the first block; round, it never does.
+        let fast = SoundVoice { wave:w }
+        assert mix_voice(l,mut d,mut fast,SoundAim { ears:aim.ears,rate:2.0,low:0.0,high:22000.0 },false)
+        let round = SoundVoice { wave:w }
+        for _ in 0..9 { assert !mix_voice(l,mut d,mut round,aim,true) }
+        assert round.pos == 9*512%1000
+    }
+}
+
+test "speed changes the pitch and leaves no steps between blocks" {
+    provide { std.sys.Host } {
+        let d = new_desk()
+        let l = test_sounds(mut d,[test_tone(48000,200.0)])
+        let v = SoundVoice { wave:forest.unity.SoundWave { bank:0,sample:0 } }
+        let last:f32 = 0.0
+        let rises:u64 = 0
+        for b in 0..40 {
+            d.sum = Vec.filled<f32>(MIX_BLOCK*2,0.0)
+            assert !mix_voice(l,mut d,mut v,SoundAim { ears:[1.0,0.0,1.0,0.0],rate:1.5,low:0.0,high:22000.0 },false)
+            for i in 0..MIX_BLOCK {
+                let x = d.sum[i]
+                // 300 Hz at half scale climbs at most 0.0192 a frame.
+                assert b == 0 && i < 4 || be.core.abs(x-last) < 0.0195
+                if last < 0.0 && x >= 0.0 { rises += 1 }
+                last = x
+            }
+        }
+        // 300 Hz for 0.427 seconds.
+        assert rises >= 126 && rises <= 129
+    }
+}
+
+test "what can't be heard isn't decoded but keeps its time, and comes back softly" {
+    provide { std.sys.Host } {
+        let d = new_desk()
+        let l = test_sounds(mut d,[Vec.filled<i16>(4000,8192)])
+        let v = SoundVoice { wave:forest.unity.SoundWave { bank:0,sample:0 } }
+        let silent = SoundAim { ears:[0.0;4],rate:1.0,low:0.0,high:22000.0 }
+        for _ in 0..3 { assert !mix_voice(l,mut d,mut v,silent,false) }
+        assert d.voices == 0 && v.pos == 3*512 && d.sum[700] == 0.0
+        assert !mix_voice(l,mut d,mut v,SoundAim { ears:[1.0,0.0,1.0,0.0],rate:1.0,low:0.0,high:22000.0 },false)
+        assert d.sum[10] < 0.02 && d.sum[511] > 0.49
+    }
+}
+
+test "filters let through what they should" {
+    for high in [false,true] {
+        for hertz in [100.0f32,8000.0f32] {
+            let s = Sieve {}
+            tune_sieve(mut s,1000.0,high)
+            let x:Vec<f32> = []
+            for i in 0..4800 { x.push(be.core.sin(6.2831855*hertz*(i.to_f32()/48000.0))) }
+            let none:Vec<f32> = []
+            sift(mut s,mut x,mut none,false)
+            let sum:f32 = 0.0
+            for v in x[2400..4800] { sum += v*v }
+            let peak = std.f32.sqrt(sum/1200.0)
+            if (hertz > 1000.0) == high { assert peak > 0.97 && peak < 1.02 } else { assert peak < 0.03 }
+        }
+    }
+}

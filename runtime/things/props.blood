@@ -1,0 +1,97 @@
+namespace forest.host
+
+// What can be picked up out there, and which drawn things go when it is.
+
+/// One place with something to take. `hull` ones come down with the plane.
+pub struct Spot {
+    pub what:forest.unity.Pickup, pub at:be.core.Vec3, pub reach:f32,
+    /// Things in the world that are gone once it's taken.
+    pub shows:Vec<u64>, hull:bool
+}
+
+/// In the archives' own order, which a saved game counts by.
+pub struct Props { pub spots:Vec<Spot> = [] }
+
+fn shift_spots(mut p:Props,by:be.core.Float4x4) {
+    for i in 0..p.spots.len() { if p.spots[i].hull { p.spots[i].at = by.transform(p.spots[i].at) } }
+}
+
+/// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects.
+fn read_props(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+    read_spots(s,mut w,0,c,index,names,.None,false)?
+    if s.names.lookup("sharedassets2.assets") is .Some(k) { if casts[k] is .Some(p) { if p.owners.lookup(WRECK) is .Some(root) {
+        read_spots(s,mut w,k,p,forest.unity.components(s.crates[k].bytes)?,names,.Some(root),false)?
+    } } }
+    // The story's papers come last, so that the places which older saves count stay where they are.
+    read_spots(s,mut w,0,c,index,names,.None,true)?
+}
+
+// The pick-ups of one archive, or only those under `root`.
+fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentIndex,names:Map<str,str>,root:Option<u64>,story:bool) fails { std.Malformed } {
+    let b:[u8] = s.crates[from].bytes
+    let balls = trigger_balls(s,from)?
+    for one in index.components {
+        if !one.enabled { continue }
+        let .Some(k) = follow(s,from,one.script) else { continue }
+        let name = names.lookup("$k/${one.script.path}") ?? ""
+        if if story { name != "StoryPickUp" && name != "DrawingPickUp" } else { name != "PickUp" && name != "EdiblePickUp" } { continue }
+        let .Some(i) = c.owners.lookup(one.owner.path) else { continue }
+        if !c.live[i] { continue }
+        if root is .Some(r) { if !under(c,i,r) { continue } }
+        let .Some(at) = s.crates[from].at.lookup(one.id) else { continue }
+        let .Some(ball) = balls.lookup(one.owner.path) else { continue }
+        let e = s.crates[from].dir.entries[at]
+        let what = if story { forest.unity.story_pickup(b,e,name == "DrawingPickUp")? } else { forest.unity.pickup(b,e,name == "EdiblePickUp")? }
+        let m = c.matrices[i]
+        let shows:Vec<u64> = []
+        if c.owners.lookup(what.target.path) is .Some(t) { shows = shown_under(w.placed,from,c,t) }
+        // Unity makes a ball as wide as its object's largest side.
+        let size = be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length()))
+        w.out.props.spots.push(Spot { what,at:m.transform(ball.0),reach:ball.1*size,shows,hull:root.is_some() })
+    }
+}
+
+// The balls that only notice things, by their GameObjects.
+fn trigger_balls(s:Stock,from:u64) -> Map<str,(be.core.Vec3,f32)> fails { std.Malformed } {
+    let out = Map.new<str,(be.core.Vec3,f32)>()
+    for p in forest.unity.primitive_colliders(s.crates[from].bytes)? {
+        if p.trigger && p.enabled && p.size.len() == 1 { out.insert(p.owner.path.clone(),(xyz(p.center),p.size[0].to_f32())) }
+    }
+    out
+}
+
+// What is drawn of an object and of everything below it.
+fn shown_under(placed:Map<str,u64>,from:u64,c:Cast,root:u64) -> Vec<u64> {
+    let out:Vec<u64> = []
+    let left:Vec<u64> = [root]
+    while !left.is_empty() {
+        let i = left[left.len()-1]
+        left.truncate(left.len()-1)
+        if placed.lookup("$from/${c.scene.transforms[i].owner.path}") is .Some(k) { out.push(k) }
+        for k in c.children.lookup(c.scene.transforms[i].id) ?? [] { left.push(k) }
+    }
+    out
+}
+
+/// Take a spot's things out of the world.
+pub fn hide_spot(mut o:Outdoors,spot:u64) {
+    for k in o.props.spots[spot].shows { o.things[k].models = [-1,-1,-1,-1] }
+}
+
+test "pick-ups of the wreck come down with it and the island's stay" {
+    let none = forest.unity.Link { file:0,path:"0" }
+    let what = forest.unity.Pickup { owner:none.clone(),enabled:true,item:1,least:1,most:1,extra:[],target:none,presses:0,stays_in_bag:false,gone_if_full:false,gone_if_owned:false,endless:false,edible:false,every:false,needs:[] }
+    let p = Props { spots:[Spot { what:what.clone(),at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:true },Spot { what,at:be.core.Vec3.new(1.0,2.0,3.0),reach:0.5,shows:[],hull:false }] }
+    shift_spots(mut p,be.core.Float4x4.translate(be.core.Vec3.new(10.0,0.0,0.0)))
+    assert p.spots[0].at.x == 11.0 && p.spots[1].at.x == 1.0
+}
+
+test "taking something hides its things and no others" {
+    let o = no_outdoors()
+    for _ in 0..3 { o.things.push(Thing { at:be.core.Float4x4.IDENTITY,middle:be.core.Vec3.ZERO,reach:1.0,models:[0,-1,-1,-1],until:[9.0,0.0,0.0,0.0] }) }
+    let none = forest.unity.Link { file:0,path:"0" }
+    let what = forest.unity.Pickup { owner:none.clone(),enabled:true,item:1,least:1,most:1,extra:[],target:none,presses:0,stays_in_bag:false,gone_if_full:false,gone_if_owned:false,endless:false,edible:false,every:false,needs:[] }
+    o.props.spots.push(Spot { what,at:be.core.Vec3.ZERO,reach:1.0,shows:[0,2],hull:false })
+    hide_spot(mut o,0)
+    assert o.things[0].models[0] == -1 && o.things[1].models[0] == 0 && o.things[2].models[0] == -1
+}

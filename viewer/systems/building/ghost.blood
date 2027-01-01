@@ -1,0 +1,158 @@
+namespace viewer
+
+// Draws what isn't there yet: the see-through pieces of plans, over the finished world. Flames go with them, since both
+// shine by themselves and hide nothing.
+
+/// A piece of a ghost: where, which model, and its colour with its strength.
+@derive(Copy)
+struct Spook { at:be.core.Float4x4, model:u64, tint:[f32;4] }
+
+/// Flames at a place: how wide and how tall.
+@derive(Copy)
+struct Blaze { at:be.core.Vec3, wide:f32, tall:f32, seed:f32 }
+
+struct GhostCard { shade:Shade, tint:i32, glow:i32, fire:Shade, spot:i32, size:i32, fire_glow:i32,
+    /// The world as it was before the ghosts and flames, so that flames can flicker without drawing it again.
+    kept:u32, kept_size:[u64;2] = [0;2], sight:Option<Sight> = .None, frame:[f32;80] = [0.0;80], again:bool = false,
+    pieces:Vec<Spook> = [], flames:Vec<Blaze> = [] }
+
+// The tints of the original's "GhostClear" and "GhostBlocked" materials, in linear light, and their strength.
+const TINT_CLEAR:[f32;4] = [0.504,0.56,0.62,0.0784]
+const TINT_BLOCKED:[f32;4] = [0.853,0.0,0.0,0.116]
+// A plan that is put down keeps the clear one. Further off than this it isn't drawn: a guess.
+const GHOSTS_NEAR:f32 = 90.0
+
+// The original draws it twice, adding it and then laying it over. Edges that turn away shine more, and a band of light
+// goes over it (_SheenIntensity 0.05, _SheenScale 1.5, _SheenSpeed 8).
+const GHOST_PIXEL:str = """
+in vec3 world; in vec3 n; in vec4 t; in vec2 uv; out vec4 result;
+uniform vec4 tint; uniform vec4 glow; // how bright white is now; whether the sheen moves
+void main() {
+    vec3 to = normalize(f[0].xyz-world);
+    float edge = pow(1.0-abs(dot(normalize(n+vec3(0.0,1e-5,0.0)),to)),3.0);
+    float sheen = 0.05*(0.5+0.5*sin(world.y*1.5*3.0+f[0].w*8.0))*glow.y;
+    float a = tint.a+edge*0.22+sheen;
+    result = vec4(tint.rgb*a*2.0*glow.x,a);
+}
+"""
+
+fn make_ghost_card(mut made:Made) -> Option<GhostCard> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = noted_shade(mut made,THING_VERTEX,GHOST_PIXEL) else { return .None }
+    let .Some(fire) = noted_shade(mut made,FLAME_VERTEX,FLAME_PIXEL) else { return .None }
+    Gl.use_program(shade.id)
+    Gl.set_int(Gl.uniform(shade.id,c"card"),0)
+    let whole:[f32;4] = [1.0,1.0,0.0,0.0]
+    Gl.set_four(Gl.uniform(shade.id,c"tile"),1,whole)
+    let kept:[u32;1] = [0]
+    Gl.textures(1,mut kept)
+    note(mut made.textures,kept)
+    .Some(GhostCard { kept:kept[0],shade,tint:Gl.uniform(shade.id,c"tint"),glow:Gl.uniform(shade.id,c"glow"),fire,spot:Gl.uniform(fire.id,c"spot"),size:Gl.uniform(fire.id,c"size"),fire_glow:Gl.uniform(fire.id,c"glow") })
+}
+
+/// Remember the picture of the world while a fire burns. Called before the ghosts are drawn.
+fn keep_world(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
+    c.ghosts.again = false
+    if c.ghosts.flames.is_empty() { c.ghosts.sight = .None; return }
+    let (w,h) = (c.w.to_u32().cast_signed(),c.h.to_u32().cast_signed())
+    if c.ghosts.kept_size != [c.w,c.h] {
+        Gl.unit(0x84c0)
+        Gl.bind_texture(TEX,c.ghosts.kept)
+        Gl.image(TEX,0,0x881a,w,h,0,0x1908,FLOAT,.None)
+        Gl.option(TEX,0x2801,0x2601)
+        c.ghosts.kept_size = [c.w,c.h]
+    }
+    Gl.copy(c.color,TEX,0,0,0,0,c.ghosts.kept,TEX,0,0,0,0,w,h,1)
+    c.ghosts.sight = .Some(s)
+    c.ghosts.frame = frame
+}
+
+/// Only the flames have moved: lay them over the world as it was drawn last.
+fn flicker_world(mut c:Card,seconds:f32,mut t:be.raster.Target) needs { Gl } {
+    c.ghosts.again = false
+    let .Some(s) = c.ghosts.sight else { return }
+    if c.w != t.w.to_u32().to_u64() || c.h != t.h.to_u32().to_u64() { return }
+    Gl.copy(c.ghosts.kept,TEX,0,0,0,0,c.color,TEX,0,0,0,0,t.w,t.h,1)
+    c.ghosts.frame[3] = seconds
+    let frame = c.ghosts.frame
+    Gl.bind_target(TARGET,c.target)
+    Gl.view(0,0,t.w,t.h)
+    Gl.clip(0x8ca1,0x935f)
+    Gl.on(0x0b71)
+    Gl.depth_test(0x0206)
+    Gl.on(0x0be2)
+    show_unreal(mut c,s,frame)
+    Gl.off(0x0be2)
+    Gl.off(0x0b71)
+    Gl.bind_array(c.empty)
+    develop(mut c,seconds,mut t)
+}
+
+/// Called last of all, with blending on. Nothing here is hidden by what is drawn after it.
+fn show_unreal(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
+    let seen:Vec<Spook> = []
+    for p in c.ghosts.pieces { if in_sight(s,p.at.transform(be.core.Vec3.ZERO),c.out.models[p.model].reach*widest(p.at)) { seen.push(p) } }
+    if seen.is_empty() && c.ghosts.flames.is_empty() { return }
+    // White on the finished picture: the film's curve takes this to nearly full.
+    let white = 0.35/be.core.max(c.open,0.0001)
+    Gl.depth_write(0)
+    defer { Gl.depth_write(1) }
+    // What it adds, and what it covers by its strength.
+    Gl.blend(1,0x0303)
+    if !seen.is_empty() { show_spooks(mut c,seen,frame,white) }
+    show_blazes(mut c,frame,white)
+}
+
+fn widest(m:be.core.Float4x4) -> f32 { be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length())) }
+
+fn show_spooks(mut c:Card,seen:Vec<Spook>,frame:[f32;80],white:f32) needs { Gl } {
+    let rows = Vec.with_capacity<f32>(seen.len()*12)
+    for p in seen { let a = p.at; for v in [a.c0.x,a.c1.x,a.c2.x,a.c3.x,a.c0.y,a.c1.y,a.c2.y,a.c3.y,a.c0.z,a.c1.z,a.c2.z,a.c3.z] { rows.push(v) } }
+    Gl.use_program(c.ghosts.shade.id)
+    Gl.set_four(c.ghosts.shade.frame,20,frame)
+    let glow:[f32;4] = [white,1.0,0.0,0.0]
+    Gl.set_four(c.ghosts.glow,1,glow)
+    Gl.bind_array(c.shape)
+    Gl.bind_buffer(ARRAY,c.movers)
+    Gl.floats(ARRAY,(rows.len()*4).to_i64(),rows,0x88e0)
+    Gl.off(0x0b44)
+    for i in 0..seen.len() {
+        let m = c.out.models[seen[i].model]
+        let tint = seen[i].tint
+        Gl.set_four(c.ghosts.tint,1,tint)
+        for p in m.parts { Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,1,m.base.to_u32().cast_signed(),i.to_u32()); c.calls += 1 }
+    }
+}
+
+/// Hand the card every ghost near the player: the one being placed, and the missing pieces of plans.
+fn show_ghosts(mut ui:Ui,g:Game) {
+    if ui.cards.is_empty() { return }
+    let out:Vec<Spook> = []
+    let eye = g.session.eye.pos
+    for s in g.building.all {
+        if s.lot.done || s.spot.sub(eye).length() > GHOSTS_NEAR+s.reach { continue }
+        let standing = forest.host.pieces_standing(s.up,s.lot.given)
+        for k in 0..s.up.ghost.len() { if !standing[k] { spook(mut out,s.up.ghost[k],TINT_CLEAR) } }
+    }
+    if g.building.placing is .Some(p) {
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,p.kind)]
+        let tint = if p.clear { TINT_CLEAR } else { TINT_BLOCKED }
+        for q in placing_pieces(ui,g,plan,p) { spook(mut out,q,tint) }
+    }
+    ui.cards[0].ghosts.pieces = out
+    show_flames(mut ui,g)
+}
+
+fn spook(mut out:Vec<Spook>,p:forest.host.PlanPiece,tint:[f32;4]) { if p.model >= 0 { out.push(Spook { at:p.at,model:p.model.cast_unsigned().to_u64(),tint }) } }
+
+fn placing_pieces(ui:Ui,g:Game,plan:forest.host.Plan,p:Placing) -> Vec<forest.host.PlanPiece> {
+    if !plan.free { return forest.host.raise_lot(plan,forest.host.whole_lot(p.kind,p.at,p.up,p.yaw),ui.cards[0].out,g.session).ghost }
+    let ends = drawn_so_far(p)
+    if ends.len() < 2 {
+        // One log stands for the first point.
+        return [forest.host.PlanPiece { model:l.model,at:be.core.Float4x4.translate(p.at).mul(l.at) } for l in plan.log]
+    }
+    if forest.rules.fence_of(p.kind).is_none() { return forest.host.raise_lot(plan,forest.host.drawn_lot(p.kind,ends),ui.cards[0].out,g.session).ghost }
+    let out:Vec<forest.host.PlanPiece> = []
+    for i in 1..ends.len() { for q in forest.host.raise_lot(plan,forest.host.drawn_lot(p.kind,[ends[i-1],ends[i]]),ui.cards[0].out,g.session).ghost { out.push(q) } }
+    out
+}

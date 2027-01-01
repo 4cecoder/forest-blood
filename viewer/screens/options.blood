@@ -1,0 +1,258 @@
+namespace viewer
+
+// The options screen: the original's five tabs with its rows, places and default values, and the settings that the
+// rows change.
+
+const TABS:[str;5] = ["DISPLAY","GRAPHICS","GAMEPLAY","CONTROLS","KEY BINDING"]
+/// The headings stand a little differently on each tab.
+const TAB_X:[[f32;5];5] = [[-178.0,4.0,214.0,438.0,658.0],[-178.0,4.0,216.0,444.0,666.0],[-178.0,2.0,212.0,436.0,656.0],
+    [-178.0,4.0,214.0,438.0,658.0],[-178.0,0.0,206.0,426.0,646.0]]
+/// The tabs' own middle is this far above the screen's.
+const PANEL_UP:f32 = 65.0
+/// White at 0.86 over the darkened picture.
+const TAB_WHITE:u32 = 0xdbdbdb
+const KEY_YELLOW:u32 = 0xe3c200
+const DIM:u32 = 0x808080
+
+/// Rows that do something. Everything else is shown greyed with the original's default.
+const ROW_SIZE:u64 = 0
+const ROW_PRESET:u64 = 1
+const ROW_FULL:u64 = 2
+const ROW_BRIGHT:u64 = 3
+const ROW_CONTRAST:u64 = 4
+const ROW_HUD:u64 = 5
+const ROW_INVERT:u64 = 6
+const ROW_FOV:u64 = 7
+const ROW_RATE:u64 = 8
+const ROW_TURN_X:u64 = 9
+const ROW_TURN_Y:u64 = 10
+const ROW_SMOOTH:u64 = 11
+const ROW_CROUCH:u64 = 12
+const ROW_SPRINT:u64 = 13
+const ROW_RESTORE:u64 = 14
+const ROW_KEEP:u64 = 15
+const ROW_TAKE_OVER:u64 = 16
+const ROW_SOUND:u64 = 17
+const ROW_MUSIC:u64 = 18
+/// The row of the first action on the key-binding tab; the others follow.
+const ROW_KEYS:u64 = 100
+
+fn on_off(v:bool) -> str { if v { "ON" } else { "OFF" } }
+fn held(toggle:bool) -> str { if toggle { "TOGGLE" } else { "HOLD" } }
+
+fn option_spots(tab:u64,set:forest.host.Settings,left:f32) -> Vec<Spot> {
+    let at = left+174.0
+    let out:Vec<Spot> = []
+    for i in 0..5 {
+        out.push(Spot { label:TABS[i].clone(),x:at+TAB_X[tab][i],y:273.0+PANEL_UP,size:30.0,medium:true,color:if i == tab { HOVER } else { TAB_WHITE },act:.Tab { tab:i } })
+    }
+    match tab {
+        0 => display_rows(mut out,at,set),
+        1 => graphics_rows(mut out,at),
+        2 => gameplay_rows(mut out,at,set),
+        3 => control_rows(mut out,at,set),
+        _ => key_rows(mut out,at,set)
+    }
+    if tab != 4 { out.push(Spot { label:"GREYED SETTINGS DON'T WORK YET.",x:at+541.0,y:-385.0,size:12.0,color:GREY }) }
+    out.push(Spot { label:"BACK",x:at-171.0,y:-450.0+PANEL_UP,size:18.0,act:.Back })
+    out
+}
+
+priv fn display_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
+    heading(mut out,at,-175.0,213.0,"DISPLAY SETTINGS")
+    let tall = forest.host.RENDER_HEIGHTS[set.size]
+    row(mut out,at,-174.0,153.0,"RESOLUTION","${tall*16/9}x$tall",.Row { row:ROW_SIZE })
+    // Two of the original's six presets: everything drawn, and the quick picture.
+    row(mut out,at,-174.0,109.0,"PRESET",if set.preset == 0 { "LOW" } else { "MEDIUM" },.Row { row:ROW_PRESET })
+    row(mut out,at,-174.0,66.0,"EYE ADAPTATION","LEGACY",.Nothing)
+    slide(mut out,at,-174.0,22.0,"FIELD OF VIEW","${set.fov}",(set.fov.to_f32()-60.0)/35.0,ROW_FOV,Bar { tell:491.0 })
+    row(mut out,at,-174.0,-21.0,"V-SYNC","OFF",.Nothing)
+    row(mut out,at,-174.0,-65.0,"FULLSCREEN",on_off(set.fullscreen),.Row { row:ROW_FULL })
+    row(mut out,at,-174.0,-109.0,"MAX FRAME RATE",if set.uncapped { "NO LIMIT" } else { "60 FPS" },.Row { row:ROW_RATE })
+    let tone = Bar { wide:235.0,tell:-1.0 }
+    percent(mut out,at,-174.0,-151.0,"WORLD AND DAY BRIGHTNESS",set.bright,ROW_BRIGHT,Bar { mark:0.6,..tone })
+    percent(mut out,at,-174.0,-195.0,"CAVES AND NIGHT BRIGHTNESS",0,NO_ROW,Bar { mark:0.0,..tone })
+    percent(mut out,at,-174.0,-239.0,"CONTRAST",set.contrast,ROW_CONTRAST,Bar { mark:0.4,..tone })
+}
+
+priv fn graphics_rows(mut out:Vec<Spot>,at:f32) {
+    heading(mut out,at,-175.0,213.0,"GRAPHIC SETTINGS")
+    let a:[(str,str,f32);11] = [("ANTIALIASING","DISABLED",153.0),("SHADOWS","MEDIUM",109.0),("FAR SHADOWS","OFF",66.0),("DRAW DISTANCE","MEDIUM",22.0),
+        ("SUNSHINE OCCLUSION","OFF",-21.0),("LIGHT SCATTER","MEDIUM",-66.0),("TERRAIN","RELIEF",-110.0),("TEXTURE QUALITY","FULL RESOLUTION",-152.0),
+        ("GRASS DISTANCE","FAR",-197.0),("GRASS DENSITY","ULTRA",-239.0),("GRASS TYPE","CPU",-284.0)]
+    let b:[(str,str,f32);10] = [("OCEAN QUALITY","LOW",153.0),("SSAO TYPE","AMPLIFY",109.0),("SSAO QUALITY","OFF",66.0),("MOTION BLUR","LOW",22.0),
+        ("CHROMATIC ABBERATION","ON",-21.0),("BLOOM","ON",-65.0),("FILM GRAIN","ON",-108.0),("COLOR GRADING","ORIGINAL",-152.0),
+        ("SCREEN SPACE REFLECTION","OFF",-195.0),("VOLUMETRIC CLOUDS","OFF",-238.0)]
+    for (label,value,y) in a { row(mut out,at,-174.0,y,label,value,.Nothing) }
+    for (label,value,y) in b { row(mut out,at,541.0,y,label,value,.Nothing) }
+}
+
+priv fn gameplay_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
+    heading(mut out,at,-174.0,213.0,"RULES")
+    let a:[(str,str,f32);5] = [("REGROWING TREES","OFF",177.0),("ALLOW CHEATS","OFF",134.0),("ALLOW BUILDING DESTRUCTION","ON",90.0),
+        ("FULL PVP DAMAGE (MULTIPLAYER)","OFF",44.0),("ALLOW ENEMIES (CREATIVE MODE)","OFF",1.0)]
+    for (label,value,y) in a { row(mut out,at,-174.0,y,label,value,.Nothing) }
+    heading(mut out,at,-174.0,-50.0,"AUDIO")
+    let small = Bar { start:299.0,wide:160.0,tell:473.0 }
+    percent(mut out,at,-174.0,-84.0,"SOUND EFFECTS",set.sound,ROW_SOUND,small)
+    percent(mut out,at,-174.0,-129.0,"MUSIC",set.music,ROW_MUSIC,small)
+    percent(mut out,at,-174.0,-173.0,"MICROPHONE",50,NO_ROW,small)
+    row(mut out,at,-174.0,-216.0,"VOICE COUNT","128",.Nothing)
+    heading(mut out,at,539.0,213.0,"INTERFACE")
+    row(mut out,at,541.0,177.0,"GHOST BUILDING TINT","1",.Nothing)
+    percent(mut out,at,541.0,133.0,"GHOST BUILDING OPACITY",0,NO_ROW,Bar { start:303.0,tell:475.0,..small })
+    row(mut out,at,541.0,90.0,"SHOW HUD",on_off(set.hud),.Row { row:ROW_HUD })
+    let c:[(str,str,f32);6] = [("SHOW OVERLAY ICONS","ON",46.0),("GROUP OVERLAY ICONS","ON",3.0),("SHOW PROJECTILE RETICLE","ON",-41.0),
+        ("SHOW PLAYER NAMES (MULTIPLAYER)","ON",-84.0),("SHOW STEALTH METER","ON",-128.0),("LANGUAGE","ENGLISH",-171.0)]
+    for (label,value,y) in c { row(mut out,at,541.0,y,label,value,.Nothing) }
+}
+
+priv fn control_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
+    heading(mut out,at,-174.0,213.0,"INPUT")
+    row(mut out,at,-174.0,153.0,"CROUCH MODE",held(set.crouch_toggle),.Row { row:ROW_CROUCH })
+    row(mut out,at,-174.0,109.0,"SPRINT MODE",held(set.sprint_toggle),.Row { row:ROW_SPRINT })
+    row(mut out,at,-174.0,66.0,"GAMEPAD RUMBLE","ON",.Nothing)
+    row(mut out,at,-174.0,22.0,"INVERT LOOK",on_off(set.invert),.Row { row:ROW_INVERT })
+    percent(mut out,at,-174.0,-21.0,"X SENSITIVITY",set.turn_x,ROW_TURN_X,Bar {})
+    percent(mut out,at,-174.0,-66.0,"Y SENSITIVITY",set.turn_y,ROW_TURN_Y,Bar {})
+    percent(mut out,at,-174.0,-108.0,"MOUSE SMOOTHING",set.smooth,ROW_SMOOTH,Bar {})
+    row(mut out,at,-174.0,-154.0,"ADVANCED CONTROLLER SUPPORT (XINPUT)","ON",.Nothing)
+    heading(mut out,at,-174.0,-230.0,"ALLOWED DEVICES")
+    out.push(Spot { label:"ALL DEVICES",x:at-118.0,y:-274.0+PANEL_UP,size:12.0,color:DIM,kind:.Tick,live:false })
+}
+
+priv fn key_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
+    let titles:[(str,f32,f32);6] = [("MENU",-183.0,179.0),("MOVEMENT",-183.0,31.0),("WORLD",202.0,179.0),("WORLD",587.0,179.0),
+        ("BUILD",587.0,-69.0),("MULTIPLAYER",587.0,-217.0)]
+    // The original sets these by their lower left corner.
+    for (label,x,y) in titles { out.push(Spot { label:label.clone(),x:at+x,y:y+10.0+PANEL_UP,size:20.0 }) }
+    let all = actions()
+    for i in 0..all.len() {
+        let value = if i < set.keys.len() { key_name(set.keys[i]) } else { "" }
+        out.push(Spot { label:all[i].label.clone(),x:at+KEY_COLUMNS[all[i].column],y:all[i].y+PANEL_UP,size:14.0,kind:.Key,value,act:.Row { row:ROW_KEYS+i },color:if works(i) { WHITE } else { DIM } })
+    }
+    out.push(Spot { label:"GREYED ACTIONS DO NOTHING YET.",x:at+202.0,y:-360.0+PANEL_UP,size:12.0,color:GREY })
+    out.push(Spot { label:"RESTORE DEFAULTS",x:at+295.0,y:-450.0+PANEL_UP,size:18.4,middle:true,act:.Row { row:ROW_RESTORE } })
+    out.push(Spot { label:"SAVE",x:at+741.0,y:-450.0+PANEL_UP,size:18.4,act:.Row { row:ROW_KEEP } })
+}
+
+/// The original's question when a key already belongs to another action. `key_wide` is how wide the key's name is.
+fn clash_spots(at:f32,key:str,key_wide:f32,owner:str) -> Vec<Spot> {
+    let mid = at+494.0
+    let line = 85.0+PANEL_UP
+    [Spot { label:"",x:mid,y:-5.0+PANEL_UP,size:19.2,kind:.Panel },
+     Spot { label:key.clone(),x:at+388.0-key_wide,y:line,size:19.2 },
+     Spot { label:"is already assigned to",x:mid,y:line,size:19.2,middle:true },
+     Spot { label:owner.clone(),x:at+600.0,y:line,size:19.2 },
+     Spot { label:"Would you like to :",x:mid,y:12.0+PANEL_UP,size:19.2,middle:true },
+     Spot { label:"Assign (keep both)",x:mid,y:-25.0+PANEL_UP,size:19.2,middle:true,act:.Yes },
+     Spot { label:"Replace (remove the other)",x:mid,y:-63.0+PANEL_UP,size:19.2,middle:true,act:.Row { row:ROW_TAKE_OVER } },
+     Spot { label:"Cancel",x:mid,y:-102.0+PANEL_UP,size:19.2,middle:true,act:.Back }]
+}
+
+fn heading(mut out:Vec<Spot>,at:f32,x:f32,y:f32,label:str) {
+    out.push(Spot { label:label.clone(),x:at+x,y:y+PANEL_UP,size:20.0,color:HOVER,medium:true })
+}
+
+fn row(mut out:Vec<Spot>,at:f32,x:f32,y:f32,label:str,value:str,act:forest.host.Act) {
+    let live = !(act is .Nothing)
+    out.push(Spot { label:label.clone(),x:at+x,y:y+PANEL_UP,size:12.0,kind:.Pick,value:value.clone(),act,live,color:if live { WHITE } else { DIM } })
+}
+
+const NO_ROW:u64 = 0xffff
+
+fn percent(mut out:Vec<Spot>,at:f32,x:f32,y:f32,label:str,value:u64,key:u64,bar:Bar) {
+    slide(mut out,at,x,y,label,"$value %",value.to_f32()/100.0,key,bar)
+}
+
+fn slide(mut out:Vec<Spot>,at:f32,x:f32,y:f32,label:str,value:str,level:f32,key:u64,bar:Bar) {
+    let live = key != NO_ROW
+    out.push(Spot { label:label.clone(),x:at+x,y:y+PANEL_UP,size:12.0,kind:.Slide,value:value.clone(),level,bar,live,
+        act:if live { .Row { row:key } } else { .Nothing },color:if live { WHITE } else { DIM } })
+}
+
+/// Change a setting by one step, down or up.
+fn change(mut s:forest.host.Settings,key:u64,up:bool) {
+    let n = forest.host.RENDER_HEIGHTS.len()
+    match key {
+        ROW_SIZE => { s.size = (if up { s.size+1 } else { s.size+n-1 })%n }
+        ROW_PRESET => { s.preset = 1-s.preset }
+        ROW_FULL => { s.fullscreen = !s.fullscreen }
+        ROW_RATE => { s.uncapped = !s.uncapped }
+        ROW_BRIGHT => { s.bright = nudge(s.bright,up) }
+        ROW_CONTRAST => { s.contrast = nudge(s.contrast,up) }
+        ROW_TURN_X => { s.turn_x = nudge(s.turn_x,up) }
+        ROW_TURN_Y => { s.turn_y = nudge(s.turn_y,up) }
+        ROW_SMOOTH => { s.smooth = nudge(s.smooth,up) }
+        ROW_SOUND => { s.sound = nudge(s.sound,up) }
+        ROW_MUSIC => { s.music = nudge(s.music,up) }
+        ROW_FOV => { s.fov = if up { std.num.min(s.fov+5,95) } else { std.num.max(s.fov,65)-5 } }
+        ROW_HUD => { s.hud = !s.hud }
+        ROW_INVERT => { s.invert = !s.invert }
+        ROW_CROUCH => { s.crouch_toggle = !s.crouch_toggle }
+        ROW_SPRINT => { s.sprint_toggle = !s.sprint_toggle }
+        _ => {}
+    }
+}
+
+/// Put a slider at `level`, 0 to 1.
+fn slide_to(mut s:forest.host.Settings,key:u64,level:f32) {
+    let v = (be.core.clamp(level,0.0,1.0)*100.0+0.5).to_u64()
+    match key {
+        ROW_BRIGHT => { s.bright = v }
+        ROW_CONTRAST => { s.contrast = v }
+        ROW_TURN_X => { s.turn_x = v }
+        ROW_TURN_Y => { s.turn_y = v }
+        ROW_SMOOTH => { s.smooth = v }
+        ROW_SOUND => { s.sound = v }
+        ROW_MUSIC => { s.music = v }
+        ROW_FOV => { s.fov = 60+(v*35+50)/100 }
+        _ => {}
+    }
+}
+
+fn nudge(v:u64,up:bool) -> u64 { if up { std.num.min(v+5,100) } else if v < 5 { 0 } else { v-5 } }
+
+test "options: each tab has a way back, and settings step and stop at their ends" {
+    for tab in 0..5 {
+        let s = option_spots(tab,forest.host.Settings {},TITLE_LEFT)
+        assert s[s.len()-1].act == .Back && s[s.len()-1].y == -385.0
+        assert first_spot(s) == 0
+    }
+    let s = forest.host.Settings {}
+    change(mut s,ROW_SIZE,false)
+    change(mut s,ROW_SIZE,false)
+    assert s.size == 0
+    s.bright = 98
+    change(mut s,ROW_BRIGHT,true)
+    assert s.bright == 100
+    s.contrast = 3
+    change(mut s,ROW_CONTRAST,false)
+    assert s.contrast == 0
+    for i in 0..9 { change(mut s,ROW_FOV,false) }
+    assert s.fov == 60
+    for i in 0..9 { change(mut s,ROW_FOV,true) }
+    assert s.fov == 95
+    slide_to(mut s,ROW_FOV,0.43)
+    slide_to(mut s,ROW_TURN_Y,7.0)
+    assert s.fov == 75 && s.turn_y == 100
+    change(mut s,ROW_SOUND,true)
+    slide_to(mut s,ROW_MUSIC,0.2)
+    assert s.sound == 55 && s.music == 20
+}
+
+test "options: the original's defaults stand where it puts them, and rows that do nothing can't be chosen" {
+    let set = forest.host.Settings {}
+    let seen:Vec<str> = []
+    for tab in 0..5 {
+        for s in option_spots(tab,set,174.0) {
+            if s.kind == .Pick || s.kind == .Slide || s.kind == .Key { seen.push("${s.label}=${s.value}") }
+            assert s.live || s.act is .Nothing
+        }
+    }
+    for want in ["FIELD OF VIEW=75","SOUND EFFECTS=50 %","MUSIC=100 %","MAX FRAME RATE=60 FPS","CONTRAST=40 %","X SENSITIVITY=50 %","MOUSE SMOOTHING=10 %","CROUCH MODE=HOLD","SHADOWS=MEDIUM","JUMP=SPACE","CROUCH=LEFT CONTROL"] {
+        assert seen.contains(want.clone())
+    }
+    let d = option_spots(0,set,0.0)
+    assert d[9].label == "FIELD OF VIEW" && d[9].x == 0.0 && d[9].y == 87.0 && be.core.abs(d[9].level-0.4286) < 0.001
+}

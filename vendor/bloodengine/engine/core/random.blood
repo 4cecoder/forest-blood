@@ -1,0 +1,103 @@
+/// Random numbers whose state is data, so a snapshot holds them and a tick run again draws the
+/// same ones. PCG-XSH-RR 64/32, seeded by SplitMix64.
+/// Ported from PurrNet Cheetah, engine/include/purr/random.h (MIT).
+namespace be.core
+
+/// A state of zero is a generator nothing has seeded.
+@derive(Copy, Eq)
+pub struct Random { pub state: u64 = 0 }
+
+priv const GOLDEN: u64 = 0x9e3779b97f4a7c15
+
+@overflow(wrap)
+priv fn split_mix(z: u64) -> u64 {
+    let x = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+priv fn seeded_state(state: u64) -> Random { Random { state: if state == 0 { GOLDEN } else { state } } }
+
+/// Seeds next to each other give unrelated sequences.
+@overflow(wrap)
+pub fn Random.seeded(seed: i64) -> Random { seeded_state(split_mix(seed.to_u64() + GOLDEN)) }
+
+/// The generator of a field nothing seeded: from the match's seed, the tick, the entity and which
+/// of its fields this is.
+@overflow(wrap)
+pub fn Random.place(seed: u32, tick: u32, entity: Entity, field: u32) -> Random {
+    let state = split_mix(((seed.to_u64() << 32) | tick.to_u64()) + GOLDEN)
+    state = split_mix(entity.hash_into(state))
+    seeded_state(split_mix(state + (field.to_u64() + 1) * GOLDEN))
+}
+
+/// The next 32 bits.
+@overflow(wrap)
+pub fn Random.next(mut r: Random) -> u32 {
+    let state = r.state * 6364136223846793005 + 1442695040888963407
+    r.state = state
+    let mixed = (((state >> 18) ^ state) >> 27).to_u32()
+    mixed.rotate_right((state >> 59).to_u32())
+}
+
+/// A generator of its own, for something this one's code starts.
+pub fn Random.fork_off(mut r: Random) -> Random {
+    let high = r.next().to_u64()
+    let low = r.next().to_u64()
+    Random { state: split_mix((high << 32) | low) }
+}
+
+/// A generator for one step of a loop whose steps may run at once, whichever thread runs it.
+@overflow(wrap)
+pub fn Random.step(r: Random, x: i32, y: i32, z: i32) -> Random {
+    let state = split_mix(r.state ^ ((x.to_u32().to_u64() << 32) | y.to_u32().to_u64()))
+    Random { state: split_mix(state + (z.to_u32().to_u64() + 1) * GOLDEN) }
+}
+
+/// From 0 to 2147483647.
+pub fn Random.next_int(mut r: Random) -> i32 { (r.next() >> 1).to_i32() }
+
+/// From `min` up to `max`, which is excluded; `min` when nothing is between them.
+@overflow(wrap)
+pub fn Random.next_int_between(mut r: Random, min: i32, max: i32) -> i32 {
+    let bits = r.next().to_u64()
+    if max <= min { return min }
+    let range = max.to_u32() - min.to_u32()
+    (min.to_u32() + ((bits * range.to_u64()) >> 32).to_u32()).to_i32()
+}
+
+/// From 0 up to 1, which is excluded.
+pub fn Random.next_float(mut r: Random) -> f32 { (r.next() >> 8).to_f32() * (1.0 / 16777216.0) }
+
+/// From `min` up to `max`, which is excluded; `min` when nothing is between them.
+pub fn Random.next_float_between(mut r: Random, min: f32, max: f32) -> f32 {
+    let value = min + (max - min) * r.next_float()
+    if value < max { value } else { min }
+}
+
+pub fn Random.next_bool(mut r: Random) -> bool { (r.next() >> 31) != 0 }
+
+/// A point on the unit circle, every angle as likely.
+pub fn Random.next_direction2(mut r: Random) -> (f32, f32) {
+    let angle = r.next_float() * TAU
+    (cos(angle), sin(angle))
+}
+
+/// A point on the unit sphere, every direction as likely.
+pub fn Random.next_direction3(mut r: Random) -> (f32, f32, f32) {
+    let z = r.next_float() * 2.0 - 1.0
+    let angle = r.next_float() * TAU
+    let radius = std.f32.sqrt(std.f32.max(1.0 - z * z, 0.0))
+    (cos(angle) * radius, sin(angle) * radius, z)
+}
+
+/// A rotation as a quaternion (x, y, z, w), every one as likely, with w never negative.
+pub fn Random.next_rotation(mut r: Random) -> (f32, f32, f32, f32) {
+    let theta = r.next_float() * TAU
+    let rho = r.next_float() * TAU
+    let u = r.next_float()
+    let i = std.f32.sqrt(1.0 - u)
+    let j = std.f32.sqrt(u)
+    let (x, y, z, w) = (i * sin(theta), i * cos(theta), j * sin(rho), j * cos(rho))
+    if w < 0.0 { (-x, -y, -z, -w) } else { (x, y, z, w) }
+}

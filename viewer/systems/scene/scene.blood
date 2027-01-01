@@ -1,0 +1,15 @@
+namespace viewer
+
+// Scenes that take the camera: the flight, the crash and standing up.
+
+struct Scene { }
+
+fn begin_scene(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { }
+
+fn step_scene(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { false }
+
+fn draw_scene(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.tasks.Tasks } { }
+
+fn escape_scene(mut ui:Ui,mut g:Game) -> bool { false }
+
+fn trace_scene(g:Game) -> str { "" }

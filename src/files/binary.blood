@@ -1,0 +1,50 @@
+namespace forest.unity
+
+struct Cursor { pos: u64, end: u64, be: bool }
+
+fn advance(mut c: Cursor, n: u64) -> u64 fails { std.Malformed } {
+    let start = c.pos
+    if start > c.end || n > c.end - start { fail std.Malformed { at: start } }
+    c.pos += n
+    start
+}
+
+fn number(b: [u8], mut c: Cursor, width: u64) -> u64 fails { std.Malformed } {
+    let p = advance(mut c, width)?
+    let value: u64 = 0
+    for i in 0..width {
+        let j = if c.be { i } else { width - 1 - i }
+        value = value * 256 + b[p+j].to_u64()
+    }
+    value
+}
+
+fn terminated(b: [u8], mut c: Cursor) -> str fails { std.Malformed } {
+    let p = c.pos
+    while c.pos - p <= 4096 {
+        let i = advance(mut c, 1)?
+        if b[i] == 0 { return std.text.from_utf8_slice(b[p..i])? }
+    }
+    fail std.Malformed { at: p }
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub name: str
+    pub offset: u64
+    pub size: u64
+    pub flags: u64
+    pub class_id: u64
+}
+
+@derive(std.Json)
+pub struct Directory {
+    pub format: str
+    pub version: u64
+    pub engine: str
+    pub entries: Vec<Entry>
+}
+
+fn check_range(offset: u64, size: u64, end: u64) fails { std.Malformed } {
+    if offset > end || size > end - offset { fail std.Malformed { at: offset } }
+}

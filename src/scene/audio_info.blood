@@ -1,0 +1,157 @@
+namespace forest.unity
+
+// Unity 5.6 class 83 player data. Layout reference:
+// https://github.com/Perfare/AssetStudio/blob/master/AssetStudio/Classes/AudioClip.cs
+// Every resource name is inert. No external reads, sample decoding or playback.
+@derive(std.Json)
+struct ClipMetadata {
+    index:u64, path_id:str, name:str, load_type:u64, channels:u64, frequency_hz:u64,
+    bits_per_sample:u64, duration_seconds:f64, tracker:bool, subsound_index:i64,
+    preload:bool, background:bool, legacy_3d:bool, stream:str, offset:u64,
+    size:u64, compression_format:u64
+}
+
+@derive(std.Json)
+struct AudioInventory { total:u64, embedded:u64, external:u64, clips:Vec<ClipMetadata> }
+
+fn audio_bool(b:[u8],mut c:Cursor) -> bool fails { std.Malformed } {
+    let value = number(b,mut c,1)?
+    if value > 1 { fail std.Malformed { at:c.pos-1 } }
+    value == 1
+}
+
+fn audio_uint(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let value = number(b,mut c,4)?
+    if value > 2147483647 { fail std.Malformed { at:c.pos-4 } }
+    value
+}
+
+fn describe_clip(b:[u8],dir:Directory,index:u64) -> ClipMetadata fails { std.Malformed } {
+    let c = object_reader(b,dir,index,83)?
+    let name = aligned_text(b,mut c)?
+    let load_type = audio_uint(b,mut c)?
+    let channels = audio_uint(b,mut c)?
+    let frequency_hz = audio_uint(b,mut c)?
+    let bits_per_sample = audio_uint(b,mut c)?
+    let seconds = std.f32.from_bits(number(b,mut c,4)?.to_u32())
+    if seconds < 0.0 || !seconds.is_finite() { fail std.Malformed { at:c.pos-4 } }
+    let tracker = audio_bool(b,mut c)?
+    advance(mut c,3)?
+    let raw = number(b,mut c,4)?.to_i64()
+    let subsound_index = if raw < 2147483648 { raw } else { raw-4294967296 }
+    let preload = audio_bool(b,mut c)?
+    let background = audio_bool(b,mut c)?
+    let legacy_3d = audio_bool(b,mut c)?
+    advance(mut c,1)?
+    let stream = aligned_text(b,mut c)?
+    let relative = number(b,mut c,8)?
+    let size = number(b,mut c,8)?
+    let compression_format = audio_uint(b,mut c)?
+    // Inline bytes follow the descriptor. For a stream, only address arithmetic
+    // can be verified here. Its actual extent is unknown to this reader.
+    let offset = if stream.is_empty() {
+        check_range(c.pos,size,c.end)?
+        c.pos
+    } else {
+        check_range(relative,size,0x7fffffffffffffff)?
+        relative
+    }
+    ClipMetadata { index,path_id:dir.entries[index].name.clone(),name,load_type,
+        channels,frequency_hz,bits_per_sample,duration_seconds:seconds.to_f64(),
+        tracker,subsound_index,preload,background,legacy_3d,stream,offset,size,compression_format }
+}
+
+pub fn audio_info(b:[u8]) -> str fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at:8 } }
+    let report = AudioInventory { total:0,embedded:0,external:0,clips:[] }
+    let remaining = b.len()
+    for index in 0..dir.entries.len() {
+        let item = dir.entries[index]
+        if item.class_id != 83 { continue }
+        if item.size > remaining { fail std.Malformed { at:item.offset } }
+        remaining -= item.size
+        let clip = describe_clip(b,dir,index)?
+        if clip.stream.is_empty() { report.embedded += 1 } else { report.external += 1 }
+        report.clips.push(clip)
+    }
+    report.total = report.clips.len()
+    std.json.encode(report)
+}
+
+test "audio inventory validates inline boundaries and excludes non-clip classes" {
+    let b:[u8;156] = [0;156]
+    b[3] = 64
+    b[7] = 156
+    b[11] = 17
+    b[15] = 96
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[31] = 1
+    b[35] = 83
+    b[58] = 1
+    b[64] = 7
+    b[76] = 60
+    b[104] = 2
+    b[108] = 128
+    b[109] = 187
+    b[112] = 16
+    b[118] = 192
+    b[119] = 63
+    for i in 124..128 { b[i] = 255 }
+    b[128] = 1
+    let report = std.json.decode<AudioInventory>(audio_info(b)?)?
+    assert report.total == 1 && report.embedded == 1 && report.external == 0
+    let clip = report.clips[0]
+    assert clip.path_id == "7" && clip.index == 0 && clip.offset == 156
+    assert clip.frequency_hz == 48000 && clip.duration_seconds == 1.5
+    assert clip.preload && !clip.background && clip.subsound_index == -1
+    b[144] = 1
+    assert (try audio_info(b)).is_err()
+    b[144] = 0
+    b[128] = 2
+    assert (try audio_info(b)).is_err()
+    b[128] = 0
+    b[119] = 127
+    assert (try audio_info(b)).is_err()
+    b[35] = 28
+    let empty = std.json.decode<AudioInventory>(audio_info(b)?)?
+    assert empty.total == 0 && empty.clips.is_empty()
+}
+
+test "big endian audio metadata preserves wide resource offsets and rejects overflow" {
+    let b:[u8;160] = [0;160]
+    b[3] = 64
+    b[7] = 160
+    b[11] = 17
+    b[15] = 96
+    b[16] = 1
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[34] = 1
+    b[38] = 83
+    b[61] = 1
+    b[71] = 1
+    b[79] = 64
+    b[135] = 1
+    b[136] = 120
+    b[143] = 1
+    b[155] = 3
+    b[159] = 1
+    let report = std.json.decode<AudioInventory>(audio_info(b)?)?
+    assert report.external == 1 && report.embedded == 0
+    let clip = report.clips[0]
+    assert clip.offset == 4294967296 && clip.size == 3 && clip.stream == "x"
+    assert clip.compression_format == 1
+    b[140] = 127
+    for i in 141..148 { b[i] = 255 }
+    assert (try audio_info(b)).is_err()
+    b[79] = 63
+    assert (try audio_info(b)).is_err()
+}

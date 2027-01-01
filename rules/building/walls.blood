@@ -1,0 +1,182 @@
+namespace forest.rules
+
+// Walls and fences drawn from point to point: the original's WallArchitect and its StickFence, BoneFence and
+// WallDefensive kinds. Everything is worked out from one log's box: its width, its height and its length.
+
+@derive(Copy, Eq)
+pub enum Fence { Wall, Spiked, Sticks, Bones }
+
+pub fn fence_of(kind:u64) -> Option<Fence> {
+    match kind { 271 => .Some(.Wall), 280 => .Some(.Spiked), 272 => .Some(.Sticks), 274 => .Some(.Bones), _ => .None }
+}
+
+/// The item that a log is, from the chunks' _logItemId.
+pub const LOG:u64 = 78
+
+/// What one piece costs: a log, a stick or a bone (_logItemId of each kind's chunk).
+pub fn fence_item(f:Fence) -> u64 { match f { .Wall | .Spiked => LOG, .Sticks => 57, .Bones => 178 } }
+
+/// WallArchitect._closureSnappingDistance, _maxPoints and _minAngleBetweenEdges; FoundationArchitect has its own two.
+pub const RING_SNAP:f32 = 2.5
+pub const WALL_POINTS:u64 = 16
+pub const WALL_ANGLE:f32 = 30.0
+// Logs on top of each other in a wall: WallArchitect._minHeight and _maxHeight are both 5.
+const WALL_TALL:u64 = 5
+// StickFenceArchitect._spread: how many of its own widths apart the posts stand.
+const SPREAD:f32 = 4.0
+
+/// The longest stretch that is one building of its own.
+pub fn longest(f:Fence,log:be.core.Vec3) -> f32 {
+    match f { .Wall => log.z*2.0, .Spiked => log.z*5.49, .Sticks | .Bones => log.z*5.0*SPREAD }
+}
+
+/// How near the last point a new one may not be.
+pub fn nearest(f:Fence,log:be.core.Vec3) -> f32 { match f { .Wall => log.x, _ => log.z } }
+
+/// The points along an edge, its ends included, so that no stretch is longer than `most`.
+pub fn edge_points(a:be.core.Vec3,b:be.core.Vec3,most:f32) -> Vec<be.core.Vec3> {
+    let way = b.sub(a)
+    let flat = be.core.Vec3.new(way.x,0.0,way.z).length()
+    let n = be.core.max(be.core.ceil(flat/most),1.0).to_u64()
+    Vec.from_fn(n+1,|i| a.add(way.scale(i.to_f32()/n.to_f32())))
+}
+
+/// Whether a new edge turns sharply enough off the last one; straight on is always right. Both ways are flat.
+pub fn bends(last:be.core.Vec3,next:be.core.Vec3,least:f32) -> bool {
+    let a = last.length()*next.length()
+    if a <= 0.0 { return false }
+    // Turning back over the last edge leaves no room between the two.
+    last.dot(next)/a >= -be.core.cos(least*0.01745329252)
+}
+
+/// A piece whose own z looks along `way`, stretched along each of its axes.
+pub fn faced(at:be.core.Vec3,way:be.core.Vec3,size:be.core.Vec3) -> be.core.Float4x4 {
+    let (x,y,z) = axes_along(way)
+    placed(at,x.scale(size.x),y.scale(size.y),z.scale(size.z))
+}
+
+/// A piece whose own y points along `way`, as Unity's look rotation does after turning up into ahead.
+pub fn leaning(at:be.core.Vec3,way:be.core.Vec3,tall:f32) -> be.core.Float4x4 {
+    let (x,y,z) = axes_along(way)
+    placed(at,x,z.scale(tall),y.scale(-1.0))
+}
+
+fn axes_along(way:be.core.Vec3) -> (be.core.Vec3,be.core.Vec3,be.core.Vec3) {
+    let z = way.scale(1.0/be.core.max(way.length(),0.000001))
+    let side = be.core.Vec3.new(z.z,0.0,-z.x)
+    let x = if side.length() < 0.0001 { be.core.Vec3.new(1.0,0.0,0.0) } else { side.scale(1.0/side.length()) }
+    (x,z.cross(x),z)
+}
+
+fn placed(at:be.core.Vec3,x:be.core.Vec3,y:be.core.Vec3,z:be.core.Vec3) -> be.core.Float4x4 {
+    be.core.Float4x4 { c0:be.core.Float4 { x:x.x,y:x.y,z:x.z,w:0.0 },c1:be.core.Float4 { x:y.x,y:y.y,z:y.z,w:0.0 },
+        c2:be.core.Float4 { x:z.x,y:z.y,z:z.z,w:0.0 },c3:be.core.Float4 { x:at.x,y:at.y,z:at.z,w:1.0 } }
+}
+
+/// Where each piece of one stretch stands. Each is one of its cost.
+pub fn fence_pieces(f:Fence,a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    match f { .Wall => wall_logs(a,b,log), .Spiked => spikes(a,b,log), .Sticks => sticks(a,b,log), .Bones => bones(a,b,log) }
+}
+
+fn up(h:f32) -> be.core.Vec3 { be.core.Vec3.new(0.0,h,0.0) }
+
+// WallChunkArchitect: lying logs, or standing ones where the stretch is too short for that.
+fn wall_logs(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let w = log.x
+    let way = b.sub(a)
+    let long = way.length()
+    if long > 3.5*w {
+        let low = a.add(up(w*0.49))
+        return Vec.from_fn(WALL_TALL,|i| faced(low.add(up(0.95*w*i.to_f32())),way,be.core.Vec3.new(1.0,1.0,long/log.z)))
+    }
+    let n = be.core.max(be.core.round((long-0.48*w)/w),1.0).to_u64()
+    let along = way.scale(w*0.98/be.core.max(long,0.000001))
+    let tall = WALL_TALL.to_f32()*0.95*w/log.z
+    Vec.from_fn(n,|i| faced(a.add(along.scale(i.to_f32()+0.5)),be.core.Vec3.new(0.0,1.0,0.0),be.core.Vec3.new(1.0,1.0,tall)))
+}
+
+// WallDefensiveChunkArchitect: pointed logs side by side, upright whatever the ground does.
+fn spikes(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let way = b.sub(a)
+    let n = be.core.max(be.core.round(way.length()/log.z),1.0).to_u64()
+    let flat = be.core.Vec3.new(way.x,0.0,way.z)
+    Vec.from_fn(n,|i| faced(a.add(way.scale((i.to_f32()+0.5)/n.to_f32())),flat,be.core.Vec3.splat(1.0)))
+}
+
+// StickFenceChunkArchitect: posts, and two rails that lie along them.
+fn sticks(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let way = b.sub(a)
+    let long = way.length()
+    let n = be.core.max(be.core.round(long/(log.z*SPREAD))-1.0,1.0).to_u64()
+    let out = Vec.from_fn(n,|i| faced(a.add(way.scale((i.to_f32()+0.5)/n.to_f32())),be.core.Vec3.new(0.0,0.0,1.0),be.core.Vec3.splat(1.0)))
+    for h in [0.45f32,0.8f32] { out.push(leaning(a.add(be.core.Vec3.new(0.0,log.y*h,log.z*0.5)),way,long*0.335)) }
+    out
+}
+
+// BoneFenceChunkArchitect: four bones that lean along the fence, and two across them.
+fn bones(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let way = b.sub(a)
+    let mid = a.add(way.scale(0.5))
+    let out:Vec<be.core.Float4x4> = []
+    for (from,part) in [(a,0.1f32),(mid,0.35f32),(mid,0.7f32),(b,0.9f32)] { out.push(leaning(from,a.add(way.scale(part)).add(up(log.y)).sub(from),1.0)) }
+    let low = be.core.Vec3.new(0.0,log.y*0.4,log.z*0.5)
+    let rail = mid.add(up(log.y*0.6)).sub(a.add(low))
+    out.push(leaning(a.add(low),rail,1.0))
+    out.push(leaning(a.add(low).add(way.scale(0.5)),rail,1.0))
+    out
+}
+
+/// What stops the player at one stretch: a box of this size, whose middle and turn the matrix gives. A spiked wall's box is
+/// a guess; the others are the chunk's own.
+pub fn fence_solid(f:Fence,a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> (be.core.Float4x4,be.core.Vec3) {
+    let long = b.sub(a).length()
+    let size = match f {
+        .Wall => be.core.Vec3.new(1.75,0.9*WALL_TALL.to_f32()*log.x,long),
+        .Spiked => be.core.Vec3.new(log.x,log.y,long),
+        .Sticks | .Bones => be.core.Vec3.new(log.z*2.0,log.y,long)
+    }
+    (faced(a.add(b).scale(0.5).add(up(size.y*0.5)),b.sub(a),be.core.Vec3.splat(1.0)),size)
+}
+
+test "an edge is cut so that no stretch is too long, and keeps its ends" {
+    let p = edge_points(be.core.Vec3.ZERO,be.core.Vec3.new(30.0,2.0,0.0),14.0)
+    assert p.len() == 4 && p[0] == be.core.Vec3.ZERO && p[3] == be.core.Vec3.new(30.0,2.0,0.0) && be.core.abs(p[1].x-10.0) < 0.001
+    assert edge_points(be.core.Vec3.ZERO,be.core.Vec3.new(5.0,0.0,0.0),14.0).len() == 2
+}
+
+test "a wall is five lying logs from point to point, and standing logs when it's short" {
+    let log = be.core.Vec3.new(1.325,1.36,7.42)
+    let a = be.core.Vec3.new(1.0,2.0,3.0)
+    let b = be.core.Vec3.new(11.0,4.0,3.0)
+    let w = fence_pieces(.Wall,a,b,log)
+    assert w.len() == 5
+    // The far end of the lowest log is over the second point.
+    let end = w[0].transform(be.core.Vec3.new(0.0,0.0,7.42))
+    assert end.sub(b.add(be.core.Vec3.new(0.0,1.325*0.49,0.0))).length() < 0.01
+    assert be.core.abs(w[4].c3.y-w[0].c3.y-4.0*0.95*1.325) < 0.001
+    let short = fence_pieces(.Wall,a,a.add(be.core.Vec3.new(4.0,0.0,0.0)),log)
+    assert short.len() == 3 && short[0].rotate(be.core.Vec3.new(0.0,0.0,1.0)).y > 0.5
+    for m in short { assert m.determinant() > 0.0 }
+}
+
+test "fences: posts and two rails, six bones, spikes side by side" {
+    let stick = be.core.Vec3.new(0.23,2.82,0.239)
+    let a = be.core.Vec3.ZERO
+    let b = be.core.Vec3.new(0.0,0.0,4.0)
+    let s = fence_pieces(.Sticks,a,b,stick)
+    assert s.len() == 5 && s[0].c1.y == 1.0 && be.core.abs(s[4].rotate(be.core.Vec3.new(0.0,1.0,0.0)).z-1.34) < 0.001
+    assert be.core.abs(longest(.Sticks,stick)-4.78) < 0.001
+    assert fence_pieces(.Bones,a,b,stick).len() == 6
+    let n = fence_pieces(.Spiked,a,b,be.core.Vec3.new(1.292,8.924,1.259))
+    assert n.len() == 3 && be.core.abs(n[0].c3.z-4.0/6.0) < 0.001 && n[0].c1.y == 1.0
+    for m in n { assert m.determinant() > 0.0 }
+    let (at,size) = fence_solid(.Sticks,a,b,stick)
+    assert size.z == 4.0 && at.c3.z == 2.0 && be.core.abs(at.c3.y-1.41) < 0.001
+    assert fence_item(.Wall) == 78 && fence_item(.Sticks) == 57 && fence_of(60).is_none()
+}
+
+test "an edge may go on or turn, but not fold back" {
+    let on = be.core.Vec3.new(1.0,0.0,0.0)
+    assert bends(on,on,30.0) && bends(on,be.core.Vec3.new(0.0,0.0,1.0),30.0)
+    assert !bends(on,be.core.Vec3.new(-1.0,0.0,0.1),30.0) && bends(on,be.core.Vec3.new(-1.0,0.0,1.0),30.0)
+}

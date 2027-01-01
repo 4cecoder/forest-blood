@@ -1,0 +1,899 @@
+namespace forest.host
+
+// The title screen's backdrop: level 1's cave, drawn once from the installed meshes, materials, lights, camera and
+// camera effects. Each pixel keeps its nearest triangle first and is lit afterwards, so hidden surfaces cost nothing,
+// and only then are textures read, none sharper than the picture can show.
+// The surface formulas are those of Unity 5.6's Standard shader (MIT) and the wet-rock layer of the game's cave materials.
+
+fn half_size(src:Vec<u32>,w:u64,h:u64) -> Vec<u32> {
+    let nw = std.num.max(w/2,1)
+    let nh = std.num.max(h/2,1)
+    let out = Vec.with_capacity<u32>(nw*nh)
+    for y in 0..nh {
+        for x in 0..nw {
+            let x1 = std.num.min(x*2+1,w-1)
+            let y1 = std.num.min(y*2+1,h-1)
+            let a = src[y*2*w+x*2]
+            let b = src[y*2*w+x1]
+            let c = src[y1*w+x*2]
+            let d = src[y1*w+x1]
+            // Average the even and the odd channels side by side.
+            let even = (((a & 0xff00ff)+(b & 0xff00ff)+(c & 0xff00ff)+(d & 0xff00ff)) >> 2) & 0xff00ff
+            let odd = ((((a >> 8) & 0xff00ff)+((b >> 8) & 0xff00ff)+((c >> 8) & 0xff00ff)+((d >> 8) & 0xff00ff)) >> 2) & 0xff00ff
+            out.push(even | (odd << 8))
+        }
+    }
+    out
+}
+
+/// A texture and its smaller copies. Sides are powers of two, so coordinates wrap with a mask. Until the picture's need
+/// is known only `plate` is filled; `finest` is then the first copy kept, and sharper ones were never read.
+struct Picture { plate:Plate, finest:u64 = 12, levels:Vec<Vec<u32>> = [] }
+
+@derive(Copy)
+struct Lit { x:f32, y:f32, z:f32, w:f32 }
+
+// Smoothly filtered sample of one copy. Colours are turned to linear light before they are mixed.
+fn sample_level(p:Picture,u:f32,v:f32,at:u64,curve:Vec<f32>) -> Lit {
+    let l = at+p.finest
+    let w = std.num.max(p.plate.form.width >> l,1)
+    let h = std.num.max(p.plate.form.height >> l,1)
+    let fx = (u-be.core.floor(u))*w.to_f32()+w.to_f32()-0.5
+    let fy = (v-be.core.floor(v))*h.to_f32()+h.to_f32()-0.5
+    let x = fx.to_u64()
+    let y = fy.to_u64()
+    let ax = fx-x.to_f32()
+    let ay = fy-y.to_f32()
+    let tex:[u32] = p.levels[at]
+    let out = Lit { x:0.0,y:0.0,z:0.0,w:0.0 }
+    for k in 0..4 {
+        let c = tex[((y+k/2) & (h-1))*w+((x+k%2) & (w-1))]
+        let m = (if k%2 == 0 { 1.0-ax } else { ax })*(if k < 2 { 1.0-ay } else { ay })
+        out.x += curve[(c & 255).to_u64()]*m
+        out.y += curve[((c >> 8) & 255).to_u64()]*m
+        out.z += curve[((c >> 16) & 255).to_u64()]*m
+        out.w += (c >> 24).to_f32()/255.0*m
+    }
+    out
+}
+
+// `width` is how much of the texture, from 0 to 1, one pixel covers. Blends the two copies that fit best.
+fn sample(p:Picture,u:f32,v:f32,width:f32,curve:Vec<f32>) -> Lit {
+    let f = be.core.clamp(sharpness(p,width)-p.finest.to_f32(),0.0,(p.levels.len()-1).to_f32())
+    let at = f.to_u64()
+    let more = f-at.to_f32()
+    let a = sample_level(p,u,v,at,curve)
+    if more < 0.02 || at+1 >= p.levels.len() { return a }
+    let b = sample_level(p,u,v,at+1,curve)
+    Lit { x:a.x+(b.x-a.x)*more,y:a.y+(b.y-a.y)*more,z:a.z+(b.z-a.z)*more,w:a.w+(b.w-a.w)*more }
+}
+
+fn sharpness(p:Picture,width:f32) -> f32 {
+    let side = std.f32.sqrt((p.plate.form.width*p.plate.form.height).to_f32())
+    be.core.log2(be.core.max(width*side,1.0))
+}
+
+const NO_PICTURE:u64 = 0xffffffff
+
+/// A material, with its textures as places in the scene's list.
+@derive(Copy)
+struct Skin {
+    color:be.core.Vec3, gloss:f32, sheen:be.core.Vec3, glow:be.core.Vec3,
+    su:f32, sv:f32, ou:f32, ov:f32, fu:f32, fv:f32, fine_u:f32, fine_v:f32,
+    albedo:u64, bump:u64, polish:u64, height:u64, fine:u64, fine_bump:u64, mask:u64, ripples:u64,
+    // `packed`: height is in alpha and the detail mask in green of one texture.
+    packed:bool, bumpy:f32, fine_bumpy:f32, deep:f32,
+    wet:bool, flood:f32, damp:f32, by_height:f32, abrupt:f32, wet_gloss:f32, wet_sheen:be.core.Vec3,
+    ripple_scale:f32, ripple_shift:f32, ripple_bend:f32, calm_from:f32, calm_over:f32
+}
+
+fn tint(c:[f32;4]) -> be.core.Vec3 { be.core.Vec3.new(be.core.tolinear(c[0]),be.core.tolinear(c[1]),be.core.tolinear(c[2])) }
+
+struct Chest { pictures:Vec<Picture> = [], known:Map<str,u64> = Map.new() }
+
+// Find a texture's description once. Its pixels are read later, when it is known how sharp they must be.
+fn plate_for(mut s:Shelf,mut chest:Chest,from:u64,m:forest.unity.Sheet,slot:str) -> u64 needs { std.sys.Fs } {
+    let .Some(t) = m.textures.get_view(slot) else { return NO_PICTURE }
+    let .Some(at) = shelf_follow(mut s,from,t.ref) else { return NO_PICTURE }
+    let key = "$at/${t.ref.path}"
+    if chest.known.lookup(key) is .Some(i) { return i }
+    let place = NO_PICTURE
+    if shelf_plate(mut s,from,t.ref) is .Some(plate) {
+        let f = plate.form
+        if (f.width & (f.width-1)) == 0 && (f.height & (f.height-1)) == 0 {
+            place = chest.pictures.len()
+            chest.pictures.push(Picture { plate })
+        }
+    }
+    chest.known.insert(key,place)
+    place
+}
+
+fn skin_of(mut s:Shelf,mut chest:Chest,level:u64,ref:forest.unity.Link) -> Skin needs { std.sys.Fs } {
+    let grey = be.core.Vec3.splat(0.21404)
+    let zero = be.core.Vec3.ZERO
+    let out = Skin { color:grey,gloss:0.0,sheen:zero,glow:zero,su:1.0,sv:1.0,ou:0.0,ov:0.0,fu:1.0,fv:1.0,fine_u:0.0,fine_v:0.0,
+        albedo:NO_PICTURE,bump:NO_PICTURE,polish:NO_PICTURE,height:NO_PICTURE,fine:NO_PICTURE,fine_bump:NO_PICTURE,mask:NO_PICTURE,ripples:NO_PICTURE,
+        packed:false,bumpy:1.0,fine_bumpy:1.0,deep:0.0,wet:false,flood:0.0,damp:0.0,by_height:0.0,abrupt:1.0,wet_gloss:0.0,wet_sheen:zero,
+        ripple_scale:1.0,ripple_shift:0.0,ripple_bend:0.0,calm_from:50.0,calm_over:10.0 }
+    let .Some((k,piece)) = shelf_piece(mut s,level,ref,21) else { return out }
+    let .Ok(m) = (try forest.unity.material_sheet(piece.b,piece.entry)) else { return out }
+    let black:[f32;4] = [0.0,0.0,0.0,1.0]
+    let white:[f32;4] = [1.0,1.0,1.0,1.0]
+    out.color = tint(m.colors.lookup("_Color") ?? white)
+    out.sheen = tint(m.colors.lookup("_SpecColor") ?? black)
+    out.gloss = m.floats.lookup("_Glossiness") ?? 0.0
+    out.albedo = plate_for(mut s,mut chest,k,m,"_MainTex")
+    if m.textures.get_view("_MainTex") is .Some(t) { out.su = t.scale[0]; out.sv = t.scale[1]; out.ou = t.offset[0]; out.ov = t.offset[1] }
+    if m.keywords.contains("_EMISSION") { out.glow = tint(m.colors.lookup("_EmissionColor") ?? black) }
+    if m.keywords.contains("_SPECGLOSSMAP") {
+        out.polish = plate_for(mut s,mut chest,k,m,"_SpecGlossMap")
+        out.gloss = m.floats.lookup("_GlossMapScale") ?? 1.0
+    }
+    if m.keywords.contains("_NORMALMAP") {
+        out.bump = plate_for(mut s,mut chest,k,m,"_BumpMap")
+        out.bumpy = m.floats.lookup("_BumpScale") ?? 1.0
+    }
+    out.packed = m.keywords.contains("_USECOMBINEDMAPS")
+    if out.packed { out.height = plate_for(mut s,mut chest,k,m,"_DetailOcclusionHeightMap") }
+    if m.keywords.contains("_PARALLAXMAP") {
+        if !out.packed { out.height = plate_for(mut s,mut chest,k,m,"_ParallaxMap") }
+        out.deep = m.floats.lookup("_Parallax") ?? 0.0
+    }
+    if m.keywords.contains("_DETAIL_MULX2") {
+        out.fine = plate_for(mut s,mut chest,k,m,"_DetailAlbedoMap")
+        out.fine_bump = plate_for(mut s,mut chest,k,m,"_DetailNormalMap")
+        out.fine_bumpy = m.floats.lookup("_DetailNormalMapScale") ?? 1.0
+        if !out.packed { out.mask = plate_for(mut s,mut chest,k,m,"_DetailMask") }
+        if m.textures.get_view("_DetailAlbedoMap") is .Some(t) { out.fu = t.scale[0]; out.fv = t.scale[1]; out.fine_u = t.offset[0]; out.fine_v = t.offset[1] }
+    }
+    let flood = m.colors.lookup("_Lux_WaterFloodlevel") ?? black
+    if m.keywords.contains("_LUX_WATERFLOW") && flood[0]+flood[1] > 0.0 {
+        out.wet = true
+        out.flood = flood[0]+flood[1]
+        out.damp = m.floats.lookup("_WetnessWorldNormalDamp") ?? 0.0
+        out.by_height = m.floats.lookup("_WetnessHeightMapInfluence") ?? 0.0
+        out.abrupt = m.floats.lookup("_WetnessSharpness") ?? 1.0
+        out.wet_gloss = m.floats.lookup("_WetnessSmoothness") ?? 0.0
+        out.wet_sheen = tint(m.colors.lookup("_WaterSpecular") ?? black)
+        out.ripples = plate_for(mut s,mut chest,k,m,"_WaterBumpMap")
+        out.ripple_scale = m.floats.lookup("_WaterBumpScale") ?? 1.0
+        out.ripple_shift = (m.floats.lookup("_FlowSpeed") ?? 0.0)*0.5
+        out.ripple_bend = m.floats.lookup("_FlowRefraction") ?? 0.0
+        out.calm_from = m.floats.lookup("_WaterBumpDistance") ?? 50.0
+        out.calm_over = be.core.max(m.floats.lookup("_WaterBumpFadeRange") ?? 10.0,0.01)
+    }
+    out
+}
+
+@derive(Copy)
+struct Corner { p:be.core.Vec3, n:be.core.Vec3, t:be.core.Vec3, side:f32, u:f32, v:f32 }
+@derive(Copy)
+struct Face3 { a:u32, b:u32, c:u32, skin:u32 }
+@derive(Copy)
+struct Glow { at:be.core.Vec3, color:be.core.Vec3, range:f32, shine:f32, spot:bool, shadow:bool, from:Aim }
+
+/// Where a camera or a spot light stands, and the tangent of half its vertical angle.
+@derive(Copy)
+struct Aim { eye:be.core.Vec3, right:be.core.Vec3, up:be.core.Vec3, ahead:be.core.Vec3, tangent:f32, near:f32 }
+
+fn aim(m:be.core.Float4x4,degrees:f64,near:f32) -> Aim {
+    let half = degrees.to_f32()*0.00872664626
+    Aim { eye:m.transform(be.core.Vec3.ZERO),right:unit(m.rotate(be.core.Vec3.new(1.0,0.0,0.0))),up:unit(m.rotate(be.core.Vec3.new(0.0,1.0,0.0))),
+        ahead:unit(m.rotate(be.core.Vec3.new(0.0,0.0,1.0))),tangent:be.core.sin(half)/be.core.cos(half),near }
+}
+
+pub struct TitleScene { data:str, corners:Vec<Corner>, faces:Vec<Face3>, skins:Vec<Skin>, pictures:Vec<Picture>, glows:Vec<Glow>, lens:Aim,
+    look:forest.unity.Look56, strip:Vec<u32>, cookie:Option<Picture>, flat:Vec<f32>, curve:Vec<f32> }
+
+fn unit(v:be.core.Vec3) -> be.core.Vec3 { let l = v.length(); if l > 1.0e-12 { v.scale(1.0/l) } else { v } }
+
+// The camera effects' settings, and the colour table picture they use.
+fn effects(mut s:Shelf,level:u64,b:[u8],owner:str) -> (forest.unity.Look56,Vec<u32>) needs { std.sys.Fs } {
+    let plain = forest.unity.Look56 {}
+    let .Some(id) = forest.unity.path_bits(owner) else { return (plain,[]) }
+    let .Ok(all) = (try forest.unity.attached(b,s.ledgers[level],id)) else { return (plain,[]) }
+    for a in all {
+        let .Some((_,script)) = shelf_piece(mut s,level,a.script,115) else { continue }
+        if (try forest.unity.piece_script(script)).ok() != .Some("PostProcessingBehaviour") { continue }
+        let .Some((at,piece)) = shelf_piece(mut s,level,a.asset,114) else { continue }
+        let .Ok(look) = (try forest.unity.piece_profile(piece)) else { continue }
+        let strip:Vec<u32> = []
+        if look.table is .Some(ref) {
+            if shelf_plate(mut s,at,ref) is .Some(plate) {
+                if plate.form.width == 1024 && plate.form.height == 32 {
+                    if read_raw(s.data,plate,0) is .Some(r) { strip = (try decode_raw(r)).ok() ?? [] }
+                }
+            }
+        }
+        return (look,strip)
+    }
+    (plain,[])
+}
+
+// Unity's own soft spot of light, for spot lights without a shape of their own.
+const COOKIE:str = "10001"
+
+pub fn open_title(data:str) -> TitleScene needs { std.sys.Fs,std.tasks.Tasks } fails { std.sys.IoError,std.Malformed } {
+    let s = shelf(data)
+    let .Some(level) = shelf_open(mut s,"level1") else { fail std.Malformed { at:0 } }
+    let b = std.sys.Fs.read_regular_bounded_nofollow("$data/level1",67108864)?.into_vec()
+    let scene = forest.unity.scene(b)?
+    let matrices = world_matrices(scene.transforms)?
+    let (owners,live,_) = bind_scene(scene,forest.unity.activation(b)?,matrices)?
+    let flags = forest.unity.renderer_flags(b)?
+    let slots = forest.unity.material_slots(b)?
+    let stage = forest.unity.stage(b)?
+
+    let out = TitleScene { data:data.clone(),corners:[],faces:[],skins:[],pictures:[],glows:[],lens:aim(be.core.Float4x4.IDENTITY,0.0,0.1),
+        look:forest.unity.Look56 {},strip:[],cookie:.None,flat:[],curve:[] }
+    for i in 0..256 { out.flat.push(i.to_f32()/255.0); out.curve.push(be.core.tolinear(i.to_f32()/255.0)) }
+    // The backdrop camera is the active one that clears to the sky. The others draw the interface over it.
+    for lens in stage.lenses {
+        let .Some(i) = owners.lookup(lens.owner) else { continue }
+        if !live[i] || lens.clear != 1 { continue }
+        out.lens = aim(matrices[i],lens.fov,0.1)
+        let (look,strip) = effects(mut s,level,b,lens.owner)
+        out.look = look
+        out.strip = strip
+    }
+    if !(out.lens.tangent > 0.01) { fail std.Malformed { at:1 } }
+    for lamp in stage.lamps {
+        let .Some(i) = owners.lookup(lamp.owner) else { continue }
+        if !live[i] || (lamp.kind != .Point && lamp.kind != .Spot) { continue }
+        // Unity 5.6 dims the display colour first and then turns it to linear light.
+        let c = xyz(lamp.color).scale(lamp.intensity.to_f32())
+        out.glows.push(Glow { at:matrices[i].transform(be.core.Vec3.ZERO),
+            color:be.core.Vec3.new(be.core.tolinear(c.x),be.core.tolinear(c.y),be.core.tolinear(c.z)),range:lamp.range.to_f32(),
+            shine:be.core.saturate(lamp.intensity.to_f32()),spot:lamp.kind == .Spot,shadow:lamp.shadow,from:aim(matrices[i],lamp.angle,0.2) })
+    }
+    if shelf_open(mut s,"library/unity default resources") is .Some(k) {
+        if shelf_plate(mut s,k,forest.unity.Link { file:0,path:COOKIE }) is .Some(plate) {
+            if read_raw(data,plate,0) is .Some(r) {
+                if (try decode_raw(r)).ok() is .Some(px) { out.cookie = .Some(Picture { plate,finest:0,levels:[px] }) }
+            }
+        }
+    }
+
+    let shapes = shape_list(scene,owners,live,flags,slots)
+    let places = Map.new<str,u64>()
+    let pieces:Vec<forest.unity.Piece> = []
+    for f in shapes {
+        let key = "${f.mesh.file}/${f.mesh.path}"
+        if places.contains(key) { continue }
+        let .Some((_,p)) = shelf_piece(mut s,level,f.mesh,43) else { continue }
+        places.insert(key,pieces.len())
+        pieces.push(p)
+    }
+    let meshes = std.tasks.par_map(pieces,{ p => (try forest.unity.piece_mesh(p)).ok() })
+    let known = Map.new<str,u32>()
+    let chest = Chest {}
+    for f in shapes {
+        let .Some(at) = places.lookup("${f.mesh.file}/${f.mesh.path}") else { continue }
+        let .Some(g) = meshes[at] else { continue }
+        let skins:Vec<u32> = []
+        for ref in f.looks {
+            let key = "${ref.file}/${ref.path}"
+            if !known.contains(key) {
+                known.insert(key.clone(),out.skins.len().to_u32())
+                out.skins.push(skin_of(mut s,mut chest,level,ref))
+            }
+            skins.push(known.lookup(key) ?? 0)
+        }
+        add_shape(mut out,g,matrices[f.place],skins)
+    }
+    out.pictures = chest.pictures
+    if out.faces.is_empty() { fail std.Malformed { at:2 } }
+    out
+}
+
+struct Prop { mesh:forest.unity.Link, looks:Vec<forest.unity.Link>, place:u64 }
+
+// The meshes that stand in the scene and are switched on.
+fn shape_list(scene:forest.unity.Scene,owners:Map<str,u64>,live:Vec<bool>,flags:Map<str,bool>,slots:Map<str,Vec<forest.unity.Link>>) -> Vec<Prop> {
+    let out:Vec<Prop> = []
+    for f in scene.filters {
+        if f.owner.file != 0 { continue }
+        let .Some(place) = owners.lookup(f.owner.path) else { continue }
+        if !live[place] || !(flags.lookup(f.owner.path) ?? false) { continue }
+        let .Some(refs) = slots.get_view(f.owner.path) else { continue }
+        if !refs.is_empty() { out.push(Prop { mesh:f.mesh.clone(),looks:refs.to_owned(),place }) }
+    }
+    out
+}
+
+fn add_shape(mut out:TitleScene,g:forest.unity.Geometry,m:be.core.Float4x4,skins:Vec<u32>) {
+    let inv = m.inverse().transpose()
+    let mirrored = m.determinant() < 0.0
+    let base = out.corners.len()
+    for k in 0..g.positions.len() {
+        let n = if k < g.normals.len() { unit(inv.rotate(xyz(g.normals[k]))) } else { be.core.Vec3.ZERO }
+        let (t,side) = if k < g.tangents.len() { (unit(m.rotate(xyz(g.tangents[k]))),g.tangents[k][3].to_f32()) } else { (be.core.Vec3.ZERO,1.0f32) }
+        let (u,v) = if k < g.uv0.len() { (g.uv0[k][0].to_f32(),g.uv0[k][1].to_f32()) } else { (0.0f32,0.0f32) }
+        out.corners.push(Corner { p:m.transform(xyz(g.positions[k])),n,t,side:if mirrored { -side } else { side },u,v })
+    }
+    for k in 0..g.sections.len() {
+        let part = g.sections[k]
+        if part.topology != 0 { continue }
+        let skin = skins[std.num.min(k,skins.len()-1)]
+        for tri in 0..part.count/3 {
+            let at = part.first+tri*3
+            let a = (base+g.indices[at]).to_u32()
+            let c = (base+g.indices[at+1]).to_u32()
+            let d = (base+g.indices[at+2]).to_u32()
+            out.faces.push(if mirrored { Face3 { a,b:d,c,skin } } else { Face3 { a,b:c,c:d,skin } })
+        }
+    }
+}
+
+const NO_FACE:u32 = 0xffffffff
+/// What a pixel sees: one over its depth, the triangle, and the shares of that triangle's second and third corners.
+@derive(Copy)
+struct Hit { depth:f32, face:u32, s:f32, t:f32 }
+// A corner in view space, with the same shares.
+@derive(Copy)
+struct Seen { x:f32, y:f32, z:f32, s:f32, t:f32 }
+/// A triangle ready to fill: corners on the picture, each with one over its depth.
+@derive(Copy)
+struct Patch3 { ax:f32, ay:f32, bx:f32, by:f32, cx:f32, cy:f32, a:Seen, b:Seen, c:Seen, id:u32, top:f32, low:f32 }
+
+fn cut(a:Seen,b:Seen,z:f32) -> Seen {
+    let k = (z-a.z)/(b.z-a.z)
+    Seen { x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k,z,s:a.s+(b.s-a.s)*k,t:a.t+(b.t-a.t)*k }
+}
+
+fn lay_out(w:u64,h:u64,a:Seen,b:Seen,c:Seen,id:u32,zoom:f32) -> Option<Patch3> {
+    let hw = w.to_f32()*0.5
+    let hh = h.to_f32()*0.5
+    let ax = hw+a.x/a.z*zoom
+    let ay = hh-a.y/a.z*zoom
+    let bx = hw+b.x/b.z*zoom
+    let by = hh-b.y/b.z*zoom
+    let cx = hw+c.x/c.z*zoom
+    let cy = hh-c.y/c.z*zoom
+    let top = be.core.min(ay,be.core.min(by,cy))
+    let low = be.core.max(ay,be.core.max(by,cy))
+    if low <= 0.0 || top >= h.to_f32() || be.core.max(ax,be.core.max(bx,cx)) <= 0.0 || be.core.min(ax,be.core.min(bx,cx)) >= w.to_f32() { return .None }
+    if be.core.abs((bx-ax)*(cy-ay)-(cx-ax)*(by-ay)) < 1.0e-6 { return .None }
+    .Some(Patch3 { ax,ay,bx,by,cx,cy,a,b,c,id,top,low })
+}
+
+// Fill the part of a triangle that falls in rows `from` and on.
+fn fill_patch(mut out:[Hit],p:Patch3,w:u64,from:u64) {
+    let rows = out.len()/w
+    let y0 = be.core.max(p.top,from.to_f32())
+    let y1 = be.core.min(p.low,(from+rows).to_f32())
+    if y0 >= y1 { return }
+    let x0 = be.core.max(be.core.min(p.ax,be.core.min(p.bx,p.cx)),0.0)
+    let x1 = be.core.min(be.core.max(p.ax,be.core.max(p.bx,p.cx)),w.to_f32())
+    let inv = 1.0/((p.bx-p.ax)*(p.cy-p.ay)-(p.cx-p.ax)*(p.by-p.ay))
+    let bdx = (p.cy-p.ay)*inv
+    let bdy = -(p.cx-p.ax)*inv
+    let cdx = -(p.by-p.ay)*inv
+    let cdy = (p.bx-p.ax)*inv
+    let ia = 1.0/p.a.z
+    let ib = 1.0/p.b.z
+    let ic = 1.0/p.c.z
+    let px0 = x0.to_u64()
+    let px1 = std.num.min(be.core.ceil(x1).to_u64(),w)
+    for y in y0.to_u64()..std.num.min(be.core.ceil(y1).to_u64(),from+rows) {
+        let fy = y.to_f32()+0.5-p.ay
+        for x in px0..px1 {
+            let fx = x.to_f32()+0.5-p.ax
+            let wb = fx*bdx+fy*bdy
+            let wc = fx*cdx+fy*cdy
+            let wa = 1.0-wb-wc
+            if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue }
+            let iz = wa*ia+wb*ib+wc*ic
+            let k = (y-from)*w+x
+            if iz <= out[k].depth { continue }
+            out[k] = Hit { depth:iz,face:p.id,s:(wa*ia*p.a.s+wb*ib*p.b.s+wc*ic*p.c.s)/iz,t:(wa*ia*p.a.t+wb*ib*p.b.t+wc*ic*p.c.t)/iz }
+        }
+    }
+}
+
+const PART:u64 = 4096
+const BAND:u64 = 16
+
+// The triangles of one run of faces that face `from` and fall inside its picture.
+fn facing_part(scene:TitleScene,from:Aim,w:u64,h:u64,part:u64) -> Vec<Patch3> {
+    let out:Vec<Patch3> = []
+    let zoom = h.to_f32()*0.5/from.tangent
+    for i in part*PART..std.num.min((part+1)*PART,scene.faces.len()) {
+        let f = scene.faces[i]
+        let pa = scene.corners[f.a.to_u64()].p.sub(from.eye)
+        let pb = scene.corners[f.b.to_u64()].p.sub(from.eye)
+        let pc = scene.corners[f.c.to_u64()].p.sub(from.eye)
+        // Unity shows the side whose corners run clockwise, to lights as well.
+        if pb.sub(pa).cross(pc.sub(pa)).dot(pa) >= 0.0 { continue }
+        let v:[Seen;3] = [
+            Seen { x:pa.dot(from.right),y:pa.dot(from.up),z:pa.dot(from.ahead),s:0.0,t:0.0 },
+            Seen { x:pb.dot(from.right),y:pb.dot(from.up),z:pb.dot(from.ahead),s:1.0,t:0.0 },
+            Seen { x:pc.dot(from.right),y:pc.dot(from.up),z:pc.dot(from.ahead),s:0.0,t:1.0 }]
+        let kept:[Seen;4] = [v[0];4]
+        let count:u64 = 0
+        for k in 0..3 {
+            let p = v[k]
+            let q = v[(k+1)%3]
+            if p.z >= from.near { kept[count] = p; count += 1 }
+            if (p.z >= from.near) != (q.z >= from.near) { kept[count] = cut(p,q,from.near); count += 1 }
+        }
+        for k in 2..count {
+            if lay_out(w,h,kept[0],kept[k-1],kept[k],i.to_u32(),zoom) is .Some(p) { out.push(p) }
+        }
+    }
+    out
+}
+
+fn nearest(scene:TitleScene,from:Aim,w:u64,h:u64) -> Vec<Hit> needs { std.tasks.Tasks } {
+    let runs:Vec<u64> = []
+    for i in 0..(scene.faces.len()+PART-1)/PART { runs.push(i) }
+    let parts = std.tasks.par_map_dynamic(runs,1,{ i => facing_part(scene,from,w,h,i) })
+    let out = Vec.filled<Hit>(w*h,Hit { depth:0.0,face:NO_FACE,s:0.0,t:0.0 })
+    std.tasks.par_for_chunks_mut(mut out,w*BAND,{ band,mut rows =>
+        for part in parts { for p in part { fill_patch(mut rows,p,w,band*BAND) } }
+    })
+    out
+}
+
+// How much of a texture, before tiling, one pixel covers. Slanted surfaces are kept a little sharper than they should
+// be, in place of the original's sideways filtering.
+fn footprint(scene:TitleScene,f:Face3,distance:f32,slant:f32,zoom:f32) -> f32 {
+    let a = scene.corners[f.a.to_u64()]
+    let b = scene.corners[f.b.to_u64()]
+    let c = scene.corners[f.c.to_u64()]
+    let solid = b.p.sub(a.p).cross(c.p.sub(a.p)).length()
+    let flat = be.core.abs((b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v))
+    if solid < 1.0e-12 || flat < 1.0e-14 { return 0.0 }
+    std.f32.sqrt(flat/(solid*be.core.max(slant,0.2)))*distance/zoom
+}
+
+fn slant_of(scene:TitleScene,f:Face3) -> f32 {
+    let a = scene.corners[f.a.to_u64()].p
+    let n = unit(scene.corners[f.b.to_u64()].p.sub(a).cross(scene.corners[f.c.to_u64()].p.sub(a)))
+    be.core.abs(n.dot(unit(scene.lens.eye.sub(a))))
+}
+
+const STEPS:u64 = 64
+
+// Read every texture that can be seen, starting at the sharpest copy the picture has use for.
+fn dress(mut scene:TitleScene,hits:Vec<Hit>,w:u64,zoom:f32) needs { std.sys.Fs,std.tasks.Tasks } {
+    // Count pixel footprints by half powers of two for each material, from every third pixel of every third row.
+    let counts = Vec.filled<u32>(scene.skins.len()*STEPS,0)
+    let seen = Vec.filled<u32>(scene.skins.len(),0)
+    for y in 0..hits.len()/w/3 { for x in 0..w/3 {
+        let hit = hits[y*3*w+x*3]
+        if hit.face == NO_FACE { continue }
+        let f = scene.faces[hit.face.to_u64()]
+        let wide = be.core.max(footprint(scene,f,1.0/hit.depth,slant_of(scene,f),zoom),1.0e-9)
+        let step = be.core.clamp((be.core.log2(wide)+30.0)*2.0,0.0,63.0).to_u64()
+        counts[f.skin.to_u64()*STEPS+step] += 1
+        seen[f.skin.to_u64()] += 1
+    } }
+    for i in 0..scene.skins.len() {
+        if seen[i] == 0 { continue }
+        let passed:u32 = 0
+        let step:u64 = 0
+        // One pixel in two hundred may go without its sharpest copy.
+        while step < STEPS-1 && passed+counts[i*STEPS+step] <= seen[i]/200 { passed += counts[i*STEPS+step]; step += 1 }
+        let wide = be.core.exp2(step.to_f32()*0.5-30.0)
+        let m = scene.skins[i]
+        let base = wide*std.f32.sqrt(be.core.abs(m.su*m.sv))
+        let fine = wide*std.f32.sqrt(be.core.abs(m.fu*m.fv))
+        for p in [m.albedo,m.bump,m.polish,m.height,m.mask] { want(mut scene.pictures,p,base) }
+        for p in [m.fine,m.fine_bump] { want(mut scene.pictures,p,fine) }
+        want(mut scene.pictures,m.ripples,base*m.ripple_scale)
+    }
+    let raws:Vec<Option<Raw>> = []
+    for p in scene.pictures { raws.push(if p.finest < 12 { read_raw(scene.data,p.plate,p.finest) } else { .None }) }
+    let sets = std.tasks.par_map_dynamic(raws,1,{ r => if r is .Some(raw) { copies(raw) } else { [] } })
+    for i in 0..sets.len() { std.mem.swap(mut scene.pictures[i].levels,mut sets[i]) }
+}
+
+fn want(mut pictures:Vec<Picture>,at:u64,width:f32) {
+    if at == NO_PICTURE { return }
+    let p = pictures[at]
+    let level = std.num.min(sharpness(p,width).to_u64(),p.plate.form.mips-1)
+    pictures[at].finest = std.num.min(pictures[at].finest,std.num.min(level,11))
+}
+
+fn copies(raw:Raw) -> Vec<Vec<u32>> {
+    let .Ok(first) = (try decode_raw(raw)) else { return [] }
+    let crunched = raw.form.format == 28 || raw.form.format == 29
+    let w = if crunched { std.num.max(raw.form.width >> raw.level,1) } else { raw.form.width }
+    let h = if crunched { std.num.max(raw.form.height >> raw.level,1) } else { raw.form.height }
+    let out = [first]
+    while w > 1 || h > 1 {
+        let next = half_size(out[out.len()-1],w,h)
+        w = std.num.max(w/2,1)
+        h = std.num.max(h/2,1)
+        out.push(next)
+    }
+    out
+}
+
+const SHADE_SIDE:u64 = 1024
+
+// How much of a light reaches a point, 0 to 1: its four nearest shadow cells, mixed by distance.
+fn lit_share(from:Aim,map:Vec<Hit>,p:be.core.Vec3) -> f32 {
+    let d = p.sub(from.eye)
+    let z = d.dot(from.ahead)
+    if z < from.near || map.is_empty() { return 1.0 }
+    let side = SHADE_SIDE.to_f32()
+    let x = (d.dot(from.right)/(z*from.tangent)+1.0)*0.5*side-0.5
+    let y = (1.0-d.dot(from.up)/(z*from.tangent))*0.5*side-0.5
+    if x < 0.0 || y < 0.0 || x >= side-1.0 || y >= side-1.0 { return 0.0 }
+    let cx = x.to_u64()
+    let cy = y.to_u64()
+    let ax = x-cx.to_f32()
+    let ay = y-cy.to_f32()
+    // The light's own bias, and one cell's width at this distance.
+    let near = z-0.05-2.0*z*from.tangent/side
+    let sum:f32 = 0.0
+    for k in 0..4 {
+        if map[(cy+k/2)*SHADE_SIDE+cx+k%2].depth*near > 1.0 { continue }
+        sum += (if k%2 == 0 { 1.0-ax } else { ax })*(if k < 2 { 1.0-ay } else { ay })
+    }
+    sum
+}
+
+// Unity 5.6's light falloff: 1/(1+25q) with q the squared share of the range, drawn to nothing over the last part.
+fn falloff(q:f32) -> f32 {
+    if q >= 1.0 { return 0.0 }
+    let v = 1.0/(1.0+25.0*q)
+    if q > 0.64 { v*(1.0-q)/0.36 } else { v }
+}
+
+// A surface as the lights see it.
+@derive(Copy)
+struct Surface { p:be.core.Vec3, n:be.core.Vec3, albedo:be.core.Vec3, sheen:be.core.Vec3, gloss:f32, glow:be.core.Vec3 }
+
+fn fifth(x:f32) -> f32 { let y = x*x; y*y*x }
+
+// Unity 5.6's standard surface: Disney diffuse, and a GGX highlight with Smith's joint shadowing and Schlick's Fresnel.
+fn light_on(s:Surface,eye:be.core.Vec3,l:be.core.Vec3,color:be.core.Vec3,shine:f32) -> be.core.Vec3 {
+    let nl = s.n.dot(l)
+    if nl <= 0.0 { return be.core.Vec3.ZERO }
+    let half = unit(l.add(eye))
+    let nv = be.core.abs(s.n.dot(eye))
+    let nh = be.core.saturate(s.n.dot(half))
+    let lh = be.core.saturate(l.dot(half))
+    let rough = 1.0-0.99*s.gloss
+    let a = rough*rough
+    let bend = 2.0*lh*lh*a-0.5
+    let diffuse = (1.0+bend*fifth(1.0-nl))*(1.0+bend*fifth(1.0-nv))*nl
+    let hidden = 0.5/(nl*(nv*(1.0-a)+a)+nv*(nl*(1.0-a)+a)+1.0e-5)
+    let a2 = a*a
+    let d = (nh*a2-nh)*nh+1.0
+    let glint = a2/(d*d+1.0e-7)*hidden*nl*shine
+    let f = fifth(1.0-lh)
+    let edge = s.sheen.add(be.core.Vec3.splat(1.0).sub(s.sheen).scale(f))
+    color.mul(s.albedo.scale(diffuse).add(edge.scale(glint)))
+}
+
+fn plain(scene:TitleScene,p:Picture,u:f32,v:f32,wide:f32) -> Lit { sample(p,u,v,wide,scene.flat) }
+
+fn has(scene:TitleScene,at:u64) -> bool { at != NO_PICTURE && !scene.pictures[at].levels.is_empty() }
+
+// Unity keeps a normal's x in alpha and its y in green.
+fn bump_of(q:Lit,scale:f32) -> be.core.Vec3 {
+    let x = (q.w*2.0-1.0)*scale
+    let y = (q.y*2.0-1.0)*scale
+    be.core.Vec3.new(x,y,std.f32.sqrt(be.core.max(1.0-x*x-y*y,0.0)))
+}
+
+fn toward(a:be.core.Vec3,b:be.core.Vec3,t:f32) -> be.core.Vec3 { a.add(b.sub(a).scale(t)) }
+
+fn surface(scene:TitleScene,hit:Hit,zoom:f32) -> Surface {
+    let f = scene.faces[hit.face.to_u64()]
+    let a = scene.corners[f.a.to_u64()]
+    let b = scene.corners[f.b.to_u64()]
+    let c = scene.corners[f.c.to_u64()]
+    let s = hit.s
+    let t = hit.t
+    let r = 1.0-s-t
+    let m = scene.skins[f.skin.to_u64()]
+    let p = a.p.scale(r).add(b.p.scale(s)).add(c.p.scale(t))
+    let upright = unit(a.n.scale(r).add(b.n.scale(s)).add(c.n.scale(t)))
+    let along = a.t.scale(r).add(b.t.scale(s)).add(c.t.scale(t))
+    along = unit(along.sub(upright.scale(along.dot(upright))))
+    let across = upright.cross(along).scale(a.side)
+    let away = scene.lens.eye.sub(p)
+    let distance = away.length()
+    let eye = away.scale(1.0/be.core.max(distance,1.0e-6))
+
+    let raw_u = a.u*r+b.u*s+c.u*t
+    let raw_v = a.v*r+b.v*s+c.v*t
+    let u = raw_u*m.su+m.ou
+    let v = raw_v*m.sv+m.ov
+    let fu = raw_u*m.fu+m.fine_u
+    let fv = raw_v*m.fv+m.fine_v
+    let wide = footprint(scene,f,1.0/hit.depth,slant_of(scene,f),zoom)
+    let fine_wide = wide*std.f32.sqrt(be.core.abs(m.fu*m.fv))
+    wide *= std.f32.sqrt(be.core.abs(m.su*m.sv))
+
+    let height:f32 = 1.0
+    if has(scene,m.height) {
+        let q = plain(scene,scene.pictures[m.height],u,v,wide)
+        height = if m.packed { q.w } else { q.y }
+        // Push the texture back by its height, seen slantwise.
+        let back = (height-0.5)*m.deep/(eye.dot(upright)+0.42)
+        let du = eye.dot(along)*back
+        let dv = eye.dot(across)*back
+        u += du
+        v += dv
+        fu += du
+        fv += dv
+    }
+    let wet:f32 = 0.0
+    if m.wet {
+        let drip = be.core.saturate(be.core.saturate(upright.y)+m.damp)
+        wet = be.core.saturate((m.flood-height*m.by_height)*drip*m.abrupt)
+        wet = wet*wet
+    }
+
+    let share:f32 = 1.0
+    if m.packed { if has(scene,m.height) { share = plain(scene,scene.pictures[m.height],u,v,wide).y } }
+    else if has(scene,m.mask) { share = plain(scene,scene.pictures[m.mask],u,v,wide).w }
+    let n = be.core.Vec3.new(0.0,0.0,1.0)
+    if has(scene,m.bump) { n = bump_of(plain(scene,scene.pictures[m.bump],u,v,wide),m.bumpy) }
+    if has(scene,m.fine_bump) {
+        let d = bump_of(plain(scene,scene.pictures[m.fine_bump],fu,fv,fine_wide),m.fine_bumpy)
+        n = toward(n,unit(be.core.Vec3.new(n.x+d.x,n.y+d.y,n.z*d.z)),share)
+    }
+    let calm = be.core.saturate((m.calm_from-distance)/m.calm_over)
+    if wet > 0.0 && calm > 0.0 {
+        if has(scene,m.ripples) {
+            // Running water, stopped at a whole second. Steep faces ripple, level ones lie still.
+            let q = plain(scene,scene.pictures[m.ripples],u*m.ripple_scale+along.y*m.ripple_shift,v*m.ripple_scale+across.y*m.ripple_shift,wide*m.ripple_scale)
+            let level = be.core.saturate(upright.y)
+            let ripple = toward(be.core.Vec3.new(0.0,0.0,1.0),bump_of(q,1.0),wet*(1.0-level*level))
+            let bend = wet*calm*m.ripple_bend
+            u += ripple.x*bend
+            v += ripple.y*bend
+            fu += ripple.x*bend*m.fu/m.su
+            fv += ripple.y*bend*m.fv/m.sv
+            n = toward(n,ripple,wet*wet*calm)
+        }
+    }
+    let normal = unit(along.scale(n.x).add(across.scale(n.y)).add(upright.scale(n.z)))
+
+    let albedo = m.color
+    if has(scene,m.albedo) {
+        let q = sample(scene.pictures[m.albedo],u,v,wide,scene.curve)
+        albedo = albedo.mul(be.core.Vec3.new(q.x,q.y,q.z))
+    }
+    if has(scene,m.fine) {
+        let q = sample(scene.pictures[m.fine],fu,fv,fine_wide,scene.curve)
+        albedo = albedo.mul(toward(be.core.Vec3.splat(1.0),be.core.Vec3.new(q.x,q.y,q.z).scale(4.594794),share))
+    }
+    let sheen = m.sheen
+    let gloss = m.gloss
+    if has(scene,m.polish) {
+        let q = sample(scene.pictures[m.polish],u,v,wide,scene.curve)
+        sheen = be.core.Vec3.new(q.x,q.y,q.z)
+        gloss *= q.w
+    }
+    albedo = albedo.scale(1.0-brightest(sheen))
+    if wet > 0.0 {
+        // Rough surfaces soak water up and darken.
+        albedo = albedo.scale(1.0-0.6*wet*be.core.saturate((0.5-gloss)*2.5))
+        sheen = toward(sheen,m.wet_sheen,wet)
+        gloss += (m.wet_gloss-gloss)*wet
+    }
+    Surface { p,n:normal,albedo,sheen,gloss,glow:m.glow }
+}
+
+fn shade(scene:TitleScene,maps:Vec<Vec<Hit>>,s:Surface) -> be.core.Vec3 {
+    let eye = unit(scene.lens.eye.sub(s.p))
+    let sum = s.glow
+    for i in 0..scene.glows.len() {
+        let g = scene.glows[i]
+        let to = g.at.sub(s.p)
+        let d2 = to.dot(to)
+        let reach = falloff(d2/(g.range*g.range))
+        if reach <= 0.0 || s.n.dot(to) <= 0.0 { continue }
+        if g.spot {
+            let d = to.scale(-1.0)
+            let z = d.dot(g.from.ahead)
+            if z <= 0.0 { continue }
+            let x = d.dot(g.from.right)/(z*g.from.tangent)
+            let y = d.dot(g.from.up)/(z*g.from.tangent)
+            if x*x+y*y >= 1.0 { continue }
+            if scene.cookie is .Some(pic) { reach *= sample_level(pic,x*0.5+0.5,y*0.5+0.5,0,scene.flat).w }
+            if reach <= 0.0 { continue }
+        }
+        if g.shadow { reach *= lit_share(g.from,maps[i],s.p) }
+        if reach <= 0.0 { continue }
+        sum = sum.add(light_on(s,eye,to.scale(1.0/std.f32.sqrt(be.core.max(d2,1.0e-8))),g.color.scale(reach),g.shine))
+    }
+    sum
+}
+
+fn pack_normal(n:be.core.Vec3) -> u32 {
+    let x = ((n.x*0.5+0.5)*1023.0+0.5).to_u32()
+    let y = ((n.y*0.5+0.5)*1023.0+0.5).to_u32()
+    x | (y << 10) | (((n.z*0.5+0.5)*1023.0+0.5).to_u32() << 20)
+}
+
+fn unpack_normal(v:u32) -> be.core.Vec3 {
+    unit(be.core.Vec3.new((v & 1023).to_f32()/511.5-1.0,((v >> 10) & 1023).to_f32()/511.5-1.0,((v >> 20) & 1023).to_f32()/511.5-1.0))
+}
+
+// A number from 0 to 1 that looks random from one pixel to the next (Jorge Jimenez, 2014).
+fn scatter(x:f32,y:f32) -> f32 { be.core.frac(52.9829189*be.core.frac(x*0.06711056+y*0.00583715)) }
+
+fn view_at(hits:Vec<Hit>,w:u64,h:u64,x:u64,y:u64,zoom:f32) -> be.core.Vec3 {
+    let iz = hits[y*w+x].depth
+    let z = if iz > 0.0 { 1.0/iz } else { 3000.0 }
+    be.core.Vec3.new((x.to_f32()+0.5-w.to_f32()*0.5)*z/zoom,(h.to_f32()*0.5-y.to_f32()-0.5)*z/zoom,z)
+}
+
+// How closed in each place is, at half size: nearby surfaces that rise above it, by the "alchemy" estimate
+// (McGuire, Osman, Bukowski and Hennessy, 2011) as the stack's ambient occlusion uses it.
+fn closeness(scene:TitleScene,hits:Vec<Hit>,light:Film,zoom:f32) -> Film needs { std.tasks.Tasks } {
+    let w = light.w
+    let h = light.h
+    let look = scene.look
+    let out = film(std.num.max(w/2,1),std.num.max(h/2,1))
+    let hw = out.w
+    std.tasks.par_for_chunks_mut(mut out.px,hw*4,{ strip,mut row =>
+        for k in 0..row.len() {
+            let x = (k%hw)*2
+            let y = (strip*4+k/hw)*2
+            if hits[y*w+x].face == NO_FACE { continue }
+            let p = view_at(hits,w,h,x,y,zoom)
+            let world = unpack_normal(light.px[y*w+x].mark)
+            let n = be.core.Vec3.new(world.dot(scene.lens.right),world.dot(scene.lens.up),world.dot(scene.lens.ahead))
+            let noise = scatter((k%hw).to_f32(),(strip*4+k/hw).to_f32())
+            let sum:f32 = 0.0
+            for i in 0..look.occlusion_samples {
+                let up = be.core.frac(be.core.frac(i.to_f32()*78.233*0.4375)+noise)*2.0-1.0
+                let turn = (be.core.frac(i.to_f32()*0.61803399)+noise)*6.2831853
+                let flat = std.f32.sqrt(be.core.max(1.0-up*up,0.0))
+                let reach = std.f32.sqrt((i+1).to_f32()/look.occlusion_samples.to_f32())*look.occlusion_radius
+                let v = be.core.Vec3.new(be.core.cos(turn)*flat,be.core.sin(turn)*flat,up).scale(reach)
+                if v.dot(n) < 0.0 { v = v.scale(-1.0) }
+                let q = p.add(v)
+                if q.z < 0.05 { continue }
+                let sx = q.x/q.z*zoom+w.to_f32()*0.5
+                let sy = h.to_f32()*0.5-q.y/q.z*zoom
+                if sx < 0.0 || sy < 0.0 || sx >= w.to_f32() || sy >= h.to_f32() { continue }
+                let found = view_at(hits,w,h,sx.to_u64(),sy.to_u64(),zoom).sub(p)
+                sum += be.core.max(found.dot(n)-0.002*p.z,0.0)/(found.dot(found)+1.0e-4)
+            }
+            let shut = be.core.pow(sum*look.occlusion_radius*look.occlusion_strength/look.occlusion_samples.to_f32(),0.6)
+            row[k] = Ray { r:shut,g:0.0,b:0.0,mark:light.px[y*w+x].mark }
+        }
+    })
+    soften(soften(out,1),hw)
+}
+
+// Blur across `step` without running over corners.
+fn soften(f:Film,step:u64) -> Film needs { std.tasks.Tasks } {
+    let out = film(f.w,f.h)
+    let w = f.w
+    std.tasks.par_for_chunks_mut(mut out.px,w*8,{ strip,mut row =>
+        for k in 0..row.len() {
+            let at = strip*w*8+k
+            let own = f.px[at]
+            let n = unpack_normal(own.mark)
+            let sum = own.r*0.2270270
+            let all:f32 = 0.2270270
+            let here = if step == 1 { at%w } else { at/w }
+            let length = if step == 1 { w } else { f.h }
+            for i in 1u64..4 {
+                let weight:f32 = if i == 1 { 0.3162162 } else if i == 2 { 0.1581081 } else { 0.0702703 }
+                for side in 0..2 {
+                    if (side == 0 && here < i) || (side == 1 && here+i >= length) { continue }
+                    let q = f.px[if side == 0 { at-i*step } else { at+i*step }]
+                    let m = weight*be.core.smoothstep(0.8,1.0,n.dot(unpack_normal(q.mark)))
+                    sum += q.r*m
+                    all += m
+                }
+            }
+            row[k] = Ray { r:sum/all,g:0.0,b:0.0,mark:own.mark }
+        }
+    })
+    out
+}
+
+/// Draw the cave at any size. Pixels are 0xAABBGGRR, top row first.
+pub fn draw_title(mut scene:TitleScene,w:u64,h:u64) -> Vec<u32> needs { std.sys.Fs,std.tasks.Tasks } {
+    if w < 4 || h < 4 { return Vec.filled<u32>(w*h,0xff000000) }
+    let zoom = h.to_f32()*0.5/scene.lens.tangent
+    let hits = nearest(scene,scene.lens,w,h)
+    let maps:Vec<Vec<Hit>> = []
+    for g in scene.glows { maps.push(if g.shadow { nearest(scene,g.from,SHADE_SIDE,SHADE_SIDE) } else { [] }) }
+    dress(mut scene,hits,w,zoom)
+    let light = film(w,h)
+    std.tasks.par_for_chunks_mut(mut light.px,w*4,{ strip,mut out =>
+        for k in 0..out.len() {
+            let hit = hits[strip*w*4+k]
+            if hit.face == NO_FACE { continue }
+            let s = surface(scene,hit,zoom)
+            let c = shade(scene,maps,s)
+            out[k] = Ray { r:c.x,g:c.y,b:c.z,mark:pack_normal(s.n) }
+        }
+    })
+    if scene.look.occlusion && scene.look.occlusion_samples > 0 {
+        let shut = closeness(scene,hits,light,zoom)
+        std.tasks.par_for_chunks_mut(mut light.px,w*8,{ strip,mut out =>
+            for k in 0..out.len() {
+                let dim = 1.0-be.core.saturate(film_at(shut,((k%w).to_f32()+0.5)/w.to_f32(),((strip*8+k/w).to_f32()+0.5)/h.to_f32()).x)
+                out[k] = Ray { r:out[k].r*dim,g:out[k].g*dim,b:out[k].b*dim,mark:0 }
+            }
+        })
+    }
+    develop(light,scene.look,scene.strip)
+}
+
+/// Load and draw the backdrop in one go. None when the installation lacks the scene.
+pub fn title_picture(data:str,w:u64,h:u64) -> Option<Vec<u32>> needs { std.sys.Fs,std.tasks.Tasks } {
+    let scene:Option<TitleScene> = try open_title(data)
+    let .Some(found) = scene else { return .None }
+    .Some(draw_title(mut found,w,h))
+}
+
+test "light falls off by the engine's curve and ends at its range" {
+    assert falloff(0.0) == 1.0 && falloff(1.0) == 0.0 && falloff(2.0) == 0.0
+    assert be.core.abs(falloff(0.04)-0.5) < 1.0e-5
+    assert be.core.abs(falloff(0.82)-0.5/21.5) < 1.0e-5
+}
+
+test "a surface takes light only from its front, and polish gathers the highlight" {
+    let up = be.core.Vec3.new(0.0,1.0,0.0)
+    let white = be.core.Vec3.splat(1.0)
+    let s = Surface { p:be.core.Vec3.ZERO,n:up,albedo:be.core.Vec3.splat(0.5),sheen:be.core.Vec3.ZERO,gloss:0.0,glow:be.core.Vec3.ZERO }
+    // Straight down at a matt surface gives its own colour.
+    let c = light_on(s,up,up,white,0.0)
+    assert be.core.abs(c.x-0.5) < 1.0e-4
+    assert light_on(s,up,up.scale(-1.0),white,1.0) == be.core.Vec3.ZERO
+    s.sheen = be.core.Vec3.splat(0.04)
+    let dull = light_on(s,up,up,white,1.0).x
+    s.gloss = 0.9
+    assert light_on(s,up,up,white,1.0).x > dull*4.0
+}
+
+priv fn bare_scene() -> TitleScene {
+    TitleScene { data:"",corners:[],faces:[],skins:[],pictures:[],glows:[],lens:aim(be.core.Float4x4.IDENTITY,90.0,0.1),
+        look:forest.unity.Look56 {},strip:[],cookie:.None,flat:[],curve:[] }
+}
+
+// A square across the view at depth `z`, its corners clockwise as seen.
+priv fn add_square(mut s:TitleScene,z:f32,half:f32) {
+    let at = s.corners.len().to_u32()
+    for k in 0..4 {
+        let x = if k == 1 || k == 2 { half } else { -half }
+        let y = if k < 2 { half } else { -half }
+        s.corners.push(Corner { p:be.core.Vec3.new(x,y,z),n:be.core.Vec3.ZERO,t:be.core.Vec3.ZERO,side:1.0,u:0.0,v:0.0 })
+    }
+    s.faces.push(Face3 { a:at,b:at+1,c:at+2,skin:0 })
+    s.faces.push(Face3 { a:at,b:at+2,c:at+3,skin:0 })
+}
+
+test "the nearest square is seen, backs are not, and its shadow falls behind it" {
+    provide { std.tasks.PoolTasks } {
+        let s = bare_scene()
+        add_square(mut s,8.0,20.0)
+        add_square(mut s,4.0,1.0)
+        let hits = nearest(s,s.lens,64,64)
+        assert hits[32*64+32].face >= 2 && be.core.abs(hits[32*64+32].depth-0.25) < 1.0e-4
+        assert hits[2*64+2].face < 2
+        let back = s.lens
+        back.ahead = be.core.Vec3.new(0.0,0.0,-1.0)
+        back.eye = be.core.Vec3.new(0.0,0.0,20.0)
+        for h in nearest(s,back,16,16) { assert h.face == NO_FACE }
+        let map = nearest(s,s.lens,SHADE_SIDE,SHADE_SIDE)
+        assert lit_share(s.lens,map,be.core.Vec3.new(0.0,0.0,8.0)) == 0.0
+        assert lit_share(s.lens,map,be.core.Vec3.new(0.0,0.0,4.0)) == 1.0
+        assert lit_share(s.lens,map,be.core.Vec3.new(5.0,0.0,8.0)) == 1.0
+        // Outside the light's cone there is none.
+        assert lit_share(s.lens,map,be.core.Vec3.new(30.0,0.0,8.0)) == 0.0
+    }
+}
+
+test "packed normals come back" {
+    let n = unit(be.core.Vec3.new(0.3,-0.7,0.2))
+    assert unpack_normal(pack_normal(n)).sub(n).length() < 0.003
+}

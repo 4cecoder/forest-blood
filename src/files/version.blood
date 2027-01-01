@@ -1,0 +1,74 @@
+namespace forest.unity
+
+@derive(std.Json)
+pub struct EngineVersion { pub major: u64, pub minor: u64, pub patch: u64, pub stage: str, pub build: u64 }
+
+fn digits(s: str, mut pos: u64) -> u64 fails { std.Malformed } {
+    let start = pos
+    let n: u64 = 0
+    while pos < s.len() && s.byte(pos) >= 48 && s.byte(pos) <= 57 {
+        if pos-start >= 9 { fail std.Malformed { at: pos } }
+        n = n*10 + s.byte(pos).to_u64() - 48
+        pos += 1
+    }
+    if start == pos { fail std.Malformed { at: pos } }
+    n
+}
+
+pub fn version(s: str) -> EngineVersion fails { std.Malformed } {
+    let pos: u64 = 0
+    let major = digits(s, mut pos)?
+    if pos == s.len() || s.byte(pos) != 46 { fail std.Malformed { at: pos } }
+    pos += 1
+    let minor = digits(s, mut pos)?
+    if pos == s.len() || s.byte(pos) != 46 { fail std.Malformed { at: pos } }
+    pos += 1
+    let patch = digits(s, mut pos)?
+    if pos == s.len() { return EngineVersion { major, minor, patch, stage: "", build: 0 } }
+    let stage = match s.byte(pos) {
+        97 => "a"
+        98 => "b"
+        102 => "f"
+        112 => "p"
+        _ => { fail std.Malformed { at: pos } }
+    }
+    pos += 1
+    let build = digits(s, mut pos)?
+    if pos != s.len() { fail std.Malformed { at: pos } }
+    EngineVersion { major, minor, patch, stage, build }
+}
+
+fn player56(s: str) -> bool {
+    let v = try version(s)
+    if v is .Ok(parsed) { return parsed.major == 5 && parsed.minor == 6 }
+    false
+}
+
+test "engine suffix boundaries" {
+    assert player56("5.6.5p4")
+    assert !player56("5.60.0f1")
+    assert !player56("5.6.x")
+    assert version("6000.0.1b12")?.build == 12
+}
+
+fn stage_order(s: str) -> u64 {
+    match s { "a" => 0, "b" => 1, "p" => 3, _ => 2 }
+}
+
+pub fn compare_versions(left: str, right: str) -> i64 fails { std.Malformed } {
+    let a = version(left)?
+    let b = version(right)?
+    let x: [u64; 5] = [a.major,a.minor,a.patch,stage_order(a.stage),a.build]
+    let y: [u64; 5] = [b.major,b.minor,b.patch,stage_order(b.stage),b.build]
+    for i in 0..5 {
+        if x[i] < y[i] { return -1 }
+        if x[i] > y[i] { return 1 }
+    }
+    0
+}
+
+test "numeric version ordering" {
+    assert compare_versions("5.6.5p4","5.6.5f1")? == 1
+    assert compare_versions("2022.3.10f1","2022.3.9f1")? == 1
+    assert compare_versions("6000.1.0a3","6000.1.0b1")? == -1
+}

@@ -1,0 +1,138 @@
+namespace forest.rules
+
+// Where the ghost of a building stands while the player looks for a place for it: the original's KeepAboveTerrain and the
+// placers of its Create script.
+
+/// How far ahead of the player the three placers are, from level 2: close, middling and far.
+pub const PLACER_AHEAD:[f32;3] = [4.0022,10.02405,18.86194]
+
+// KeepAboveTerrain.Update: the ghost turns at 60 degrees a second, and three times as fast once the key was held this long.
+const TURN_SLOW:f32 = 60.0
+const TURN_FAST_AFTER:f32 = 0.5
+/// KeepAboveTerrain: a building that may hang is at most this high over the ground.
+pub const HANG_MOST:f32 = 25.0
+/// What the player looks at on the near side of the placer pulls it nearer, to this part of the way.
+const NEARER:f32 = 0.96
+
+/// The ghost's turn about the vertical, in degrees, after the key was held `dt` seconds more.
+pub fn turned(now:f32,held:f32,dt:f32) -> f32 {
+    let speed = if held > TURN_FAST_AFTER { TURN_SLOW*3.0 } else { TURN_SLOW }
+    let out = now+speed*dt
+    out-360.0*be.core.floor(out/360.0)
+}
+
+/// How far ahead to place, when the eye's line to the placer meets the ground after `hit` of the way's `all`.
+pub fn ahead_of(ahead:f32,all:f32,hit:Option<f32>) -> f32 {
+    if hit is .Some(d) && d < all && all > 0.0 { return ahead*d/all*NEARER }
+    ahead
+}
+
+/// What the ground under a ghost says: its height, which way it leans, and if it may stand.
+@derive(Copy)
+pub struct Footing { pub y:f32, pub up:be.core.Vec3, pub clear:bool }
+
+/// What may stand where, from the blueprint.
+/// `land` is that the middle stands on the land itself, and not on a rock or a floor.
+@derive(Copy)
+pub struct Ground { pub hangs:bool = false, pub level:bool = false, pub floats:bool = false, pub dry:bool = false, pub land:bool = false }
+
+/// Settle a ghost on five heights: under its middle, and under its box's corners in turn, `corners` being their places.
+/// `wet` says which of the five are water. `look` is the height that the player looks at.
+pub fn settle(middle:f32,corners:[be.core.Vec3;4],wet:[bool;5],look:f32,g:Ground) -> Footing {
+    let h = corners
+    let sum = middle
+    for c in h { sum += c.y }
+    // On a floor or a rock a corner over the edge doesn't count: it takes the mean of the others.
+    if !g.land { for k in 0..4 {
+        let rest = (sum-h[k].y)/4.0
+        if be.core.abs(h[k].y-rest) > 1.0 { sum += rest-h[k].y; h[k].y = rest }
+    } }
+    let mean = sum/5.0
+    let a = h[1].sub(h[0]).cross(h[3].sub(h[0]))
+    let b = h[3].sub(h[2]).cross(h[1].sub(h[2]))
+    let n = upward(a).add(upward(b))
+    let long = n.length()
+    let up = if long > 0.0001 { n.scale(1.0/long) } else { be.core.Vec3.new(0.0,1.0,0.0) }
+    if up.y < 0.5 { up = be.core.Vec3.new(0.0,1.0,0.0) }
+    let wets:u64 = 0
+    for w in wet { if w { wets += 1 } }
+    let clear = !(g.floats && wets < 5) && !(g.dry && wets > 0)
+    let low = be.core.min(middle,mean)
+    if g.hangs { return Footing { y:be.core.min(be.core.max(look,low),mean+HANG_MOST),up:be.core.Vec3.new(0.0,1.0,0.0),clear } }
+    if g.level {
+        // A foundation goes under it, so it stands upright on the highest corner.
+        let high = middle
+        for c in h { high = be.core.max(high,c.y) }
+        return Footing { y:high,up:be.core.Vec3.new(0.0,1.0,0.0),clear }
+    }
+    Footing { y:low,up,clear }
+}
+
+fn upward(v:be.core.Vec3) -> be.core.Vec3 { let n = v.length(); if n < 0.000001 { return v }; v.scale((if v.y < 0.0 { -1.0 } else { 1.0 })/n) }
+
+/// Stand a building at a place, turned by `yaw` degrees and then leaned with the ground.
+pub fn stand_at(at:be.core.Vec3,up:be.core.Vec3,yaw:f32) -> be.core.Float4x4 {
+    let a = yaw*0.01745329252
+    let (s,c) = (be.core.sin(a),be.core.cos(a))
+    let (r,f) = (leaned(be.core.Vec3.new(c,0.0,-s),up),leaned(be.core.Vec3.new(s,0.0,c),up))
+    be.core.Float4x4 { c0:be.core.Float4 { x:r.x,y:r.y,z:r.z,w:0.0 },c1:be.core.Float4 { x:up.x,y:up.y,z:up.z,w:0.0 },
+        c2:be.core.Float4 { x:f.x,y:f.y,z:f.z,w:0.0 },c3:be.core.Float4 { x:at.x,y:at.y,z:at.z,w:1.0 } }
+}
+
+// Turn a direction by the shortest turn from straight up to `up`, by Rodrigues' formula: the axis is their cross product.
+fn leaned(v:be.core.Vec3,up:be.core.Vec3) -> be.core.Vec3 {
+    let axis = be.core.Vec3.new(up.z,0.0,-up.x)
+    v.scale(up.y).add(axis.cross(v)).add(axis.scale(axis.dot(v)/(1.0+up.y)))
+}
+
+fn corners_at(y:[f32;4]) -> [be.core.Vec3;4] {
+    [be.core.Vec3.new(-2.0,y[0],-2.0),be.core.Vec3.new(-2.0,y[1],2.0),be.core.Vec3.new(2.0,y[2],2.0),be.core.Vec3.new(2.0,y[3],-2.0)]
+}
+
+test "the ghost turns slowly, then three times as fast, and round" {
+    assert be.core.abs(turned(350.0,0.1,0.5)-20.0) < 0.001
+    assert be.core.abs(turned(0.0,0.6,0.5)-90.0) < 0.001
+    assert ahead_of(10.0,12.0,.None) == 10.0 && ahead_of(10.0,12.0,.Some(20.0)) == 10.0
+    assert be.core.abs(ahead_of(10.0,12.0,.Some(6.0))-4.8) < 0.001
+}
+
+test "a building leans with a slope and stands at the lower of its middle and its mean" {
+    let wet:[bool;5] = [false;5]
+    let flat = settle(3.0,corners_at([3.0,3.0,3.0,3.0]),wet,0.0,Ground {})
+    assert flat.y == 3.0 && flat.clear && flat.up.y > 0.9999
+    // Two metres across rises half a metre: the normal leans back against it.
+    let slope = settle(1.0,corners_at([0.5,0.5,1.5,1.5]),wet,0.0,Ground {})
+    assert be.core.abs(slope.y-1.0) < 0.001 && slope.up.x < -0.2 && be.core.abs(slope.up.z) < 0.001
+    let m = stand_at(be.core.Vec3.new(5.0,1.0,7.0),slope.up,90.0)
+    assert m.transform(be.core.Vec3.ZERO) == be.core.Vec3.new(5.0,1.0,7.0)
+    assert m.rotate(be.core.Vec3.new(0.0,1.0,0.0)).sub(slope.up).length() < 0.001
+    // Turned by 90 degrees its front looks along x, up the slope.
+    let f = m.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    assert f.x > 0.9 && f.y > 0.2 && be.core.abs(f.length()-1.0) < 0.001
+    assert m.determinant() > 0.999
+}
+
+test "one corner in a hole is left out, and a steep place is stood on upright" {
+    let wet:[bool;5] = [false;5]
+    let hole = settle(0.0,corners_at([0.0,-3.0,0.0,0.0]),wet,0.0,Ground {})
+    assert hole.y > -0.5 && hole.up.y > 0.98
+    assert settle(0.0,corners_at([0.0,-3.0,0.0,0.0]),wet,0.0,Ground { land:true }).y < -0.5
+    let cliff = settle(0.0,[be.core.Vec3.new(-0.1,-0.9,-2.0),be.core.Vec3.new(-0.1,-0.9,2.0),be.core.Vec3.new(0.1,0.9,2.0),be.core.Vec3.new(0.1,0.9,-2.0)],wet,0.0,Ground {})
+    assert cliff.up.y == 1.0
+}
+
+test "what hangs follows the look up to a limit, what needs a foundation stands on the highest corner" {
+    let wet:[bool;5] = [false;5]
+    let at = corners_at([0.0,0.0,1.0,1.0])
+    assert settle(0.5,at,wet,6.0,Ground { hangs:true }).y == 6.0
+    assert be.core.abs(settle(0.5,at,wet,90.0,Ground { hangs:true }).y-25.5) < 0.001
+    let f = settle(0.5,at,wet,0.0,Ground { level:true })
+    assert f.y == 1.0 && f.up.y == 1.0
+}
+
+test "a raft stands only on water and a fire only off it" {
+    let at = corners_at([0.0,0.0,0.0,0.0])
+    let some:[bool;5] = [true,true,false,true,true]
+    assert !settle(0.0,at,some,0.0,Ground { floats:true }).clear && !settle(0.0,at,some,0.0,Ground { dry:true }).clear
+    assert settle(0.0,at,[true;5],0.0,Ground { floats:true }).clear && settle(0.0,at,some,0.0,Ground {}).clear
+}

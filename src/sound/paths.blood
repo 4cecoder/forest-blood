@@ -1,0 +1,46 @@
+namespace forest.unity
+
+// The strings bank: every event's and bus's path, kept as a tree of shared parts.
+
+/// Add the paths in a strings bank to the book.
+pub fn read_paths(b:[u8],mut k:SoundBook) fails { std.Malformed } {
+    let at:u64 = 0
+    while at+8 <= b.len() && b[at..at+4] != b"STDT" { at += 1 }
+    if at+8 > b.len() { fail std.Malformed { at } }
+    let c = Cursor { pos:at+8,end:b.len(),be:false }
+    if fev_word(b,mut c)? != 1 { fail std.Malformed { at } }
+    let parts:Vec<u64> = []
+    for _ in 0..fev_list(b,mut c)? {
+        parts.push(fev_word(b,mut c)? & 0xffffff)
+        advance(mut c,4)?
+    }
+    let who = fev_refs(b,mut c,mut k)?
+    let letters = fev_count(b,mut c)?
+    let text = advance(mut c,letters)?
+    let leaves = short_words(b,mut c)?
+    let above = short_words(b,mut c)?
+    if leaves.len() != who.len() || above.len() != parts.len() { fail std.Malformed { at:c.pos } }
+    for i in 0..who.len() {
+        let path = ""
+        let n = leaves[i]
+        let steps:u64 = 0
+        while n != NO_PART {
+            if n >= parts.len() || steps > parts.len() { fail std.Malformed { at:c.pos } }
+            if parts[n] != NO_PART {
+                let t = Cursor { pos:text+parts[n],end:text+letters,be:false }
+                path = "${terminated(b,mut t)?}$path"
+            }
+            n = above[n]
+            steps += 1
+        }
+        k.paths.insert(path,who[i])
+    }
+}
+
+const NO_PART:u64 = 0xffffff
+
+fn short_words(b:[u8],mut c:Cursor) -> Vec<u64> fails { std.Malformed } {
+    let out:Vec<u64> = []
+    for _ in 0..fev_count(b,mut c)? { out.push(number(b,mut c,3)?) }
+    out
+}

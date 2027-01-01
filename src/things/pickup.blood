@@ -1,0 +1,148 @@
+namespace forest.unity
+
+// The original's PickUp and EdiblePickUp scripts: what a place gives, and what goes from the world when it's taken.
+
+/// When food or medicine is used at once in place of going into the bag.
+pub struct Need { pub stat:u64, pub op:u64, pub value:f64 }
+
+pub struct Pickup {
+    pub owner:Link, pub enabled:bool, pub item:u64, pub least:u64, pub most:u64, pub extra:Vec<(u64,u64,u64)>,
+    /// The thing that disappears, which the place may be a part of.
+    pub target:Link,
+    /// How the key takes it: 0 at once, 1 held for half a second, 2 on letting go, 3 while it is down.
+    /// Disappears although the bag is full; isn't there for who has one.
+    pub presses:u64, pub stays_in_bag:bool, pub gone_if_full:bool, pub gone_if_owned:bool, pub endless:bool,
+    /// Edible: used at once if any of these holds (all, when `every`). An empty list always holds.
+    pub edible:bool, pub every:bool, pub needs:Vec<Need>,
+    /// A paper of the story goes into the hand whatever was there. A drawing has a number of its own; 0 is none.
+    pub shown:bool = false, pub drawing:u64 = 0
+}
+
+fn flag(b:[u8],mut c:Cursor) -> bool fails { std.Malformed } {
+    let v = number(b,mut c,1)?
+    advance(mut c,3)?
+    if v > 1 { fail std.Malformed { at:c.pos-4 } }
+    v == 1
+}
+
+fn counted(b:[u8],mut c:Cursor,most:u64) -> u64 fails { std.Malformed } {
+    let n = number(b,mut c,4)?
+    if n > most { fail std.Malformed { at:c.pos-4 } }
+    n
+}
+
+/// Read one script's object. `edible` says that it's an EdiblePickUp, which has its conditions at the end.
+pub fn pickup(b:[u8],entry:Entry,edible:bool) -> Pickup fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 { fail std.Malformed { at:entry.offset } }
+    read_pickup(b,mut Cursor { pos:entry.offset,end:entry.offset+entry.size,be:false },edible)?
+}
+
+/// A StoryPickUp, which is a PickUp in every way, or with `numbered` a DrawingPickUp, which has one more number.
+pub fn story_pickup(b:[u8],entry:Entry,numbered:bool) -> Pickup fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 || entry.size < 4 { fail std.Malformed { at:entry.offset } }
+    let end = entry.offset+entry.size
+    let out = read_pickup(b,mut Cursor { pos:entry.offset,end:if numbered { end-4 } else { end },be:false },false)?
+    out.shown = !numbered
+    if numbered { out.drawing = counted(b,mut Cursor { pos:end-4,end,be:false },10000)? }
+    out
+}
+
+/// A PassengerView: which passenger it is.
+pub fn passenger(b:[u8],entry:Entry) -> u64 fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:false }
+    advance(mut c,28)?
+    aligned_text(b,mut c)?
+    counted(b,mut c,10000)?
+}
+
+fn read_pickup(b:[u8],mut c:Cursor,edible:bool) -> Pickup fails { std.Malformed } {
+    let none = Link { file:0,path:"0" }
+    let out = Pickup { owner:link(b,mut c)?,enabled:flag(b,mut c)?,item:0,least:0,most:0,extra:[],target:none,presses:0,stays_in_bag:false,gone_if_full:false,gone_if_owned:false,endless:false,edible,every:false,needs:[] }
+    advance(mut c,12)?
+    aligned_text(b,mut c)?
+    out.least = counted(b,mut c,10000)?
+    out.most = counted(b,mut c,10000)?
+    out.item = counted(b,mut c,100000)?
+    for _ in 0..counted(b,mut c,32)? { out.extra.push((counted(b,mut c,10000)?,counted(b,mut c,10000)?,counted(b,mut c,100000)?)) }
+    advance(mut c,8)? // weapon bonus and its amount
+    out.presses = counted(b,mut c,3)?
+    let flags:[bool;13] = [false;13]
+    for i in 0..13 { flags[i] = flag(b,mut c)? }
+    out.endless = flags[0]
+    out.stays_in_bag = flags[2]
+    out.gone_if_full = flags[6]
+    out.gone_if_owned = flags[10] || flags[11]
+    aligned_text(b,mut c)?
+    advance(mut c,4)?
+    out.target = link(b,mut c)?
+    advance(mut c,4*12+4*4+4+5*4)?
+    if edible {
+        out.every = counted(b,mut c,1)? == 1
+        for _ in 0..counted(b,mut c,16)? { out.needs.push(Need { stat:counted(b,mut c,16)?,op:counted(b,mut c,5)?,value:vector(b,mut c,1)?[0] }) }
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+
+// An object as the player's build writes it: whole words, and bytes padded to words.
+priv fn words(list:[u32]) -> Vec<u8> {
+    let out:Vec<u8> = []
+    for w in list { for k in 0..4u32 { out.push(((w >> (k*8)) & 255).to_u8()) } }
+    out
+}
+
+priv fn sample(edible:bool,extra:bool) -> Vec<u8> {
+    let w:Vec<u32> = [0,77,0,1,1,500,0,0,1,5,38]
+    if extra { for v in [1u32,2u32,3u32,61u32] { w.push(v) } } else { w.push(0) }
+    for v in [0xffffffffu32,0u32,1u32] { w.push(v) }
+    for i in 0..13 { w.push(if i == 6 || i == 11 { 1 } else { 0 }) }
+    w.push(0)
+    w.push(0)
+    for v in [0u32,718u32,0u32] { w.push(v) }
+    for _ in 0..12+4+1+5 { w.push(0) }
+    if edible { for v in [0u32,1u32,1u32,4u32,0x41a00000u32] { w.push(v) } }
+    words(w)
+}
+
+test "a pick-up's item, number, target and flags are read, and nothing is left over" {
+    let b = sample(false,false)
+    let p = read_pickup(b,mut Cursor { pos:0,end:b.len(),be:false },false)?
+    assert p.presses == 1 && p.owner.path == "77" && p.enabled && p.item == 38 && p.least == 1 && p.most == 5
+    assert p.target.path == "718" && p.gone_if_full && p.gone_if_owned && !p.endless && p.extra.is_empty()
+    let more = sample(false,true)
+    let q = read_pickup(more,mut Cursor { pos:0,end:more.len(),be:false },false)?
+    assert q.extra.len() == 1 && q.extra[0] == (2,3,61) && q.target.path == "718"
+}
+
+test "a drawing has its number at the end, and a paper hasn't" {
+    let b = sample(false,false)
+    let e = Entry { name:"",offset:0,size:b.len(),flags:0,class_id:114 }
+    assert story_pickup(b,e,false)?.shown && story_pickup(b,e,false)?.drawing == 0
+    assert (try story_pickup(b,e,true)).is_err()
+    for v in [7u8,0,0,0] { b.push(v) }
+    e.size += 4
+    let d = story_pickup(b,e,true)?
+    assert d.drawing == 7 && !d.shown && d.item == 38 && (try story_pickup(b,e,false)).is_err()
+}
+
+test "a body knows whose it is" {
+    let b = words([0,77,0,1,1,500,0,0,13,0])
+    let e = Entry { name:"",offset:0,size:b.len(),flags:0,class_id:114 }
+    assert passenger(b,e)? == 13
+    e.size = 32
+    assert (try passenger(b,e)).is_err()
+}
+
+test "medicine lists when it's used at once, and a cut or overlong object is refused" {
+    let b = sample(true,false)
+    let p = read_pickup(b,mut Cursor { pos:0,end:b.len(),be:false },true)?
+    assert p.edible && !p.every && p.needs.len() == 1 && p.needs[0].stat == 1 && p.needs[0].op == 4 && p.needs[0].value == 20.0
+    assert (try read_pickup(b,mut Cursor { pos:0,end:b.len(),be:false },false)).is_err()
+    assert (try read_pickup(b,mut Cursor { pos:0,end:b.len()-4,be:false },true)).is_err()
+    b[40] = 255
+    b[43] = 255
+    assert (try read_pickup(b,mut Cursor { pos:0,end:b.len(),be:false },true)).is_err()
+}

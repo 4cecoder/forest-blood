@@ -1,0 +1,44 @@
+/// The two 32-bit halves of an f64, as fdlibm reads and writes them.
+/// Ported from PurrNet Cheetah, engine/src/math64/libm.h (MIT).
+namespace be.core
+
+@inline
+priv fn high_word(x: f64) -> u32 { (x.to_bits() >> 32).to_u32() }
+
+@inline
+priv fn low_word(x: f64) -> u32 { x.to_bits().to_u32() }
+
+@inline
+priv fn with_high_word(x: f64, hi: u32) -> f64 { std.f64.from_bits((x.to_bits() & 0xffffffff) | (hi.to_u64() << 32)) }
+
+@inline
+priv fn with_low_word(x: f64, lo: u32) -> f64 { std.f64.from_bits((x.to_bits() & 0xffffffff00000000) | lo.to_u64()) }
+
+@inline
+priv fn from_words(hi: u32, lo: u32) -> f64 { std.f64.from_bits((hi.to_u64() << 32) | lo.to_u64()) }
+
+/// x * 2^n, exactly, also when the result is subnormal.
+/// Ported from engine/src/math64/scalbn.c (musl).
+priv fn scalbn(x: f64, n: i32) -> f64 {
+    let y = x
+    let m = n
+    if m > 1023 {
+        y *= std.f64.from_bits(0x7fe0000000000000)
+        m -= 1023
+        if m > 1023 {
+            y *= std.f64.from_bits(0x7fe0000000000000)
+            m -= 1023
+            if m > 1023 { m = 1023 }
+        }
+    } else if m < -1022 {
+        // 2^-1022 * 2^53: the last step lands below 2^-53, so the rounding happens once.
+        y *= std.f64.from_bits(0x0360000000000000)
+        m += 1022 - 53
+        if m < -1022 {
+            y *= std.f64.from_bits(0x0360000000000000)
+            m += 1022 - 53
+            if m < -1022 { m = -1022 }
+        }
+    }
+    y * std.f64.from_bits((1023 + m).to_u64() << 52)
+}

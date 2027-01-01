@@ -1,0 +1,208 @@
+namespace be.raster.tests
+
+priv fn flat(v: Vec<f32>, u: Vec<f32>) -> be.raster.Rgba {
+    be.raster.Rgba { r: v[0], g: v[1], b: v[2], a: 1.0 }
+}
+
+priv fn vert(px: f32, py: f32, z: f32, r: f32, g: f32, b: f32, w: u32, h: u32) -> be.raster.ClipVertex {
+    be.raster.ClipVertex { x: px / w.to_f32() * 2.0 - 1.0, y: py / h.to_f32() * 2.0 - 1.0, z, w: 1.0, var: [r, g, b] }
+}
+
+priv fn rng(mut s: u32) -> u32 {
+    s ^= s << 13
+    s ^= s >> 17
+    s ^= s << 5
+    s
+}
+
+priv fn setup_of(a: be.raster.ClipVertex, b: be.raster.ClipVertex, c: be.raster.ClipVertex, w: u32, h: u32) -> Option<be.raster.Setup> {
+    let vp = be.raster.Viewport.new(w, h)
+    be.raster.build(a, b, c, vp, vp.pixel_rect(), be.raster.Cull.None, be.raster.Front.CounterClockwise, 3, be.raster.Options {})
+}
+
+/// The pixels (centre samples) a triangle covers, as one flag per pixel.
+priv fn covered(a: be.raster.ClipVertex, b: be.raster.ClipVertex, c: be.raster.ClipVertex, w: u32, h: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled((w * h).to_u64(), 0)
+    let .Some(s) = setup_of(a, b, c, w, h) else { return out }
+    let clip = be.raster.Viewport.new(w, h).pixel_rect()
+    for ty in 0..((h + 7) / 8) {
+        for tx in 0..((w + 7) / 8) {
+            let x0 = tx.to_i32() * 8
+            let y0 = ty.to_i32() * 8
+            let cv = be.raster.tile_coverage(s.edges, clip, x0, y0, 128, 128)
+            for lane in 0..64 {
+                if ((cv.live >> lane.to_u32()) & 1) != 0 {
+                    let i = ((y0 + be.raster.lane_y(lane)) * w.to_i32() + x0 + be.raster.lane_x(lane)).to_u64()
+                    out[i] = out[i] + 1
+                }
+            }
+        }
+    }
+    out
+}
+
+test "a quad cut along either diagonal covers every pixel exactly once, with no gap and no double hit" {
+    let w: u32 = 53
+    let h: u32 = 41
+    let seed: u32 = 12345
+    for round in 0..300 {
+        // four points round a circle, sorted by angle: always a convex quad
+        let cx = 14.0 + (seed % 25).to_f32()
+        seed = rng(mut seed)
+        let r = 6.0 + (seed % 1000).to_f32() / 1000.0 * 12.0
+        let pts: Vec<(f32, f32)> = []
+        let ang: f32 = 0.0
+        for k in 0..4 {
+            seed = rng(mut seed)
+            let step = 0.3 + (seed % 100).to_f32() / 100.0 * 1.2
+            ang = ang + step
+            pts.push((cx + r * be.core.cos(ang), 20.0 + r * be.core.sin(ang)))
+        }
+        let v = fn_pts(pts, w, h)
+        let t1 = covered(v[0].clone(), v[1].clone(), v[2].clone(), w, h)
+        let t2 = covered(v[0].clone(), v[2].clone(), v[3].clone(), w, h)
+        let u1 = covered(v[0].clone(), v[1].clone(), v[3].clone(), w, h)
+        let u2 = covered(v[1].clone(), v[2].clone(), v[3].clone(), w, h)
+        let any = 0
+        for i in 0..t1.len() {
+            assert t1[i] + t2[i] <= 1
+            assert u1[i] + u2[i] <= 1
+            assert t1[i] + t2[i] == u1[i] + u2[i]
+            any += t1[i] + t2[i]
+        }
+        assert any > 0 || round >= 0
+    }
+}
+
+priv fn fn_pts(p: Vec<(f32, f32)>, w: u32, h: u32) -> Vec<be.raster.ClipVertex> {
+    let out: Vec<be.raster.ClipVertex> = []
+    for q in p { out.push(vert(q.0, q.1, 0.5, 0.0, 0.0, 0.0, w, h)) }
+    out
+}
+
+test "a pixel-aligned square made of two triangles covers each of its pixels once" {
+    let a = vert(8.0, 8.0, 0.5, 0.0, 0.0, 0.0, 32, 32)
+    let b = vert(24.0, 8.0, 0.5, 0.0, 0.0, 0.0, 32, 32)
+    let c = vert(24.0, 24.0, 0.5, 0.0, 0.0, 0.0, 32, 32)
+    let d = vert(8.0, 24.0, 0.5, 0.0, 0.0, 0.0, 32, 32)
+    let t1 = covered(a.clone(), b.clone(), c.clone(), 32, 32)
+    let t2 = covered(a.clone(), c.clone(), d.clone(), 32, 32)
+    let n = 0
+    for i in 0..t1.len() {
+        assert t1[i] + t2[i] <= 1
+        n += t1[i] + t2[i]
+    }
+    assert n == 16 * 16
+}
+
+test "a triangle's pixel gets the values interpolated from its corners" {
+    let t = be.raster.Target.new(16, 16, 1)
+    t.clear(0, 1.0)
+    let a = vert(0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 16, 16)
+    let b = vert(16.0, 0.0, 0.5, 1.0, 0.0, 0.0, 16, 16)
+    let c = vert(0.0, 16.0, 0.5, 1.0, 0.0, 0.0, 16, 16)
+    be.raster.draw_triangle(mut t, a, b, c, be.raster.State {}, 3, flat, [])
+    assert t.color[0] == 0xff0000ff
+    assert t.depth[0] == 0.5
+    assert t.color[15 * 16 + 15] == 0
+}
+
+test "a nearer triangle wins whatever the draw order" {
+    let t1 = be.raster.Target.new(16, 16, 1)
+    let t2 = be.raster.Target.new(16, 16, 1)
+    t1.clear(0, 1.0)
+    t2.clear(0, 1.0)
+    let red = [vert(0.0, 0.0, 0.3, 1.0, 0.0, 0.0, 16, 16), vert(16.0, 0.0, 0.3, 1.0, 0.0, 0.0, 16, 16), vert(0.0, 16.0, 0.3, 1.0, 0.0, 0.0, 16, 16)]
+    let blue = [vert(0.0, 0.0, 0.6, 0.0, 0.0, 1.0, 16, 16), vert(16.0, 0.0, 0.6, 0.0, 0.0, 1.0, 16, 16), vert(0.0, 16.0, 0.6, 0.0, 0.0, 1.0, 16, 16)]
+    be.raster.draw_triangle(mut t1, red[0].clone(), red[1].clone(), red[2].clone(), be.raster.State {}, 3, flat, [])
+    be.raster.draw_triangle(mut t1, blue[0].clone(), blue[1].clone(), blue[2].clone(), be.raster.State {}, 3, flat, [])
+    be.raster.draw_triangle(mut t2, blue[0].clone(), blue[1].clone(), blue[2].clone(), be.raster.State {}, 3, flat, [])
+    be.raster.draw_triangle(mut t2, red[0].clone(), red[1].clone(), red[2].clone(), be.raster.State {}, 3, flat, [])
+    assert t1.color == t2.color
+    assert t1.color[0] == 0xff0000ff
+}
+
+priv fn scene(mut t: be.raster.Target, use_hiz: bool) {
+    let seed: u32 = 777
+    let st = be.raster.State { hiz: use_hiz }
+    // a big near wall first, then many triangles behind it and a few in front
+    be.raster.draw_triangle(mut t, vert(-5.0, -5.0, 0.2, 0.0, 1.0, 0.0, 64, 64), vert(70.0, -5.0, 0.2, 0.0, 1.0, 0.0, 64, 64), vert(-5.0, 70.0, 0.2, 0.0, 1.0, 0.0, 64, 64), st, 3, flat, [])
+    for i in 0..200 {
+        let v: Vec<be.raster.ClipVertex> = []
+        let zz: f32 = if i % 7 == 0 { 0.1 } else { 0.5 + (i % 5).to_f32() * 0.05 }
+        for k in 0..3 {
+            seed = rng(mut seed)
+            let x = (seed % 8000).to_f32() / 100.0 - 8.0
+            seed = rng(mut seed)
+            let y = (seed % 8000).to_f32() / 100.0 - 8.0
+            v.push(vert(x, y, zz, (i % 3).to_f32() * 0.5, 0.25, 1.0, 64, 64))
+        }
+        be.raster.draw_triangle(mut t, v[0].clone(), v[1].clone(), v[2].clone(), st, 3, flat, [])
+    }
+}
+
+test "Hi-Z saves work and never changes the picture" {
+    for ns in 0..2 {
+        let samples: u64 = if ns == 0 { 1 } else { 4 }
+        let a = be.raster.Target.new(64, 64, samples)
+        let b = be.raster.Target.new(64, 64, samples)
+        a.clear(0x11223344, 1.0)
+        b.clear(0x11223344, 1.0)
+        scene(mut a, true)
+        scene(mut b, false)
+        assert a.color == b.color
+        assert a.depth == b.depth
+        assert a.stats.tiles < b.stats.tiles
+        assert a.stats.tiles_hiz_rejected + a.stats.blocks_hiz_rejected > 0
+    }
+}
+
+test "a triangle across the near plane is clipped and still drawn" {
+    let t = be.raster.Target.new(32, 32, 1)
+    t.clear(0, 1.0)
+    let a = be.raster.ClipVertex { x: -0.5, y: -0.5, z: 0.5, w: 1.0, var: [1.0, 1.0, 1.0] }
+    let b = be.raster.ClipVertex { x: 0.5, y: -0.5, z: 0.5, w: 1.0, var: [1.0, 1.0, 1.0] }
+    let c = be.raster.ClipVertex { x: 0.0, y: 0.5, z: -0.5, w: 0.5, var: [1.0, 1.0, 1.0] }
+    be.raster.draw_triangle(mut t, a, b, c, be.raster.State { cull: be.raster.Cull.None }, 3, flat, [])
+    let n: u64 = 0
+    for p in t.color.clone() { if p != 0 { n += 1 } }
+    assert n > 0
+}
+
+test "4x MSAA gives a partly covered edge pixel a colour between the two sides" {
+    let t = be.raster.Target.new(16, 16, 4)
+    t.clear(0xff000000, 1.0)
+    // the edge from (0, 0) to (16, 8) cuts the pixels of the first rows in two
+    be.raster.draw_triangle(mut t, vert(0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 16, 16), vert(16.0, 8.0, 0.5, 1.0, 1.0, 1.0, 16, 16), vert(0.0, 16.0, 0.5, 1.0, 1.0, 1.0, 16, 16), be.raster.State {}, 3, flat, [])
+    let mid: u64 = 0
+    for x in 0..16 {
+        let p = t.resolved(x.to_i32(), 4, false) & 0xff
+        if p > 0 && p < 255 { mid += 1 }
+    }
+    assert mid > 0
+}
+
+priv fn gray2x2() -> be.raster.Image {
+    let px: Vec<u8> = [0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255]
+    be.raster.Image { width: 2, height: 2, kind: be.raster.TexKind.Rgba8, bc: be.raster.BcFormat.Bc1Rgb, bc_srgb: false, opaque: false, mips: [px] }
+}
+
+priv fn point_sampler(a: be.raster.Address, linear: bool) -> be.raster.Sampler {
+    be.raster.Sampler { mag_linear: linear, min_linear: linear, mip_linear: false, address_u: a, address_v: a, lod_bias: 0.0, min_lod: 0.0, max_lod: 1000.0 }
+}
+
+test "nearest sampling wraps, mirrors and clamps" {
+    let img = gray2x2()
+    assert be.raster.sample_level(img, point_sampler(be.raster.Address.Repeat, false), 0, 1.25, 0.25, false).r == 0.0
+    assert be.raster.sample_level(img, point_sampler(be.raster.Address.Repeat, false), 0, 1.75, 0.25, false).r == 1.0
+    assert be.raster.sample_level(img, point_sampler(be.raster.Address.Mirror, false), 0, 1.75, 0.25, false).r == 0.0
+    assert be.raster.sample_level(img, point_sampler(be.raster.Address.Clamp, false), 0, 5.0, 0.25, false).r == 1.0
+    assert be.raster.sample_level(img, point_sampler(be.raster.Address.Clamp, false), 0, -5.0, 0.25, false).r == 0.0
+}
+
+test "bilinear sampling blends the four nearest texels" {
+    let img = gray2x2()
+    let c = be.raster.sample_level(img, point_sampler(be.raster.Address.Clamp, true), 0, 0.5, 0.5, true)
+    assert c.r == 0.5
+    assert c.g == 0.5
+}

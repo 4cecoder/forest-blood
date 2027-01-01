@@ -1,0 +1,151 @@
+/// Hierarchical depth: a conservative `[lo, hi]` range of the depth buffer for every 8x8 tile and every 64x64 block, so that a
+/// whole triangle in a tile can be thrown away (or let through without a per-pixel test) from two numbers.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rop/src/depth_stencil/msaa_hiz.rs (`HiZTile`, `eval_hiz_bounds`,
+/// `HiZTable`). Changed: Rust to Blood; tiles are in row-major order, not Morton; the table is as big as the picture, and a fresh
+/// tile holds `[-inf, inf]` which means "unknown".
+namespace be.raster
+
+/// Vulkan's compare operators, in Vulkan's order.
+@derive(Copy, Eq)
+pub enum Compare {
+    Never
+    Less
+    Equal
+    LessOrEqual
+    Greater
+    NotEqual
+    GreaterOrEqual
+    Always
+}
+
+pub fn depth_compare(op: Compare, src: f32, dst: f32) -> bool {
+    match op {
+        Compare.Never => false
+        Compare.Less => src < dst
+        Compare.Equal => src == dst
+        Compare.LessOrEqual => src <= dst
+        Compare.Greater => src > dst
+        Compare.NotEqual => src != dst
+        Compare.GreaterOrEqual => src >= dst
+        Compare.Always => true
+    }
+}
+
+/// What the range says about a triangle's depth range: every pixel fails, every pixel passes, or look at them one by one.
+@derive(Copy, Eq)
+pub enum HiZResult {
+    Reject
+    Accept
+    Unknown
+}
+
+/// The range `[lo, hi]` of a tile against a triangle's range `[tmin, tmax]` for compare operator `op` (triangle depth is the `src`).
+pub fn hiz_eval(lo: f32, hi: f32, op: Compare, tmin: f32, tmax: f32) -> HiZResult {
+    if op == Compare.Never { return HiZResult.Reject }
+    if op == Compare.Always { return HiZResult.Accept }
+    if !(be.core.is_finite(lo) && be.core.is_finite(hi) && be.core.is_finite(tmin) && be.core.is_finite(tmax)) { return HiZResult.Unknown }
+    match op {
+        Compare.Less => if tmin >= hi { HiZResult.Reject } else { if tmax < lo { HiZResult.Accept } else { HiZResult.Unknown } }
+        Compare.LessOrEqual => if tmin > hi { HiZResult.Reject } else { if tmax <= lo { HiZResult.Accept } else { HiZResult.Unknown } }
+        Compare.Greater => if tmax <= lo { HiZResult.Reject } else { if tmin > hi { HiZResult.Accept } else { HiZResult.Unknown } }
+        Compare.GreaterOrEqual => if tmax < lo { HiZResult.Reject } else { if tmin >= hi { HiZResult.Accept } else { HiZResult.Unknown } }
+        Compare.Equal => if tmax < lo || tmin > hi { HiZResult.Reject } else { HiZResult.Unknown }
+        Compare.NotEqual => if tmax < lo || tmin > hi { HiZResult.Accept } else { HiZResult.Unknown }
+        _ => HiZResult.Unknown
+    }
+}
+
+/// The two-level table. `cols` and `rows` count 8x8 tiles; blocks are 8x8 tiles.
+pub struct HiZ {
+    pub cols: i32
+    pub rows: i32
+    pub lo: Vec<f32>
+    pub hi: Vec<f32>
+    pub blo: Vec<f32>
+    pub bhi: Vec<f32>
+}
+
+pub fn HiZ.new(width: u32, height: u32) -> HiZ {
+    let cols = ((width + 7) / 8).to_i32()
+    let rows = ((height + 7) / 8).to_i32()
+    let bn = (((cols + 7) / 8) * ((rows + 7) / 8)).to_u64()
+    HiZ {
+        cols, rows
+        lo: Vec.filled((cols * rows).to_u64(), -std.f32.INFINITY), hi: Vec.filled((cols * rows).to_u64(), std.f32.INFINITY)
+        blo: Vec.filled(bn, -std.f32.INFINITY), bhi: Vec.filled(bn, std.f32.INFINITY)
+    }
+}
+
+/// Reset to the depth range `[z_lo, z_hi]` the tiles and blocks lying completely inside `area`; the others are made unknown.
+/// A range that is not finite makes everything unknown.
+pub fn HiZ.reset(mut h: HiZ, area: Rect, z_lo: f32, z_hi: f32) {
+    let ok = be.core.is_finite(z_lo) && be.core.is_finite(z_hi)
+    let ninf = -std.f32.INFINITY
+    let tx0 = imin(imax(area.min_x >> 3, 0), h.cols)
+    let ty0 = imin(imax(area.min_y >> 3, 0), h.rows)
+    let tx1 = imin(imax((area.max_x + 7) >> 3, 0), h.cols)
+    let ty1 = imin(imax((area.max_y + 7) >> 3, 0), h.rows)
+    for ty in ty0..ty1 {
+        for tx in tx0..tx1 {
+            let full = tx * 8 >= area.min_x && tx * 8 + 8 <= area.max_x && ty * 8 >= area.min_y && ty * 8 + 8 <= area.max_y
+            let i = (ty * h.cols + tx).to_u64()
+            h.lo[i] = if full && ok { z_lo } else { ninf }
+            h.hi[i] = if full && ok { z_hi } else { std.f32.INFINITY }
+        }
+    }
+    let bc = (h.cols + 7) / 8
+    let bx0 = imin(imax(area.min_x >> 6, 0), bc)
+    let by0 = imin(imax(area.min_y >> 6, 0), (h.rows + 7) / 8)
+    let bx1 = imin(imax((area.max_x + 63) >> 6, 0), bc)
+    let by1 = imin(imax((area.max_y + 63) >> 6, 0), (h.rows + 7) / 8)
+    for by in by0..by1 {
+        for bx in bx0..bx1 {
+            let full = bx * 64 >= area.min_x && bx * 64 + 64 <= area.max_x && by * 64 >= area.min_y && by * 64 + 64 <= area.max_y
+            let i = (by * bc + bx).to_u64()
+            h.blo[i] = if full && ok { z_lo } else { ninf }
+            h.bhi[i] = if full && ok { z_hi } else { std.f32.INFINITY }
+        }
+    }
+}
+
+pub fn HiZ.test_tile(h: HiZ, tx: i32, ty: i32, op: Compare, tmin: f32, tmax: f32) -> HiZResult {
+    let i = (ty * h.cols + tx).to_u64()
+    hiz_eval(h.lo[i], h.hi[i], op, tmin, tmax)
+}
+
+pub fn HiZ.test_block(h: HiZ, bx: i32, by: i32, op: Compare, tmin: f32, tmax: f32) -> HiZResult {
+    let i = (by * ((h.cols + 7) / 8) + bx).to_u64()
+    hiz_eval(h.blo[i], h.bhi[i], op, tmin, tmax)
+}
+
+priv fn grow(mut lo: Vec<f32>, mut hi: Vec<f32>, i: u64, wmin: f32, wmax: f32, replace: bool) {
+    if !(be.core.is_finite(wmin) && be.core.is_finite(wmax)) {
+        lo[i] = -std.f32.INFINITY
+        hi[i] = std.f32.INFINITY
+    } else {
+        if replace {
+            lo[i] = wmin
+            hi[i] = wmax
+        } else {
+            let cl = lo[i]
+            let ch = hi[i]
+            if cl != cl || ch != ch {
+                lo[i] = -std.f32.INFINITY
+                hi[i] = std.f32.INFINITY
+            } else {
+                lo[i] = be.core.min(cl, wmin)
+                hi[i] = be.core.max(ch, wmax)
+            }
+        }
+    }
+}
+
+/// After drawing into a tile: widen its range to hold what was written (`[wmin, wmax]`), or replace it when the whole tile was
+/// overwritten. A range that is not finite makes the tile unknown.
+pub fn HiZ.update_tile(mut h: HiZ, tx: i32, ty: i32, wmin: f32, wmax: f32, replace: bool) {
+    grow(mut h.lo, mut h.hi, (ty * h.cols + tx).to_u64(), wmin, wmax, replace)
+}
+
+pub fn HiZ.update_block(mut h: HiZ, bx: i32, by: i32, wmin: f32, wmax: f32, replace: bool) {
+    grow(mut h.blo, mut h.bhi, (by * ((h.cols + 7) / 8) + bx).to_u64(), wmin, wmax, replace)
+}

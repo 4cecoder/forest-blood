@@ -1,0 +1,8 @@
+/// `be.raster`: a software rasterizer that draws the same picture on every machine: triangles, depth, blending, 4x multisampling and
+/// textures. A port of Google's VROOOM (`vrooom-rast`, `vrooom-rop`, `vrooom-tex`); see docs/RASTER.md.
+Package {
+    name: "be.raster"
+    src: "."
+    deps: [Dep { name: "be.core", caps: [] }]
+    caps: []
+}

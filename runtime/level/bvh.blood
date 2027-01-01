@@ -1,0 +1,233 @@
+namespace forest.host
+
+// Mesh-local bounds are shared by all instances. Nodes are stored in preorder.
+// A miss skips a whole subtree via 'end'. Only leaves contain triangle IDs.
+@derive(Copy)
+struct ContactNode {
+    lo:be.core.Vec3, hi:be.core.Vec3, end:u64 = 0, count:u64 = 0,
+    ids:[u32;4] = [0;4]
+}
+
+// Spread ten coordinate bits over alternate triples for a 30-bit Morton key.
+priv fn spread_contact(x:f32,lo:f32,span:f32) -> u64 {
+    if span <= 0.0 { return 0 }
+    let bits = (be.core.clamp((x-lo)/span,0.0,1.0)*1023.0).to_u64()
+    bits = (bits | (bits << 16)) & 0x030000ff
+    bits = (bits | (bits << 8)) & 0x0300f00f
+    bits = (bits | (bits << 4)) & 0x030c30c3
+    (bits | (bits << 2)) & 0x09249249
+}
+
+// Halve every range so even meshes with identical centroids have bounded depth.
+priv fn emit_contacts(shape:Shape,keys:Vec<u64>,first:u64,last:u64,mut nodes:Vec<ContactNode>) {
+    let slot = nodes.len()
+    let node = ContactNode { lo:shape.hi,hi:shape.lo }
+    nodes.push(node)
+    if last-first <= 4 {
+        node.count = last-first
+        for i in first..last {
+            let id = keys[i] & 0xffffffff
+            node.ids[i-first] = id.to_u32()
+            for k in 0..3 {
+                let p = shape.points[shape.indices[id*3+k]]
+                node.lo = node.lo.min(p)
+                node.hi = node.hi.max(p)
+            }
+        }
+    } else {
+        let mid = first+(last-first)/2
+        emit_contacts(shape,keys,first,mid,mut nodes)
+        let right = nodes.len()
+        emit_contacts(shape,keys,mid,last,mut nodes)
+        node.lo = nodes[slot+1].lo.min(nodes[right].lo)
+        node.hi = nodes[slot+1].hi.max(nodes[right].hi)
+    }
+    node.end = nodes.len()
+    nodes[slot] = node
+}
+
+fn build_contacts(mut shape:Shape) {
+    let n = shape.indices.len()/3
+    if !shape.tree.is_empty() || n <= 4 { return }
+    let keys = Vec.with_capacity<u64>(n)
+    let span = shape.hi.sub(shape.lo)
+    for i in 0..n {
+        let a = shape.points[shape.indices[i*3]]
+        let b = shape.points[shape.indices[i*3+1]]
+        let c = shape.points[shape.indices[i*3+2]]
+        let p = a.add(b).add(c).scale(1.0/3.0)
+        let x = spread_contact(p.x,shape.lo.x,span.x)
+        let y = spread_contact(p.y,shape.lo.y,span.y)
+        let z = spread_contact(p.z,shape.lo.z,span.z)
+        keys.push(((x | (y << 1) | (z << 2)) << 32) | i)
+    }
+    keys.sort_u64()
+    let nodes = Vec.with_capacity<ContactNode>(n)
+    emit_contacts(shape,keys,0,n,mut nodes)
+    shape.tree = nodes
+}
+
+/// The same shape, ready to be searched.
+fn indexed(shape:Shape) -> Shape {
+    let out = Shape { points:shape.points.clone(),indices:shape.indices.clone(),slot:[],lo:shape.lo,hi:shape.hi }
+    build_contacts(mut out)
+    out
+}
+
+// Mirror the operation order of Float4x4.transform. Component-wise extrema
+// preserve containment for negative scales, shear and singular transforms.
+priv fn touches_node(node:ContactNode,m:be.core.Float4x4,lo:be.core.Vec3,hi:be.core.Vec3) -> bool {
+    let x = be.core.Vec3.new(m.c0.x,m.c0.y,m.c0.z)
+    let y = be.core.Vec3.new(m.c1.x,m.c1.y,m.c1.z)
+    let z = be.core.Vec3.new(m.c2.x,m.c2.y,m.c2.z)
+    let t = be.core.Vec3.new(m.c3.x,m.c3.y,m.c3.z)
+    let a = x.scale(node.lo.x)
+    let b = x.scale(node.hi.x)
+    let c = y.scale(node.lo.y)
+    let d = y.scale(node.hi.y)
+    let e = z.scale(node.lo.z)
+    let f = z.scale(node.hi.z)
+    let low = a.min(b).add(c.min(d)).add(e.min(f).add(t))
+    let high = a.max(b).add(c.max(d)).add(e.max(f).add(t))
+    !(low.x > hi.x || low.y > hi.y || low.z > hi.z ||
+        high.x < lo.x || high.y < lo.y || high.z < lo.z)
+}
+
+priv fn sweep_face(shape:Shape,m:be.core.Float4x4,k:u64,start:be.core.Vec3,delta:be.core.Vec3) -> f32 {
+    let a = m.transform(shape.points[shape.indices[k*3]])
+    let b = m.transform(shape.points[shape.indices[k*3+1]])
+    let c = m.transform(shape.points[shape.indices[k*3+2]])
+    triangle_contact(a,b,c,start,delta)
+}
+
+fn shape_hit(shape:Shape,m:be.core.Float4x4,start:be.core.Vec3,delta:be.core.Vec3,limit:f32,mut tested:u64) -> f32 {
+    let hit = limit
+    if shape.tree.is_empty() {
+        for k in 0..shape.indices.len()/3 {
+            tested += 1
+            hit = be.core.min(hit,sweep_face(shape,m,k,start,delta))
+        }
+        return hit
+    }
+    let margin = be.core.Vec3.splat(CAMERA_RADIUS+0.0001)
+    let stop = start.add(delta.scale(hit))
+    let lo = start.min(stop).sub(margin)
+    let hi = start.max(stop).add(margin)
+    let cursor:u64 = 0
+    while cursor < shape.tree.len() {
+        let node = shape.tree[cursor]
+        if !touches_node(node,m,lo,hi) { cursor = node.end; continue }
+        cursor += 1
+        for j in 0..node.count {
+            tested += 1
+            let fraction = sweep_face(shape,m,node.ids[j].to_u64(),start,delta)
+            if fraction < hit {
+                hit = fraction
+                stop = start.add(delta.scale(hit))
+                lo = start.min(stop).sub(margin)
+                hi = start.max(stop).add(margin)
+            }
+        }
+    }
+    hit
+}
+
+/// Triangles that reach into a world-space box, whole.
+fn faces_in(shape:Shape,m:be.core.Float4x4,lo:be.core.Vec3,hi:be.core.Vec3,mut out:Vec<[be.core.Vec3;3]>) {
+    if shape.tree.is_empty() {
+        for k in 0..shape.indices.len()/3 { face_in(shape,m,k,lo,hi,mut out) }
+        return
+    }
+    let cursor:u64 = 0
+    while cursor < shape.tree.len() {
+        let node = shape.tree[cursor]
+        if !touches_node(node,m,lo,hi) { cursor = node.end; continue }
+        cursor += 1
+        for j in 0..node.count { face_in(shape,m,node.ids[j].to_u64(),lo,hi,mut out) }
+    }
+}
+
+priv fn face_in(shape:Shape,m:be.core.Float4x4,k:u64,lo:be.core.Vec3,hi:be.core.Vec3,mut out:Vec<[be.core.Vec3;3]>) {
+    let a = m.transform(shape.points[shape.indices[k*3]])
+    let b = m.transform(shape.points[shape.indices[k*3+1]])
+    let c = m.transform(shape.points[shape.indices[k*3+2]])
+    let low = a.min(b).min(c)
+    let high = a.max(b).max(c)
+    if low.x > hi.x || low.y > hi.y || low.z > hi.z || high.x < lo.x || high.y < lo.y || high.z < lo.z { return }
+    out.push([a,b,c])
+}
+
+priv fn contact_fixture(n:u64) -> Shape {
+    let points:Vec<be.core.Vec3> = []
+    let indices:Vec<u64> = []
+    for i in 0..n {
+        // Reverse alternate rows so the input order is independent of traversal.
+        let x = (if i/16%2 == 0 { i%16 } else { 15-i%16 }).to_f32()*3.0
+        let y = (i/16).to_f32()*3.0
+        points.push(be.core.Vec3.new(x-1.0,y-1.0,0.0))
+        points.push(be.core.Vec3.new(x+1.0,y-1.0,0.0))
+        points.push(be.core.Vec3.new(x,y+1.0,0.0))
+        for k in 0..3 { indices.push(i*3+k) }
+    }
+    Shape { points,indices,lo:be.core.Vec3.new(-1.0,-1.0,0.0),hi:be.core.Vec3.new(46.0,46.0,0.0) }
+}
+
+test "contact BVH skips distant triangles without reordering render indices" {
+    let shape = contact_fixture(256)
+    let order = shape.indices.clone()
+    build_contacts(mut shape)
+    let n = shape.tree.len()
+    build_contacts(mut shape)
+    assert shape.tree.len() == n && shape.tree[0].end == n && shape.indices == order
+    let tested:u64 = 0
+    let start = be.core.Vec3.new(0.0,0.0,-10.0)
+    let delta = be.core.Vec3.new(0.0,0.0,20.0)
+    let hit = shape_hit(shape,be.core.Float4x4.IDENTITY,start,delta,1.0,mut tested)
+    assert hit > 0.492 && hit < 0.493 && tested == 4
+    tested = 0
+    assert shape_hit(shape,be.core.Float4x4.IDENTITY,start,delta,0.3,mut tested) == 0.3
+    assert tested == 0
+}
+
+test "contact BVH agrees with exhaustive sweeps under shear, reflection and rotation" {
+    let brute = contact_fixture(249)
+    let fast = contact_fixture(249)
+    build_contacts(mut fast)
+    let matrix = be.core.Float4x4.trs_quat(be.core.Vec3.new(3.0,7.0,-1.0),
+        be.core.Quat.new(0.0,0.70710678,0.0,0.70710678),be.core.Vec3.new(-1.8,0.75,1.25))
+    matrix.c1.z += 0.6
+    let hits:u64 = 0
+    for i in 0..256 {
+        let x = (i%16).to_f32()*3.0
+        let y = (i/16).to_f32()*3.0
+        let from = matrix.transform(be.core.Vec3.new(x,y,-12.0))
+        let to = matrix.transform(be.core.Vec3.new(x,y,12.0))
+        let tests:u64 = 0
+        let delta = to.sub(from)
+        let got = shape_hit(fast,matrix,from,delta,1.0,mut tests)
+        let want = shape_hit(brute,matrix,from,delta,1.0,mut tests)
+        assert got == want
+        if got < 1.0 { hits += 1 }
+        let back = from.sub(to)
+        assert shape_hit(fast,matrix,to,back,1.0,mut tests) == shape_hit(brute,matrix,to,back,1.0,mut tests)
+    }
+    assert hits == 249
+}
+
+test "contact BVH keeps the closest edge hit across coincident faces" {
+    let shape = contact_fixture(1)
+    shape.hi.z = 8.0
+    // Layers at z=0 and z=8. A reverse sweep visits the distant layer first.
+    for i in 0..3 { shape.points.push(shape.points[i].add(be.core.Vec3.new(0.0,0.0,8.0))) }
+    for i in 0..31 {
+        let base:u64 = if i%2 == 0 { 3 } else { 0 }
+        for j in 0..3 { shape.indices.push(base+j) }
+    }
+    let start = be.core.Vec3.new(0.0,-1.10,10.0)
+    let delta = be.core.Vec3.new(0.0,0.0,-20.0)
+    let tests:u64 = 0
+    let want = shape_hit(shape,be.core.Float4x4.IDENTITY,start,delta,1.0,mut tests)
+    build_contacts(mut shape)
+    let got = shape_hit(shape,be.core.Float4x4.IDENTITY,start,delta,1.0,mut tests)
+    assert got == want && got > 0.094 && got < 0.095
+}

@@ -1,0 +1,60 @@
+namespace forest.unity
+
+// Every saved property of a Unity 5.6 player Material (class 21), by name. Same layout as `surface_material`.
+pub struct Patch { pub ref:Link, pub scale:[f32;2], pub offset:[f32;2] }
+pub struct Sheet { pub keywords:Vec<str>, pub textures:Map<str,Patch>, pub floats:Map<str,f32>, pub colors:Map<str,[f32;4]> }
+
+pub fn material_sheet(b:[u8],entry:Entry) -> Sheet fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if b.len() < 20 || b[16] > 1 || entry.class_id != 21 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16] == 1 }
+    aligned_text(b,mut c)?
+    advance(mut c,12)? // shader
+    let out = Sheet { keywords:aligned_text(b,mut c)?.split(" "),textures:Map.new(),floats:Map.new(),colors:Map.new() }
+    advance(mut c,12)? // lightmap flags, padded instancing flag, render queue
+    for i in 0..material_count(b,mut c,8)? {
+        aligned_text(b,mut c)?
+        aligned_text(b,mut c)?
+    }
+    for i in 0..material_count(b,mut c,4)? { aligned_text(b,mut c)? }
+    for i in 0..material_count(b,mut c,32)? {
+        let key = aligned_text(b,mut c)?
+        let ref = link(b,mut c)?
+        let v = vector(b,mut c,4)?
+        out.textures.insert(key,Patch { ref,scale:[v[0].to_f32(),v[1].to_f32()],offset:[v[2].to_f32(),v[3].to_f32()] })
+    }
+    for i in 0..material_count(b,mut c,8)? {
+        let key = aligned_text(b,mut c)?
+        out.floats.insert(key,vector(b,mut c,1)?[0].to_f32())
+    }
+    for i in 0..material_count(b,mut c,20)? {
+        let key = aligned_text(b,mut c)?
+        let v = vector(b,mut c,4)?
+        out.colors.insert(key,[v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()])
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+
+test "a sheet keeps every property and refuses a short object" {
+    let b:[u8;120] = [0;120]
+    let entry = Entry { class_id:21,offset:20,size:100,name:"9",flags:0 }
+    b[36] = 3 // keywords
+    b[40] = "A B".byte(0); b[41] = ' '; b[42] = "B".byte(0)
+    b[68] = 1 // one number
+    b[72] = 2
+    b[76] = "_x".byte(0); b[77] = "_x".byte(1)
+    b[83] = 64
+    b[84] = 1 // one colour
+    b[88] = 2
+    b[92] = "_y".byte(0); b[93] = "_y".byte(1)
+    b[110] = 128; b[111] = 63
+    entry.size = 92
+    let s = material_sheet(b,entry)?
+    assert s.keywords == ["A","B"] && s.textures.len() == 0
+    assert s.floats.lookup("_x") == .Some(2.0f32)
+    let .Some(y) = s.colors.get_view("_y") else { fail std.Malformed { at:0 } }
+    assert y[3] == 1.0 && y[0] == 0.0
+    entry.size = 91
+    assert (try material_sheet(b,entry)).is_err()
+}

@@ -1,0 +1,36 @@
+namespace forest.host
+
+// The mix as a WAV file, for FOREST_SOUND=file:PATH.wav: 16 bits, both ears, 48 kHz.
+
+/// The 44 bytes before `frames` frames (RIFF/WAVE, format 1).
+pub fn wav_head(frames:u64) -> Vec<u8> {
+    let size = std.num.min(frames*4,4294967295-36)
+    let out:Vec<u8> = []
+    for c in b"RIFF" { out.push(c) }
+    push_little(mut out,size+36,4)
+    for c in b"WAVEfmt " { out.push(c) }
+    for (v,n) in [(16u64,4u64),(1,2),(2,2),(MIX_RATE,4),(MIX_RATE*4,4),(4,2),(16,2)] { push_little(mut out,v,n) }
+    for c in b"data" { out.push(c) }
+    push_little(mut out,size,4)
+    out
+}
+
+fn push_little(mut out:Vec<u8>,v:u64,n:u64) { for i in 0..n { out.push(((v >> (8*i)) & 255).to_u8()) } }
+
+/// The mix as the device and the file take it.
+pub fn sound_bytes(mix:[f32],mut out:Vec<u8>) {
+    out.clear()
+    for x in mix {
+        let v = (std.f32.round(std.f32.clamp(x,-1.0,1.0)*32767.0)+65536.0).to_u64()
+        out.push((v & 255).to_u8())
+        out.push(((v >> 8) & 255).to_u8())
+    }
+}
+
+test "a WAV head and its samples" {
+    let h = wav_head(10)
+    assert h.len() == 44 && std.bytes.load_u32_le(h,4) == 76 && std.bytes.load_u32_le(h,24) == 48000 && std.bytes.load_u32_le(h,40) == 40
+    let b:Vec<u8> = []
+    sound_bytes([1.0,-1.0,0.0,7.0],mut b)
+    assert b.len() == 8 && b[0] == 255 && b[1] == 127 && b[2] == 1 && b[3] == 128 && b[4] == 0 && b[6] == 255 && b[7] == 127
+}

@@ -1,0 +1,32 @@
+namespace forest.rules
+
+// What the passing days bring to the story: the man in red on his yacht (redmanSpawner). Only the rules: the figure
+// itself isn't made yet.
+
+/// The day on which he can be seen next, and where he then stands.
+@derive(Copy, Eq, std.Json)
+pub struct Redman { pub day:u64 }
+
+// Metres to the yacht between which he comes, those at which he goes, and the seconds he stays.
+const RED_FROM:f32 = 150.0
+const RED_TO:f32 = 390.0
+const RED_TOO_NEAR:f32 = 145.0
+const RED_TOO_FAR:f32 = 440.0
+const RED_STAYS:f32 = 100.0
+
+/// Never in a game with others. The original also wants the player to look about that way; how exactly isn't known here.
+pub fn redman_comes(t:Tale,day:u64,away:f32,shared:bool) -> bool { !shared && day == t.redman.day && away > RED_FROM && away < RED_TO }
+
+pub fn redman_goes(away:f32,stood:f32) -> bool { away < RED_TOO_NEAR || away > RED_TOO_FAR || stood > RED_STAYS }
+
+/// He's gone: one to three days until the next time. `dice` is any number. The caller then publishes STORY_REDMAN.
+pub fn redman_gone(mut t:Tale,day:u64,dice:u64) { t.redman.day = day+1+dice%3 }
+
+test "the man in red stands on the yacht from afar, on his day" {
+    let t = new_tale(1)
+    assert redman_comes(t,1,200.0,false) && !redman_comes(t,1,200.0,true) && !redman_comes(t,2,200.0,false)
+    assert !redman_comes(t,1,150.0,false) && !redman_comes(t,1,390.0,false)
+    assert !redman_goes(150.0,5.0) && redman_goes(144.0,5.0) && redman_goes(441.0,5.0) && redman_goes(200.0,100.5)
+    for dice in 0..6 { redman_gone(mut t,4,dice); assert t.redman.day >= 5 && t.redman.day <= 7 }
+    assert t.redman.day == 7
+}

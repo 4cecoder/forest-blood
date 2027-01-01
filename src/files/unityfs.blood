@@ -1,0 +1,95 @@
+namespace forest.unity
+
+fn run_length(b: [u8], mut c: Cursor, base: u64) -> u64 fails { std.Malformed } {
+    let n = base
+    if base == 15 {
+        loop {
+            let extra = number(b, mut c, 1)?
+            n += extra
+            if extra < 255 { break }
+        }
+    }
+    n
+}
+
+// Each raw LZ4 block has its own history. A match may overlap its destination.
+fn expand_block(b: [u8], codec: u64, size: u64, mut dst: Vec<u8>) fails { std.Malformed } {
+    let start = dst.len()
+    check_range(start, size, 268435456)?
+    let end = start + size
+    if codec == 0 {
+        if b.len() != size { fail std.Malformed { at: start } }
+        for x in b { dst.push(x) }
+        return
+    }
+    if codec == 1 { expand_lzma(b, size, mut dst)?; return }
+    if codec != 2 && codec != 3 { fail std.Malformed { at: start } }
+    let c = Cursor { pos: 0, end: b.len(), be: false }
+    while c.pos < c.end {
+        let token = number(b, mut c, 1)?
+        let literals = run_length(b, mut c, token / 16)?
+        check_range(dst.len(), literals, end)?
+        let p = advance(mut c, literals)?
+        for x in b[p..c.pos] { dst.push(x) }
+        if c.pos == c.end && dst.len() == end { return }
+        let distance = number(b, mut c, 2)?
+        if distance == 0 || distance > dst.len() - start { fail std.Malformed { at: c.pos } }
+        let count = run_length(b, mut c, token % 16)? + 4
+        check_range(dst.len(), count, end)?
+        for i in 0..count {
+            let x = dst[dst.len() - distance]
+            dst.push(x)
+        }
+    }
+    fail std.Malformed { at: c.pos }
+}
+
+pub struct Bundle { pub directory: Directory, pub data: Vec<u8> }
+
+pub fn unityfs(b: [u8]) -> Bundle fails { std.Malformed } {
+    let c = Cursor { pos: 0, end: b.len(), be: true }
+    if terminated(b, mut c)? != "UnityFS" { fail std.Malformed { at: 0 } }
+    let version = number(b, mut c, 4)?
+    if version < 6 || version > 8 { fail std.Malformed { at: 8 } }
+    let _player = terminated(b, mut c)?
+    let engine = terminated(b, mut c)?
+    if number(b, mut c, 8)? != b.len() { fail std.Malformed { at: c.pos } }
+    let packed = number(b, mut c, 4)?
+    let unpacked = number(b, mut c, 4)?
+    let flags = number(b, mut c, 4)?
+    if flags >= 1024 || flags & 64 == 0 || unpacked > 33554432 { fail std.Malformed { at: c.pos } }
+    if version >= 7 { advance(mut c, (16 - c.pos % 16) % 16)? }
+    check_range(c.pos, packed, c.end)?
+    let info = c.pos
+    if flags & 128 != 0 {
+        c.end -= packed
+        info = c.end
+    } else { c.pos += packed }
+    if flags & 512 != 0 { advance(mut c, (16 - c.pos % 16) % 16)? }
+    let table = Vec.new<u8>()
+    expand_block(b[info..info+packed], flags & 63, unpacked, mut table)?
+    let t = Cursor { pos: 16, end: unpacked, be: true }
+    let blocks = number(table, mut t, 4)?
+    let data = Vec.new<u8>()
+    for i in 0..blocks {
+        let raw = number(table, mut t, 4)?
+        let stored = number(table, mut t, 4)?
+        let mode = number(table, mut t, 2)?
+        if mode >= 128 { fail std.Malformed { at: t.pos } }
+        let p = advance(mut c, stored)?
+        expand_block(b[p..c.pos], mode & 63, raw, mut data)?
+    }
+    let nodes = number(table, mut t, 4)?
+    if nodes > 250000 { fail std.Malformed { at: t.pos } }
+    let entries = Vec.new<Entry>()
+    for i in 0..nodes {
+        let offset = number(table, mut t, 8)?
+        let size = number(table, mut t, 8)?
+        let bits = number(table, mut t, 4)?
+        let name = terminated(table, mut t)?
+        check_range(offset, size, data.len())?
+        entries.push(Entry { name, offset, size, flags: bits, class_id: 0 })
+    }
+    if t.pos != t.end || c.pos != c.end { fail std.Malformed { at: c.pos } }
+    Bundle { directory: Directory { format: "UnityFS", version, engine, entries }, data }
+}

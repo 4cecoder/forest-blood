@@ -1,0 +1,270 @@
+namespace forest.host
+
+// Geometry is immutable in mesh space. Only the instance record varies per owner.
+struct Shape {
+    tree:Vec<ContactNode> = [],
+    slot:Vec<u64> = [],
+    points:Vec<be.core.Vec3>, indices:Vec<u64>, lo:be.core.Vec3, hi:be.core.Vec3
+}
+@derive(Copy)
+struct Bounds { center:be.core.Vec3, radius:f32 }
+struct Instance { owner:str = "", colors:Vec<be.core.Vec3> = [], mesh:u64, matrix:be.core.Float4x4, bound:Bounds }
+@derive(Copy,std.Json)
+struct Exclusions { inactive:u64 = 0, missing_owner:u64 = 0, no_renderer:u64 = 0, disabled:u64 = 0, null_mesh:u64 = 0, unresolved:u64 = 0, invalid_bounds:u64 = 0 }
+struct Gallery {
+    excluded:Exclusions = Exclusions {},
+    shapes:Vec<Shape>, items:Vec<Instance>, surfaces:Vec<Instance>, colored:u64 = 0, hidden:u64, unresolved:u64, focus:u64, filters:u64
+}
+
+fn make_shape(g:forest.unity.Geometry) -> Option<Shape> {
+    let indices:Vec<u64> = []
+    let slot:Vec<u64> = []
+    for k in 0..g.sections.len() {
+        let s = g.sections[k]
+        if s.topology != 0 { continue }
+        if s.count%3 != 0 || s.first+s.count > g.indices.len() || s.count > 12000000-indices.len() { return .None }
+        for tri in 0..s.count/3 { slot.push(k) }
+        for j in s.first..s.first+s.count {
+            if g.indices[j] >= g.positions.len() { return .None }
+            indices.push(g.indices[j])
+        }
+    }
+    if indices.is_empty() { return .None }
+    let points:Vec<be.core.Vec3> = []
+    for p in g.positions {
+        if p.len() != 3 { return .None }
+        let v = xyz(p)
+        if !v.lengthsq().is_finite() { return .None }
+        points.push(v)
+    }
+    let lo = points[indices[0]]
+    let hi = lo
+    for i in indices {
+        lo = lo.min(points[i])
+        hi = hi.max(points[i])
+    }
+    .Some(Shape { points,indices,lo,hi,slot })
+}
+
+fn world_bounds(shape:Shape,m:be.core.Float4x4) -> Bounds {
+    let center = m.transform(shape.lo.add(shape.hi).scale(0.5))
+    let half = shape.hi.sub(shape.lo).scale(0.5)
+    // Check opposite corner pairs, including shear from nonuniform parent scale.
+    let radius:f32 = 0.0
+    for k in 0..4 {
+        let x = if k%2 == 0 { half.x } else { -half.x }
+        let y = if k < 2 { half.y } else { -half.y }
+        radius = be.core.max(radius,m.rotate(be.core.Vec3.new(x,y,half.z)).length())
+    }
+    Bounds { center,radius }
+}
+
+pub struct NoVisibleGeometry { pub filters:u64 }
+
+fn gallery(scene:forest.unity.Scene,meshes:Map<str,forest.unity.Geometry>,owners:Map<str,u64>,
+           live:Vec<bool>,matrices:Vec<be.core.Float4x4>,obstacles:forest.unity.MeshObstacles,flags:Map<str,bool>,palette:Map<str,Vec<be.core.Vec3>>) -> Gallery fails { NoVisibleGeometry } {
+    let shapes:Vec<Shape> = []
+    let items:Vec<Instance> = []
+    let slots = Map.new<str,u64>()
+    let focus:u64 = 0
+    let best:u64 = 0
+    let colored:u64 = 0
+    let surfaces:Vec<Instance> = []
+    let hidden:u64 = 0
+    let excluded = Exclusions {}
+    let unresolved:u64 = 0
+    for k in 0..scene.filters.len()+obstacles.surfaces.len() {
+        let solid = k >= scene.filters.len()
+        let f = if solid { obstacles.surfaces[k-scene.filters.len()] } else { scene.filters[k] }
+        if f.owner.file != 0 { if !solid { excluded.missing_owner += 1 }; continue }
+        let .Some(i) = owners.lookup(f.owner.path) else { if !solid { excluded.missing_owner += 1 }; continue }
+        if !live[i] { if !solid { excluded.inactive += 1 }; continue }
+        if !solid {
+            let .Some(enabled) = flags.lookup(f.owner.path) else { hidden += 1; excluded.no_renderer += 1; continue }
+            if !enabled { hidden += 1; excluded.disabled += 1; continue }
+            if f.mesh.path == "0" { excluded.null_mesh += 1; continue }
+        }
+        let key = "${f.mesh.file}/${f.mesh.path}"
+        if !slots.contains(key) {
+            let .Some(g) = meshes.get_view(key) else { if solid { unresolved += 1 } else { excluded.unresolved += 1 }; continue }
+            let .Some(shape) = make_shape(g) else { if solid { unresolved += 1 } else { excluded.unresolved += 1 }; continue }
+            slots.insert(key.clone(),shapes.len())
+            shapes.push(shape)
+        }
+        let .Some(mesh) = slots.lookup(key) else { continue }
+        let bound = world_bounds(shapes[mesh],matrices[i])
+        if !bound.radius.is_finite() || !bound.center.lengthsq().is_finite() || bound.radius < 0.0001 { if !solid { excluded.invalid_bounds += 1 }; continue }
+        if solid { if shapes[mesh].tree.is_empty() { build_contacts(mut shapes[mesh]) }; surfaces.push(Instance { mesh,matrix:matrices[i],bound }); continue }
+        let score = shapes[mesh].indices.len()
+        if score > best { best = score; focus = items.len() }
+        let colors = palette.lookup(f.owner.path) ?? []
+        for rgb in colors { if rgb.x >= 0.0 { colored += 1; break } }
+        items.push(Instance { mesh,matrix:matrices[i],bound,colors,owner:f.owner.path.clone() })
+    }
+    if items.is_empty() { fail NoVisibleGeometry { filters:scene.filters.len() } }
+    Gallery { shapes,items,surfaces,excluded,colored,hidden,unresolved,focus,filters:scene.filters.len() }
+}
+
+@derive(Copy)
+/// `zoom` is 1 over the tangent of half the angle seen from top to bottom: 1.6 shows 64 degrees.
+struct Eye { pos:be.core.Vec3, yaw:f32, pitch:f32, step:f32, near:f32, zoom:f32 = 1.6 }
+@derive(Copy)
+struct Basis { right:be.core.Vec3, up:be.core.Vec3, forward:be.core.Vec3 }
+
+fn axes(eye:Eye) -> Basis {
+    let c = be.core.cos(eye.yaw)
+    let s = be.core.sin(eye.yaw)
+    let cp = be.core.cos(eye.pitch)
+    let sp = be.core.sin(eye.pitch)
+    let right = be.core.Vec3.new(c,0.0,-s)
+    let forward = be.core.Vec3.new(s*cp,sp,c*cp)
+    Basis { right,forward,up:forward.cross(right) }
+}
+
+fn focus_on(b:Bounds) -> Eye {
+    let e = Eye { pos:b.center,yaw:0.52,pitch:-0.32,
+        step:be.core.clamp(b.radius*0.025,0.01,1.0),near:be.core.clamp(b.radius*0.002,0.00001,0.1) }
+    e.pos = b.center.sub(axes(e).forward.scale(b.radius*2.2))
+    e
+}
+
+fn visible(b:Bounds,e:Eye,dirs:Basis,aspect:f32) -> bool {
+    let d = b.center.sub(e.pos)
+    let z = d.dot(dirs.forward)
+    let w = aspect/e.zoom
+    let h = 1.0/e.zoom
+    z+b.radius >= e.near &&
+        be.core.abs(d.dot(dirs.right)) <= z*w+b.radius*std.f32.sqrt(1.0+w*w) &&
+        be.core.abs(d.dot(dirs.up)) <= z*h+b.radius*1.18*std.f32.sqrt((1.0+h*h)/1.390625)
+}
+
+@derive(Copy)
+struct LensPoint { x:f32,y:f32,w:f32,fx:i32,fy:i32,code:u8 }
+fn lens(p:be.core.Vec3,e:Eye,dirs:Basis,hw:f32,hh:f32) -> LensPoint {
+    let d = p.sub(e.pos)
+    let w = d.dot(dirs.forward)
+    let x = d.dot(dirs.right)*e.zoom*hh/hw
+    let y = -d.dot(dirs.up)*e.zoom
+    let code:u8 = 0
+    if w < e.near { code |= 16 }
+    if x < -w { code |= 1 }
+    if x > w { code |= 2 }
+    if y < -w { code |= 4 }
+    if y > w { code |= 8 }
+    let fx:i32 = 0
+    let fy:i32 = 0
+    if code == 0 {
+        let inv = 1.0/w
+        fx = be.raster.fixed_from_f32(hw+(x*inv)*hw)
+        fy = be.raster.fixed_from_f32(hh+(y*inv)*hh)
+    }
+    LensPoint { x,y,w,fx,fy,code }
+}
+
+fn vertex(p:LensPoint,near:f32) -> be.raster.ClipVertex {
+    be.raster.ClipVertex { x:p.x,y:p.y,z:p.w-near,w:p.w,var:[] }
+}
+
+struct DrawCount { skipped:u64 = 0, visible:u64 = 0, triangles:u64 = 0, submitted:u64 = 0 }
+fn paint(mut target:be.raster.Target,g:Gallery,e:Eye) -> DrawCount {
+    // Triangle budget: draw in visibility-priority order, cap at 24,000 triangles.
+    paint_detail(mut target,g,e,true,g.focus)
+}
+
+fn paint_detail(mut target:be.raster.Target,g:Gallery,e:Eye,quick:bool,focus:u64) -> DrawCount {
+    target.clear(0xff211811,1.0)
+    let dirs = axes(e)
+    let hw = target.w.to_f32()*0.5
+    let hh = target.h.to_f32()*0.5
+    let projected:Vec<LensPoint> = []
+    let count = DrawCount {}
+    let uni:Vec<f32> = [0.0]
+    let order = visibility_order(g,e,dirs,hw/hh,quick,focus)
+    for id in order {
+        let item = g.items[id]
+        count.visible += 1
+        let shape = g.shapes[item.mesh]
+        if quick && count.triangles > 0 && count.triangles + shape.indices.len()/3 > 24000 { count.skipped += 1; continue }
+        projected.clear()
+        for p in shape.points {
+            projected.push(lens(item.matrix.transform(p),e,dirs,hw,hh))
+        }
+        count.triangles += shape.indices.len()/3
+        for i in 0..shape.indices.len()/3 {
+            let ia = shape.indices[i*3]
+            let ib = shape.indices[i*3+1]
+            let ic = shape.indices[i*3+2]
+            let a = projected[ia]
+            let b = projected[ib]
+            let c = projected[ic]
+            if (a.code & b.code & c.code) != 0 { continue }
+            if (a.code | b.code | c.code) == 0 &&
+                !sample_candidate(a,b,c) { continue }
+            let ab = item.matrix.rotate(shape.points[ib].sub(shape.points[ia]))
+            let ac = item.matrix.rotate(shape.points[ic].sub(shape.points[ia]))
+            let n = ab.cross(ac)
+            let sun = be.core.Vec3.new(0.38,0.82,-0.43)
+            uni[0] = 0.18+0.8*be.core.abs(n.dot(sun))/be.core.max(n.length(),0.000000000001)
+            count.submitted += 1
+            let tint = if i < shape.slot.len() && shape.slot[i] < item.colors.len() { item.colors[shape.slot[i]] } else { be.core.Vec3.splat(-1.0) }
+            tinted(mut target,a,b,c,e.near,uni,tint)
+        }
+    }
+    count
+}
+
+// An axis-aligned overlap is usually a false positive for a very small
+// triangle. Apply the same winding and sample rules as the final rasterizer.
+fn sample_candidate(a:LensPoint,b:LensPoint,c:LensPoint) -> bool {
+    let x0 = (std.num.min(a.fx,std.num.min(b.fx,c.fx))+127)/256
+    let x1 = (std.num.max(a.fx,std.num.max(b.fx,c.fx))+128)/256
+    if x0 >= x1 { return false }
+    let y0 = (std.num.min(a.fy,std.num.min(b.fy,c.fy))+127)/256
+    let y1 = (std.num.max(a.fy,std.num.max(b.fy,c.fy))+128)/256
+    if y0 >= y1 { return false }
+    if x1-x0 > 2 || y1-y0 > 2 { return true }
+    let det = (b.fx-a.fx).to_i64()*(c.fy-a.fy).to_i64()-(c.fx-a.fx).to_i64()*(b.fy-a.fy).to_i64()
+    if det == 0 { return false }
+    let edges = if det > 0 { be.raster.Edges.from_points(a.fx,a.fy,c.fx,c.fy,b.fx,b.fy) }
+        else { be.raster.Edges.from_points(a.fx,a.fy,b.fx,b.fy,c.fx,c.fy) }
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            if edges.inside(x,y,128,128) { return true }
+            x += 1
+        }
+        y += 1
+    }
+    false
+}
+
+test "subpixel candidate uses winding and exact center coverage" {
+    let a = LensPoint { x:0.0,y:0.0,w:1.0,fx:0,fy:0,code:0 }
+    let b = a
+    let c = a
+    b.fx = 140
+    c.fy = 140
+    assert !sample_candidate(a,b,c)
+    b.fx = 280
+    c.fy = 280
+    assert sample_candidate(a,b,c) && sample_candidate(c,b,a)
+}
+
+fn visibility_order(g:Gallery,e:Eye,dirs:Basis,aspect:f32,quick:bool,focus:u64) -> Vec<u64> {
+    let order:Vec<u64> = []
+    for i in 0..g.items.len() {
+        let b = g.items[i].bound
+        if !visible(b,e,dirs,aspect) { continue }
+        if !quick { order.push(i); continue }
+        // Preserve the selected object, then prefer large projected bounds.
+        let ratio = b.center.sub(e.pos).length()/b.radius
+        let priority = if i == focus { 0 } else { 1+be.core.clamp(ratio*1024.0,0.0,1000000000.0).to_u64() }
+        order.push((priority << 32) | i)
+    }
+    if quick {
+        order.sort_u64()
+        for i in 0..order.len() { order[i] = order[i] & 0xffffffff }
+    }
+    order
+}

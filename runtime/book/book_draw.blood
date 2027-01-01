@@ -1,0 +1,322 @@
+namespace forest.host
+
+// Drawing the book: its page and bookmarks as solid, lit things, then everything that lies flat on the page over them.
+
+/// A bookmark's state: how far it has slid out from its holder, and how much it's lit up, both 0 to 1.
+@derive(Copy, Eq)
+pub struct TabState { pub out:f32 = 0.0, pub lit:f32 = 0.0 }
+
+/// A flat triangle of a picture, laid over the page. `tint` is in linear light.
+@derive(Copy)
+pub struct Stain { pub at:[be.core.Vec3;3], pub u:[f32;3], pub v:[f32;3], pub picture:u32, pub tint:be.core.Vec3, pub alpha:f32 }
+
+/// A picture of the book in a window, over the game's own. `who` says whose view each dot is; `near` is one over how far a
+/// loose paper is there, and 0 where there is none.
+pub struct BookFrame { pub w:u64 = 0, pub h:u64 = 0, pub px:Vec<u32> = [], pub who:Vec<u32> = [], pub near:Vec<f32> = [] }
+
+// How much nearer a paper must be to hide a line or a picture: what's written on it lies a hair above it. A guess.
+const PAPER_HAIR:f32 = 1.0003
+
+// A small bookmark that's all the way in would only flicker against its holder.
+fn seen_tab(b:BookScene,k:u64,leaf:u32,tabs:Vec<TabState>) -> bool { b.taps[k].tab && part_shown(b.parts,b.taps[k].part) && (b.taps[k].holder == NOWHERE || tabs[k].out > 0.02) && !(b.taps[k].index && b.leaves[leaf.to_u64()].name == "Index") }
+
+// How bright paper comes out. A guess: the original's own exposure follows the whole picture of the game.
+const BOOK_GAIN:f32 = 5.0
+
+// From light to what the screen shows, in 256ths.
+fn book_curve() -> Vec<u32> {
+    let white = 1.0/mat_film(5.3)
+    let out = Vec.with_capacity<u32>(4097)
+    for i in 0..4097 { out.push((be.core.pow(be.core.saturate(mat_film(i.to_f32()/256.0*white)*white),0.4545)*255.0+0.5).to_u32()) }
+    out
+}
+
+/// Draw a page and the bookmarks, without what lies flat on them, over `behind`.
+pub fn draw_book(mut b:BookScene,leaf:u32,tabs:Vec<TabState>,w:u64,h:u64,behind:Vec<u32>) -> BookFrame needs { std.sys.Fs,std.tasks.Tasks } {
+    let show:Vec<Showing> = [Showing { view:leaf }]
+    if !b.leaves[leaf.to_u64()].hand { show.push(Showing { view:EVERY }) }
+    for k in 0..b.taps.len() { if !b.leaves[leaf.to_u64()].hand && seen_tab(b,k,leaf,tabs) { show.push(Showing { view:PAGE_VIEWS+k.to_u32() }) } }
+    for k in 0..b.parts.len() { if (b.parts[k].leaf == leaf || b.parts[k].leaf == EVERY) && part_shown(b.parts,k.to_u32()) { show.push(Showing { view:PART_VIEWS+k.to_u32() }) } }
+    let world = mat_gather(mut b.m,show)
+    for s in world.spans {
+        let p = b.m.pieces[s.piece.to_u64()]
+        if p.view < PAGE_VIEWS || p.view >= PART_VIEWS { continue }
+        let k = (p.view-PAGE_VIEWS).to_u64()
+        let back = b.taps[k].shift.scale(tabs[k].out-1.0)
+        let .Some(g) = b.m.shapes.get_view(p.mesh) else { continue }
+        for i in s.base.to_u64()..s.base.to_u64()+g.positions.len() { world.nails[i].p = world.nails[i].p.add(back) }
+    }
+    // A lit bookmark has its own brighter colour.
+    let own = Map.new<u32,u32>()
+    for t in mut world.tiles {
+        if t.view < PAGE_VIEWS || t.view >= PART_VIEWS || tabs[(t.view-PAGE_VIEWS).to_u64()].lit <= 0.0 { continue }
+        if !own.contains(t.view) {
+            let s = world.sheens[t.sheen.to_u64()]
+            s.color = s.color.add(be.core.Vec3.splat(1.0).sub(s.color).scale(tabs[(t.view-PAGE_VIEWS).to_u64()].lit))
+            own.insert(t.view,world.sheens.len().to_u32())
+            world.sheens.push(s)
+        }
+        t.sheen = own.lookup(t.view) ?? t.sheen
+    }
+    let eye = b.m.wide
+    let zoom = h.to_f32()*0.5/eye.tangent
+    let hits = nearest_hits(b.m,world,joined(world,eye,w,h,false),w,h)
+    // No shadows: a place this far off the map counts as sunlit.
+    let from = MatAim { eye:be.core.Vec3.splat(1.0e6),right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:b.m.sun,tangent:1.0 }
+    let none:Vec<MatHit> = []
+    let curve = book_curve()
+    let px = if behind.len() == w*h { behind.clone() } else { Vec.filled<u32>(w*h,0xff000000) }
+    let scene:view MatScene = b.m
+    std.tasks.par_for_chunks_mut(mut px,w*8,{ strip,mut out =>
+        for k in 0..out.len() {
+            let hit = hits[strip*w*8+k]
+            if hit.id == BLANK { continue }
+            let c = lit_point(scene,world,hit,none,from,eye.eye,zoom).scale(BOOK_GAIN*256.0)
+            out[k] = 0xff000000 | curve[be.core.clamp(c.x,0.0,4096.0).to_u64()] | (curve[be.core.clamp(c.y,0.0,4096.0).to_u64()] << 8) | (curve[be.core.clamp(c.z,0.0,4096.0).to_u64()] << 16)
+        }
+    })
+    let who = Vec.with_capacity<u32>(w*h)
+    let near = Vec.with_capacity<f32>(w*h)
+    for hit in hits {
+        let view = if hit.id == BLANK { NOWHERE } else { world.tiles[hit.id.to_u64()].view }
+        who.push(view)
+        near.push(if view != NOWHERE && view >= PART_VIEWS { hit.near } else { 0.0 })
+    }
+    BookFrame { w,h,px,who,near }
+}
+
+// Blueprints light up in the colour that their script keeps; what stands on a link keeps its material's.
+fn sheet_stains(mut b:BookScene,k:u64,p:forest.rules.Vitals,mut out:Vec<Stain>) needs { std.sys.Fs,std.tasks.Tasks } {
+    let coat_id = b.sheets[k].coat
+    let mesh = b.sheets[k].mesh
+    let .Ok(c) = (try forest.unity.coat(grab(b.m.store,coat_id))) else { return }
+    let .Some(r) = c.textures.lookup("_MainTex") else { return }
+    load_pictures(mut b.m,[r.id])
+    if !b.m.shapes.contains(mesh) {
+        let .Ok(g) = (try forest.unity.one_mesh(grab(b.m.store,mesh))) else { return }
+        b.m.shapes.insert(mesh,g)
+    }
+    let .Some(g) = b.m.shapes.get_view(mesh) else { return }
+    let picture = b.m.picture_of.lookup(r.id) ?? BLANK
+    if picture == BLANK || g.uv0.len() != g.positions.len() { return }
+    let place = b.sheets[k].place
+    let wide:f32 = 1.0
+    let rise = part_rise(b.parts,b.sheets[k].part)
+    if b.sheets[k].bar != NOWHERE {
+        let (_,v) = gauge_text(b.sheets[k].bar.to_u64(),p,"",b.gauges)
+        if v <= 0.0 { return }
+        wide = v
+        place = place.mul(be.core.Float4x4.trs_quat(be.core.Vec3.ZERO,be.core.Quat.new(0.0,0.0,0.0,1.0),be.core.Vec3.new(v,1.0,1.0))).mul(b.sheets[k].rest)
+    }
+    // Particle materials keep a tint at half strength. The lamps light paper about as much as such things shine.
+    let (tint,alpha) = if !c.scalars.contains("_Glossiness") && c.colors.get_view("_TintColor") is .Some(t) { (ink_light(t[0].to_f32(),t[1].to_f32(),t[2].to_f32()).scale(2.0),t[3].to_f32()*2.0) }
+        else if c.colors.get_view("_Color") is .Some(t) { (ink_light(t[0].to_f32(),t[1].to_f32(),t[2].to_f32()),t[3].to_f32()) }
+        else { (be.core.Vec3.splat(1.0),1.0f32) }
+    // A piece of armour has its own colour.
+    if b.sheets[k].nibble != NOWHERE {
+        let c = forest.rules.cloth(forest.rules.piece_shown(p,b.sheets[k].nibble.to_u64())).rgb
+        tint = ink_light(((c >> 16)&255).to_f32()/255.0,((c >> 8)&255).to_f32()/255.0,(c&255).to_f32()/255.0)
+    }
+    for i in 0..g.indices.len()/3 {
+        let s = Stain { at:[be.core.Vec3.ZERO;3],u:[0.0;3],v:[0.0;3],picture,tint,alpha:be.core.min(alpha,1.0) }
+        for j in 0..3 {
+            let n = g.indices[i*3+j]
+            s.at[j] = place.transform(xyz(g.positions[n])).add(rise)
+            // A bar shows only its share of the picture.
+            s.u[j] = g.uv0[n][0].to_f32()*c.tiling[0].to_f32()*wide+c.tiling[2].to_f32()
+            s.v[j] = g.uv0[n][1].to_f32()*c.tiling[1].to_f32()+c.tiling[3].to_f32()
+        }
+        out.push(s)
+    }
+}
+
+/// A colour from a file, as light.
+pub fn ink_light(r:f32,g:f32,b:f32) -> be.core.Vec3 { be.core.Vec3.new(linear(r),linear(g),linear(b)) }
+
+/// The pictures that lie on a page all the time.
+pub fn leaf_stains(mut b:BookScene,leaf:u32,p:forest.rules.Vitals) -> Vec<Stain> needs { std.sys.Fs,std.tasks.Tasks } {
+    let out:Vec<Stain> = []
+    for k in 0..b.sheets.len() {
+        let s = b.sheets[k]
+        if s.leaf != leaf || s.mark || !gauge_shown(s.gate,p) || !part_shown(b.parts,s.part) || (s.nibble != NOWHERE && forest.rules.piece_shown(p,s.nibble.to_u64()) == .None) { continue }
+        sheet_stains(mut b,k,p,mut out)
+    }
+    out
+}
+
+/// What lights up round a link or a blueprint under the mouse.
+pub fn mark_stains(mut b:BookScene,tap:u32) -> Vec<Stain> needs { std.sys.Fs,std.tasks.Tasks } {
+    let out:Vec<Stain> = []
+    if b.taps[tap.to_u64()].mark != NOWHERE { sheet_stains(mut b,b.taps[tap.to_u64()].mark.to_u64(),forest.rules.Vitals {},mut out) }
+    out
+}
+
+/// Keep a letter's shape as a white picture, to lay on a page. Sides must be powers of two.
+pub fn ink_picture(mut b:BookScene,side:u64,mask:Vec<u8>) -> u32 {
+    let px = Vec.with_capacity<u32>(mask.len())
+    for a in mask { px.push(0xffffff | (a.to_u32() << 24)) }
+    b.m.pictures.push(with_smaller(px,side,side))
+    (b.m.pictures.len()-1).to_u32()
+}
+
+/// Lay flat pictures over a finished frame, in their order. Where a loose paper is nearer it hides them: the original's text and
+/// pictures test depth. `near` is the frame's own.
+pub fn lay_stains(b:BookScene,mut px:Vec<u32>,near:Vec<f32>,w:u64,h:u64,stains:Vec<Stain>) {
+    let eye = b.m.wide
+    let zoom = h.to_f32()*0.5/eye.tangent
+    let curve = book_curve()
+    for s in stains {
+        let v:[MatSeen;3] = [MatSeen { x:0.0,y:0.0,z:0.0,s:0.0,t:0.0 };3]
+        let close = false
+        for k in 0..3 {
+            let d = s.at[k].sub(eye.eye)
+            v[k] = MatSeen { x:d.dot(eye.right),y:d.dot(eye.up),z:d.dot(eye.ahead),s:if k == 1 { 1.0 } else { 0.0 },t:if k == 2 { 1.0 } else { 0.0 } }
+            close = close || v[k].z < 0.05
+        }
+        if close { continue }
+        let f = flat(v[0],v[1],v[2],w.to_f32(),h.to_f32(),zoom,0,0)
+        let bx = f.x[1]-f.x[0]
+        let by = f.y[1]-f.y[0]
+        let cx = f.x[2]-f.x[0]
+        let cy = f.y[2]-f.y[0]
+        let area = bx*cy-cx*by
+        if be.core.abs(area) < 1.0e-6 { continue }
+        let x0 = be.core.max(be.core.min(f.x[0],be.core.min(f.x[1],f.x[2])),0.0).to_u64()
+        let x1 = be.core.clamp(be.core.ceil(be.core.max(f.x[0],be.core.max(f.x[1],f.x[2]))),0.0,w.to_f32()).to_u64()
+        let y0 = be.core.max(f.top,0.0).to_u64()
+        let y1 = be.core.clamp(be.core.ceil(f.low),0.0,h.to_f32()).to_u64()
+        let pic = b.m.pictures[s.picture.to_u64()]
+        let texels = std.f32.sqrt(be.core.abs(((s.u[1]-s.u[0])*(s.v[2]-s.v[0])-(s.u[2]-s.u[0])*(s.v[1]-s.v[0]))*(pic.w*pic.h).to_f32()/area))
+        let level:u64 = 0
+        while texels > 1.4 && level < 12 { texels *= 0.5; level += 1 }
+        // Triangles that share an edge run along it in opposite directions, so only one of them draws what lies right on it.
+        let owned:[bool;3] = [false;3]
+        for k in 0..3 {
+            let p = (k+1)%3
+            let q = (k+2)%3
+            let down = (f.y[q]-f.y[p])*area
+            owned[k] = down > 0.0 || (down == 0.0 && (f.x[q]-f.x[p])*area < 0.0)
+        }
+        let inv = 1.0/area
+        for y in y0..y1 {
+            let fy = y.to_f32()+0.5-f.y[0]
+            for x in x0..x1 {
+                let fx = x.to_f32()+0.5-f.x[0]
+                let wb = (fx*cy-fy*cx)*inv
+                let wc = (fy*bx-fx*by)*inv
+                let wa = 1.0-wb-wc
+                if wa < 0.0 || wb < 0.0 || wc < 0.0 || (wa == 0.0 && !owned[0]) || (wb == 0.0 && !owned[1]) || (wc == 0.0 && !owned[2]) { continue }
+                let here = wa*f.weight[0]+wb*f.weight[1]+wc*f.weight[2]
+                if near[y*w+x] > here*PAPER_HAIR { continue }
+                let weight = 1.0/here
+                let pa = wa*f.weight[0]*weight
+                let pb = wb*f.weight[1]*weight
+                let pc = wc*f.weight[2]*weight
+                let q = mat_sample(pic,pa*s.u[0]+pb*s.u[1]+pc*s.u[2],pa*s.v[0]+pb*s.v[1]+pc*s.v[2],level)
+                let k = q.w*s.alpha
+                if k <= 0.003 { continue }
+                let at = y*w+x
+                let old = px[at]
+                let mixed:u32 = 0xff000000
+                let c = squared(q).mul(s.tint).scale(BOOK_GAIN*256.0)
+                let over:[f32;3] = [curve[be.core.clamp(c.x,0.0,4096.0).to_u64()].to_f32(),curve[be.core.clamp(c.y,0.0,4096.0).to_u64()].to_f32(),curve[be.core.clamp(c.z,0.0,4096.0).to_u64()].to_f32()]
+                for j in 0..3u32 {
+                    let o = ((old >> (j*8)) & 255).to_f32()
+                    mixed = mixed | ((o+(over[j.to_u64()]-o)*k+0.5).to_u32() << (j*8))
+                }
+                px[at] = mixed
+            }
+        }
+    }
+}
+
+/// What the mouse is on: the nearest of what can be hit, bookmarks where they stand now.
+pub fn tap_at(b:BookScene,leaf:u32,tabs:Vec<TabState>,w:u64,h:u64,x:i32,y:i32) -> u32 {
+    let eye = b.m.wide
+    let zoom = h.to_f32()*0.5/eye.tangent
+    let ray = eye.ahead.add(eye.right.scale((x.to_f32()+0.5-w.to_f32()*0.5)/zoom)).add(eye.up.scale((h.to_f32()*0.5-y.to_f32()-0.5)/zoom))
+    let best = NOWHERE
+    let near:f32 = 1.0e9
+    for k in 0..b.taps.len() {
+        let t = b.taps[k]
+        if (t.leaf != leaf && t.leaf != EVERY) || (t.tab && !seen_tab(b,k,leaf,tabs)) { continue }
+        // A small bookmark that's still behind its holder can't be hit.
+        if t.holder != NOWHERE && tabs[k].out < 0.5 { continue }
+        let d = box_distance(t,eye.eye.sub(t.shift.scale(tabs[k].out-1.0)),ray)
+        if d < near { near = d; best = k.to_u32() }
+    }
+    best
+}
+
+fn box_distance(t:Tap,eye:be.core.Vec3,ray:be.core.Vec3) -> f32 {
+    let inside = t.place.inverse()
+    let o = inside.transform(eye).sub(t.middle)
+    let d = inside.rotate(ray)
+    let from:f32 = 0.0
+    let to:f32 = 1.0e9
+    for (p,v,half) in [(o.x,d.x,t.half.x),(o.y,d.y,t.half.y),(o.z,d.z,t.half.z)] {
+        let r = be.core.abs(half)+1.0e-5
+        if be.core.abs(v) < 1.0e-9 { if be.core.abs(p) > r { return 1.0e9 }; continue }
+        let a = (-r-p)/v
+        let c = (r-p)/v
+        from = be.core.max(from,be.core.min(a,c))
+        to = be.core.min(to,be.core.max(a,c))
+    }
+    if from <= to { from } else { 1.0e9 }
+}
+
+/// Where something that can be hit is on the screen: its middle.
+pub fn tap_spot(b:BookScene,tap:u32,w:u64,h:u64) -> (f32,f32) {
+    let eye = b.m.wide
+    let t = b.taps[tap.to_u64()]
+    let d = t.place.transform(t.middle).sub(eye.eye)
+    let k = h.to_f32()*0.5/eye.tangent/be.core.max(d.dot(eye.ahead),0.01)
+    (w.to_f32()*0.5+d.dot(eye.right)*k,h.to_f32()*0.5-d.dot(eye.up)*k)
+}
+
+/// What a blueprint is called: the building's name that stands nearest to it.
+pub fn blueprint_name(b:BookScene,tap:u32) -> str {
+    let t = b.taps[tap.to_u64()]
+    let here = t.place.transform(t.middle)
+    let best:f32 = 1.0e9
+    let out = ""
+    for l in b.lines {
+        if !l.names || l.leaf != t.leaf { continue }
+        let d = l.place.transform(be.core.Vec3.ZERO).sub(here).length()
+        if d < best { best = d; out = l.text.replace("\n"," ") }
+    }
+    out
+}
+
+test "a ray hits a box where it stands, however thin" {
+    let t = Tap { leaf:0,touch:Touch.Build { kind:1 },tab:false,index:false,way:0,mark:NOWHERE,holder:NOWHERE,shift:be.core.Vec3.ZERO,
+        place:be.core.Float4x4.translate(be.core.Vec3.new(0.0,0.0,5.0)),middle:be.core.Vec3.new(1.0,0.0,0.0),half:be.core.Vec3.new(-0.5,0.5,0.0) }
+    let ahead = be.core.Vec3.new(0.0,0.0,1.0)
+    assert be.core.abs(box_distance(t,be.core.Vec3.new(1.2,0.0,0.0),ahead)-5.0) < 0.001
+    assert box_distance(t,be.core.Vec3.new(0.4,0.0,0.0),ahead) >= 1.0e9 && box_distance(t,be.core.Vec3.new(1.2,0.0,9.0),ahead) >= 1.0e9
+}
+
+test "ink covers its triangle once and leaves the rest" {
+    let none = be.core.Vec3.ZERO
+    let store = Store { data:"",name:"",at:forest.unity.Contents { spots:Map.new<u64,forest.unity.Spot>(),start:0 } }
+    let m = MatScene { store,wide:mat_aim(be.core.Float4x4.IDENTITY,90.0),narrow:none,sun:none,sunlight:none,catalog:forest.rules.Catalog { items:[],recipes:[],tips:[],starting:[] } }
+    let b = BookScene { m,leaves:[],taps:[],sheets:[],lines:[],fonts:[],gauges:[],good:"" }
+    let pic = ink_picture(mut b,4,Vec.filled<u8>(16,255))
+    let px = Vec.filled<u32>(256,0xffffffff)
+    let s = Stain { at:[be.core.Vec3.new(-0.5,-0.5,1.0),be.core.Vec3.new(-0.5,0.5,1.0),be.core.Vec3.new(0.5,0.5,1.0)],u:[0.0,0.0,1.0],v:[0.0,1.0,1.0],picture:pic,tint:none,alpha:0.5 }
+    let o = s
+    o.at[1] = be.core.Vec3.new(0.5,-0.5,1.0)
+    let near = Vec.filled<f32>(256,0.0)
+    lay_stains(b,mut px,near,16,16,[s,o])
+    let dark:u64 = 0
+    for p in px { if p != 0xffffffff { dark += 1; assert (p & 255) == 128 } }
+    assert dark == 64 && px[0] == 0xffffffff
+    // A paper in front hides it; the paper that it's written on doesn't.
+    for k in 0..128 { near[k] = 1.1 }
+    for k in 128..256 { near[k] = 1.0001 }
+    px = Vec.filled<u32>(256,0xffffffff)
+    lay_stains(b,mut px,near,16,16,[s,o])
+    dark = 0
+    for k in 0..256 { if px[k] != 0xffffffff { dark += 1; assert k >= 128 } }
+    assert dark == 32
+}

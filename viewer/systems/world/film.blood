@@ -1,0 +1,34 @@
+namespace viewer
+
+// The camera's finish.
+
+// Measure the light, open the eye, and finish the picture as the original's camera does.
+fn develop(mut c:Card,seconds:f32,mut t:be.raster.Target) needs { Gl } {
+    show_picture(0,c.color)
+    Gl.smaller(TEX)
+    let level:u64 = 0
+    while std.num.max(c.w >> level,1)*std.num.max(c.h >> level,1) > 4000 { level += 1 }
+    let few = Vec.filled<f32>(std.num.max(c.w >> level,1)*std.num.max(c.h >> level,1)*4,0.0)
+    Gl.read_level(TEX,level.to_u32().cast_signed(),0x1908,FLOAT,mut few)
+    let light = Vec.with_capacity<f32>(few.len()/4)
+    for i in 0..few.len()/4 { light.push(few[i*4]*0.2126+few[i*4+1]*0.7152+few[i*4+2]*0.0722) }
+    let goal = forest.host.eye_opens(light)
+    // The original's eye moves the whole way in about a second, both ways.
+    let gone = be.core.clamp(seconds-c.last,0.0,1.0)
+    c.last = seconds
+    if c.open <= 0.0 { c.open = goal } else { c.open += (goal-c.open)*(1.0-be.core.exp(-gone)) }
+    c.settled = be.core.abs(c.open-goal) < goal*0.02
+    Gl.use_program(c.film.id)
+    let open:[f32;4] = [c.open,c.look_side.to_f32(),seconds,0.0]
+    Gl.set_four(c.film_open,1,open)
+    if c.out.look >= 0 { show_picture(1,c.pictures[c.out.look.cast_unsigned()]) }
+    // These take the picture as it lies, so the card's rows run on as they are.
+    Gl.clip(0x8ca1,0x935f)
+    Gl.bind_target(TARGET,c.end_targets[0])
+    Gl.draw(TRIANGLES,0,3)
+    Gl.use_program(c.smooth.id)
+    show_picture(0,c.ends[0])
+    Gl.bind_target(TARGET,c.end_targets[1])
+    Gl.draw(TRIANGLES,0,3)
+    Gl.read(0,0,t.w,t.h,0x1908,0x1401,mut t.color)
+}

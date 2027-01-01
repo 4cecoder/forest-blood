@@ -1,0 +1,37 @@
+namespace forest.rules
+
+// What finished buildings keep: holders (ItemHolder), rain water (RainCollector, WaterSource), and shelters to rest in.
+
+/// A water collector's numbers, from its WaterSource and RainCollector: it holds 3.5, can be drunk from above 1, gains this
+/// much a second in rain and dries out by half a day.
+pub const WATER_MOST:f32 = 3.5
+pub const WATER_LEAST:f32 = 1.0
+const WATER_RAIN:f32 = 0.01
+const WATER_DRY:f32 = 0.5
+
+/// Water after `dt` seconds, `day` being the part of a day that they are.
+pub fn collect(water:f32,rain:bool,dt:f32,day:f32) -> f32 {
+    be.core.clamp(water+(if rain { WATER_RAIN*dt } else { 0.0f32 })-WATER_DRY*day,0.0,WATER_MOST)
+}
+
+/// Drink: all the thirst that the water covers, and at least 0.15 of it. Gives what is left.
+pub fn drink_rain(mut p:Vitals,water:f32) -> Option<f32> {
+    if water <= WATER_LEAST { return .None }
+    let sip = be.core.min(water,be.core.max(p.thirst,0.15))
+    drink(mut p,sip,false)
+    .Some(water-sip)
+}
+
+/// Whether a shelter falls in once slept in: ShelterTrigger.BreakAfterSleep, set on the leaf shelter only.
+pub fn falls_after_sleep(kind:u64) -> bool { kind == 110 }
+
+test "a collector fills in rain, dries out after, and is drunk from" {
+    assert be.core.abs(collect(0.0,true,200.0,0.0)-2.0) < 0.001 && collect(3.4,true,100.0,0.0) == WATER_MOST
+    assert be.core.abs(collect(2.0,false,100.0,1.0)-1.5) < 0.001 && collect(0.1,false,1.0,1.0) == 0.0
+    let p = Vitals { thirst:0.6 }
+    let .Some(left) = drink_rain(mut p,2.0) else { assert false; return }
+    assert p.thirst == 0.0 && be.core.abs(left-1.4) < 0.001
+    let .Some(sip) = drink_rain(mut p,left) else { assert false; return }
+    assert be.core.abs(sip-1.25) < 0.001 && drink_rain(mut p,1.0).is_none()
+    assert falls_after_sleep(110) && !falls_after_sleep(190)
+}

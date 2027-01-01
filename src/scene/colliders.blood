@@ -1,0 +1,92 @@
+namespace forest.unity
+
+// Unity 5.6 player BoxCollider (65), SphereCollider (135), CapsuleCollider (136).
+// Size holds three side lengths, one radius, or capsule radius and total height.
+pub struct PrimitiveCollider {
+    pub owner:Link, pub trigger:bool, pub enabled:bool,
+    pub size:Vec<f64>, pub center:Vec<f64>, pub direction:u64
+}
+
+fn read_primitive(b:[u8],mut c:Cursor,kind:u64) -> PrimitiveCollider fails { std.Malformed } {
+    if kind != 65 && kind != 135 && kind != 136 { fail std.Malformed { at:c.pos } }
+    let owner = link(b,mut c)?
+    advance(mut c,12)? // physics material PPtr
+    let trigger = number(b,mut c,1)?
+    let enabled = number(b,mut c,1)?
+    if trigger > 1 || enabled > 1 { fail std.Malformed { at:c.pos-2 } }
+    advance(mut c,2)?
+    let size = vector(b,mut c,if kind == 65 { 3 } else if kind == 136 { 2 } else { 1 })?
+    let direction = if kind == 136 { number(b,mut c,4)? } else { 0 }
+    if direction > 2 { fail std.Malformed { at:c.pos-4 } }
+    let center = vector(b,mut c,3)?
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    PrimitiveCollider { owner,trigger:trigger == 1,enabled:enabled == 1,size,center,direction }
+}
+
+pub fn primitive_colliders(b:[u8]) -> Vec<PrimitiveCollider> fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !dir.engine.starts_with("5.6.") { fail std.Malformed { at:8 } }
+    let out:Vec<PrimitiveCollider> = []
+    for i in 0..dir.entries.len() {
+        let kind = dir.entries[i].class_id
+        if kind != 65 && kind != 135 && kind != 136 { continue }
+        let c = object_reader(b,dir,i,kind)?
+        out.push(read_primitive(b,mut c,kind)?)
+    }
+    out
+}
+
+test "capsule dimensions, centre offset and axis validation" {
+    let b:[u8;52] = [0;52]
+    b[25] = 1
+    b[31] = 63
+    b[35] = 64
+    b[36] = 2
+    b[50] = 128
+    b[51] = 63
+    let c = Cursor { pos:0,end:52,be:false }
+    let p = read_primitive(b,mut c,136)?
+    assert p.enabled && !p.trigger && p.direction == 2
+    assert p.size.len() == 2 && p.size[0] == 0.5 && p.size[1] == 2.0
+    assert p.center[2] == 1.0
+    c.pos = 0
+    b[36] = 3
+    let bad = try read_primitive(b,mut c,136)
+    assert bad.is_err()
+}
+
+test "player collider flags, dimensions and signed centre" {
+    let b:[u8;52] = [0;52]
+    b[4] = 9
+    b[25] = 1
+    b[31] = 64
+    b[42] = 128
+    b[43] = 191
+    let c = Cursor { pos:0,end:52,be:false }
+    let p = read_primitive(b,mut c,65)?
+    assert p.owner.path == "9" && p.enabled && !p.trigger
+    assert p.size.len() == 3 && p.size[0] == 2.0 && p.center[0] == -1.0
+    c.pos = 0
+    c.end = 51
+    let short = try read_primitive(b,mut c,65)
+    assert short.is_err()
+}
+
+test "big-endian sphere radius rejects nonfinite and invalid booleans" {
+    let b:[u8;44] = [0;44]
+    b[24] = 1
+    b[28] = 63
+    b[29] = 128
+    let c = Cursor { pos:0,end:44,be:true }
+    let p = read_primitive(b,mut c,135)?
+    assert p.size.len() == 1 && p.size[0] == 1.0 && p.trigger && !p.enabled
+    c.pos = 0
+    b[28] = 127
+    let bad = try read_primitive(b,mut c,135)
+    assert bad.is_err()
+    c.pos = 0
+    b[28] = 63
+    b[25] = 2
+    let flag = try read_primitive(b,mut c,135)
+    assert flag.is_err()
+}

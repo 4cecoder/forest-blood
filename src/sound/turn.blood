@@ -1,0 +1,148 @@
+namespace forest.unity
+
+// From frequencies back to sound: a DCT of the fourth kind by a complex Fourier transform of half its size, and what an
+// inverse MDCT needs is that with its halves mirrored.
+struct Turn { m:u64, cos:Vec<f32>, sin:Vec<f32>, end_cos:Vec<f32>, end_sin:Vec<f32>, step_cos:Vec<f32>, step_sin:Vec<f32>, re:Vec<f32>, im:Vec<f32>, re2:Vec<f32>, im2:Vec<f32>,
+    /// Turns of the first three passes, one for each value, where a pass has less than eight for each turn.
+    near_cos:[Vec<f32>;3], near_sin:[Vec<f32>;3] }
+
+/// `m` values, a power of two from 32.
+fn new_turn(m:u64) -> Turn {
+    let h = m/2
+    let t = Turn { m,cos:[],sin:[],end_cos:[],end_sin:[],step_cos:[],step_sin:[],re:Vec.filled<f32>(h,0.0),im:Vec.filled<f32>(h,0.0),re2:Vec.filled<f32>(h,0.0),im2:Vec.filled<f32>(h,0.0),near_cos:[[],[],[]],near_sin:[[],[],[]] }
+    for k in 0..h {
+        let a = -std.f64.PI*(4*k+1).to_f64()/(4*m).to_f64()
+        t.cos.push(std.f64.cos(a).to_f32())
+        t.sin.push(std.f64.sin(a).to_f32())
+        let e = -std.f64.PI*k.to_f64()/m.to_f64()
+        t.end_cos.push(std.f64.cos(e).to_f32())
+        t.end_sin.push(std.f64.sin(e).to_f32())
+        let s = -2.0*std.f64.PI*k.to_f64()/h.to_f64()
+        t.step_cos.push(std.f64.cos(s).to_f32())
+        t.step_sin.push(std.f64.sin(s).to_f32())
+    }
+    for j in 0..h/2 {
+        t.near_cos[0].push(t.step_cos[j])
+        t.near_sin[0].push(t.step_sin[j])
+        t.near_cos[1].push(t.step_cos[j/2*2])
+        t.near_sin[1].push(t.step_sin[j/2*2])
+        t.near_cos[2].push(t.step_cos[j/4*4])
+        t.near_sin[2].push(t.step_sin[j/4*4])
+    }
+    t
+}
+
+// One pass of a Stockham transform of `n` blocks, `s` values apart: from (ar,ai) to (br,bi). Radix 2, eight at once.
+fn pass_two(t:Turn,ar:[f32],ai:[f32],mut br:[f32],mut bi:[f32],n:u64,s:u64) {
+    let half = n/2
+    let far = s*half
+    if s < 8 {
+        let k = s/2
+        let j:u64 = 0
+        while j < far {
+            let (xr,xi) = (std.simd.f32x8.load_slice(ar,j),std.simd.f32x8.load_slice(ai,j))
+            let (yr,yi) = (std.simd.f32x8.load_slice(ar,far+j),std.simd.f32x8.load_slice(ai,far+j))
+            let (vr,vi) = (std.simd.f32x8.load_slice(t.near_cos[k],j),std.simd.f32x8.load_slice(t.near_sin[k],j))
+            let dr = xr-yr
+            let di = xi-yi
+            lay_pairs(xr+yr,dr*vr-di*vi,mut br,2*j,s)
+            lay_pairs(xi+yi,dr*vi+di*vr,mut bi,2*j,s)
+            j += 8
+        }
+        return
+    }
+    for p in 0..half {
+        let vr = std.simd.f32x8.splat(t.step_cos[p*s])
+        let vi = std.simd.f32x8.splat(t.step_sin[p*s])
+        let from = s*p
+        let to = 2*s*p
+        let q:u64 = 0
+        while q < s {
+            let xr = std.simd.f32x8.load_slice(ar,from+q)
+            let xi = std.simd.f32x8.load_slice(ai,from+q)
+            let yr = std.simd.f32x8.load_slice(ar,from+far+q)
+            let yi = std.simd.f32x8.load_slice(ai,from+far+q)
+            std.simd.f32x8.store_slice(xr+yr,mut br,to+q)
+            std.simd.f32x8.store_slice(xi+yi,mut bi,to+q)
+            let dr = xr-yr
+            let di = xi-yi
+            std.simd.f32x8.store_slice(dr*vr-di*vi,mut br,to+s+q)
+            std.simd.f32x8.store_slice(dr*vi+di*vr,mut bi,to+s+q)
+            q += 8
+        }
+    }
+}
+
+// Sixteen values from `at`: `s` of the first, `s` of the second, and so on.
+@inline
+fn lay_pairs(x:simd<f32,8>,y:simd<f32,8>,mut to:[f32],at:u64,s:u64) {
+    let a = std.simd.f32x8.to_array(x)
+    let b = std.simd.f32x8.to_array(y)
+    let (low,high) = match s {
+        1 => ([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]],[a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]])
+        2 => ([a[0],a[1],b[0],b[1],a[2],a[3],b[2],b[3]],[a[4],a[5],b[4],b[5],a[6],a[7],b[6],b[7]])
+        _ => ([a[0],a[1],a[2],a[3],b[0],b[1],b[2],b[3]],[a[4],a[5],a[6],a[7],b[4],b[5],b[6],b[7]])
+    }
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array(low),mut to,at)
+    std.simd.f32x8.store_slice(std.simd.f32x8.from_array(high),mut to,at+8)
+}
+
+/// Eight values in the other order.
+@inline
+fn flipped(v:simd<f32,8>) -> simd<f32,8> {
+    let a = std.simd.f32x8.to_array(v)
+    std.simd.f32x8.from_array([a[7],a[6],a[5],a[4],a[3],a[2],a[1],a[0]])
+}
+
+/// x[0..m] becomes the sum over k of x[k]*cos(pi/m*(n+1/2)*(k+1/2)), for each n.
+fn turn_back(mut t:Turn,mut x:[f32]) {
+    let m = t.m
+    let h = m/2
+    for k in 0..h {
+        let a = x[2*k]
+        let b = x[m-1-2*k]
+        let c = t.cos[k]
+        let s = t.sin[k]
+        t.re[k] = a*c-b*s
+        t.im[k] = a*s+b*c
+    }
+    let re = std.mem.take(mut t.re)
+    let im = std.mem.take(mut t.im)
+    let re2 = std.mem.take(mut t.re2)
+    let im2 = std.mem.take(mut t.im2)
+    let n = h
+    let s:u64 = 1
+    while n > 1 {
+        pass_two(t,re,im,mut re2,mut im2,n,s)
+        std.mem.swap(mut re,mut re2)
+        std.mem.swap(mut im,mut im2)
+        n = n/2
+        s = s*2
+    }
+    for k in 0..h {
+        let c = t.end_cos[k]
+        let w = t.end_sin[k]
+        x[2*k] = re[k]*c-im[k]*w
+        x[m-1-2*k] = -(re[k]*w+im[k]*c)
+    }
+    t.re = move re
+    t.im = move im
+    t.re2 = move re2
+    t.im2 = move im2
+}
+
+test "the quick transform gives the sum it stands for" {
+    for m in [32u64,128,1024] {
+        let x:Vec<f32> = []
+        for i in 0..m { x.push(((i*37+11)%23).to_f32()-11.0) }
+        let want:Vec<f64> = []
+        for n in 0..m {
+            let sum:f64 = 0.0
+            for k in 0..m { sum += x[k].to_f64()*std.f64.cos(std.f64.PI/m.to_f64()*(n.to_f64()+0.5)*(k.to_f64()+0.5)) }
+            want.push(sum)
+        }
+        let t = new_turn(m)
+        turn_back(mut t,mut x)
+        for n in 0..m { assert std.f64.abs(x[n].to_f64()-want[n]) < 0.01 }
+    }
+}

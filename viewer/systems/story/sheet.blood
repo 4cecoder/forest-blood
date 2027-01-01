@@ -1,0 +1,113 @@
+namespace viewer
+
+// A paper in the player's hand: the list of passengers, a photograph, a letter. It's painted once by the book's painter
+// and then laid over the picture of the world. Where it's held is a guess until the player's arms are drawn.
+
+struct Sheet {
+    up:bool = false,
+    /// What the kept picture shows: the item, how many names were crossed out, and the screen's height.
+    item:u64 = 0, names:u64 = 0, tall:u64 = 0,
+    w:u64 = 0, h:u64 = 0, px:Vec<u32> = [], cover:Vec<u8> = []
+}
+
+// Shares of the screen's height: how tall a paper stands and how far its middle is right of and under the screen's.
+const SHEET_TALL:f32 = 0.78
+const SHEET_RIGHT:f32 = 0.34
+const SHEET_DOWN:f32 = 0.06
+
+/// The paper that's in the hand, if the hand holds one.
+fn sheet_held(ui:Ui,g:Game) -> Option<u64> {
+    let .Some(item) = forest.rules.in_slot(g.bag,0) else { return .None }
+    let .Some(b) = ui.book else { return .None }
+    if b.scene.story.sheets.contains(item) { .Some(item) } else { .None }
+}
+
+fn draw_sheet(mut ui:Ui,mut g:Game) needs { std.sys.Fs,std.tasks.Tasks } {
+    if !g.story.sheet.up { return }
+    let .Some(item) = sheet_held(ui,g) else { return }
+    let names = g.story.tale.passengers.len()
+    if g.story.sheet.item != item || g.story.sheet.names != names || g.story.sheet.tall != ui.h {
+        share_story(mut ui,g)
+        let .Some(book) = std.mem.take(mut ui.book) else { return }
+        let made = paint_sheet(mut book,item,g.vitals,(ui.h.to_f32()*SHEET_TALL).to_u64())
+        ui.book = .Some(book)
+        made.up = true
+        made.item = item
+        made.names = names
+        made.tall = ui.h
+        g.story.sheet = made
+    }
+    let x = (ui.w.to_f32()*0.5+ui.h.to_f32()*SHEET_RIGHT-g.story.sheet.w.to_f32()*0.5).to_i32()
+    let y = (ui.h.to_f32()*(0.5+SHEET_DOWN)-g.story.sheet.h.to_f32()*0.5).to_i32()
+    lay_sheet(mut ui.t.color,ui.w,ui.h,g.story.sheet,std.num.min(x,ui.w.to_i32()-g.story.sheet.w.to_i32()),y)
+}
+
+// Painted at twice the size and halved, so that its edge is smooth.
+fn paint_sheet(mut book:Book,item:u64,v:forest.rules.Vitals,tall:u64) -> Sheet needs { std.sys.Fs,std.tasks.Tasks } {
+    let .Some(r) = forest.host.face_sheet(mut book.scene,item) else { return Sheet {} }
+    let h = tall*2
+    let w = (h.to_f32()*r.wide*0.5).to_u64()*2
+    let none = Vec.filled<forest.host.TabState>(book.scene.taps.len(),forest.host.TabState {})
+    let frame = forest.host.draw_book(mut book.scene,r.leaf,none,w,h,[])
+    let stains = page_stains(mut book,r.leaf,v)
+    forest.host.lay_stains(book.scene,mut frame.px,frame.near,w,h,stains)
+    forest.host.leave_sheet(mut book.scene,r)
+    halve(frame.px,frame.who,w,h)
+}
+
+// `who` says which dots belong to the paper.
+fn halve(px:Vec<u32>,who:Vec<u32>,w:u64,h:u64) -> Sheet {
+    let out = Sheet { w:w/2,h:h/2 }
+    out.px = Vec.with_capacity<u32>(out.w*out.h)
+    out.cover = Vec.with_capacity<u8>(out.w*out.h)
+    for y in 0..out.h {
+        for x in 0..out.w {
+            let sum:[u32;3] = [0;3]
+            let n:u32 = 0
+            for k in [0u64,1,w,w+1] {
+                let at = y*2*w+x*2+k
+                if who[at] == NO_VIEW { continue }
+                n += 1
+                for c in 0..3u32 { sum[c.to_u64()] += (px[at] >> (c*8)) & 255 }
+            }
+            out.px.push(if n == 0 { 0 } else { (sum[0]/n) | ((sum[1]/n) << 8) | ((sum[2]/n) << 16) })
+            out.cover.push((if n == 4 { 255 } else { n*64 }).to_u8())
+        }
+    }
+    out
+}
+
+fn lay_sheet(mut to:Vec<u32>,w:u64,h:u64,s:Sheet,left:i32,top:i32) {
+    for y in 0..s.h.to_i32() {
+        let row = y+top
+        if row < 0 || row >= h.to_i32() { continue }
+        for x in 0..s.w.to_i32() {
+            let at = x+left
+            if at < 0 || at >= w.to_i32() { continue }
+            let from = y.to_u64()*s.w+x.to_u64()
+            let c = s.cover[from].to_u32()
+            if c == 0 { continue }
+            let k = row.to_u64()*w+at.to_u64()
+            if c == 255 { to[k] = 0xff000000 | s.px[from]; continue }
+            let mixed:u32 = 0xff000000
+            for j in [0u32,8,16] { mixed = mixed | ((((s.px[from] >> j) & 255)*c+((to[k] >> j) & 255)*(256-c)) >> 8) << j }
+            to[k] = mixed
+        }
+    }
+}
+
+test "a paper is halved with a soft edge and laid over the picture" {
+    let n = NO_VIEW
+    let s = halve([10,20,7,7,30,40,7,7],[1,1,n,n,1,1,n,n],4,2)
+    assert s.w == 2 && s.h == 1 && s.px == [25,0] && s.cover == [255,0]
+    let half = halve([100,0,0,0],[1,n,n,1],2,2)
+    assert half.px == [50] && half.cover == [128]
+    let to:Vec<u32> = [0xff000010,0xff000010,0xff000010]
+    lay_sheet(mut to,3,1,s,1,0)
+    assert to == [0xff000010,0xff000019,0xff000010]
+    lay_sheet(mut to,3,1,half,0,0)
+    assert to[0] == 0xff000021
+    lay_sheet(mut to,3,1,s,-1,0)
+    lay_sheet(mut to,3,1,s,2,5)
+    assert to[0] == 0xff000021 && to[2] == 0xff000010
+}

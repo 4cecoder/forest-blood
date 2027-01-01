@@ -1,0 +1,39 @@
+namespace viewer
+
+// Where the eye is, and what it can see.
+
+/// Where the eye is and how the picture's sides spread from it.
+@derive(Copy)
+struct Sight {
+    eye:be.core.Vec3, right:be.core.Vec3, up:be.core.Vec3, ahead:be.core.Vec3, across:f32, along:f32,
+    /// For a shadow map: half its width, all as large as the next. `eye` is then its middle.
+    half:f32 = 0.0
+}
+
+fn sight(eye:be.core.Vec3,yaw:f32,pitch:f32,fov:f32,aspect:f32) -> Sight {
+    let (sy,cy,sp,cp) = (be.core.sin(yaw),be.core.cos(yaw),be.core.sin(pitch),be.core.cos(pitch))
+    let along = 1.0/be.core.tan(fov*0.00872664626)
+    Sight { eye,right:be.core.Vec3.new(cy,0.0,-sy),up:be.core.Vec3.new(-sy*sp,cp,-cy*sp),ahead:be.core.Vec3.new(sy*cp,sp,cy*cp),across:along/aspect,along }
+}
+
+// Whether a ball shows in the picture.
+fn in_sight(s:Sight,p:be.core.Vec3,reach:f32) -> bool {
+    let d = p.sub(s.eye)
+    let z = d.dot(s.ahead)
+    if s.half > 0.0 { return be.core.abs(d.dot(s.right)) < s.half+reach && be.core.abs(d.dot(s.up)) < s.half+reach }
+    if z < -reach { return false }
+    let x = d.dot(s.right)
+    let y = d.dot(s.up)
+    // Distance to each side's plane, whose slope is one over its scale.
+    (be.core.max(x,-x)*s.across-z) <= reach*root(1.0+s.across*s.across) && (be.core.max(y,-y)*s.along-z) <= reach*root(1.0+s.along*s.along)
+}
+
+fn root(v:f32) -> f32 { std.f32.sqrt(v) }
+
+test "a ball in front shows, one behind or far to the side doesn't" {
+    let s = sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5)
+    assert in_sight(s,be.core.Vec3.new(0.0,0.0,10.0),1.0)
+    assert !in_sight(s,be.core.Vec3.new(0.0,0.0,-10.0),1.0)
+    assert !in_sight(s,be.core.Vec3.new(50.0,0.0,10.0),1.0)
+    assert in_sight(s,be.core.Vec3.new(50.0,0.0,10.0),45.0)
+}

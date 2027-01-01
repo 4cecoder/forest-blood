@@ -1,0 +1,126 @@
+namespace forest.host
+
+// Accept only absolute Unix library paths with ordinary directory components.
+// Steam supplies the library root. Everything after that is fixed locally.
+priv fn library_path(path:str) -> bool {
+    if path.len() < 2 || path.len() > 4000 || !path.starts_with("/") || path.starts_with("//") { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c < 32 || c == 127 || c == 92 { return false }
+    }
+    let segments = std.text.split(path,"/")
+    for i in 1..segments.len() {
+        if segments[i] == "." || segments[i] == ".." || (segments[i] == "" && i+1 < segments.len()) { return false }
+    }
+    true
+}
+
+priv fn vdf_number(key:str) -> bool {
+    if key.is_empty() || key.len() > 10 { return false }
+    for i in 0..key.len() { if key.byte(i) < 48 || key.byte(i) > 57 { return false } }
+    true
+}
+
+// Modern nested Steam entries and legacy numbered string entries. Only accept
+// path keys directly inside numbered library objects, never labels or app IDs.
+priv fn vdf_paths(text:str) -> Vec<str> {
+    let out:Vec<str> = []
+    if text.len() > 1048576 { return out }
+    let pos:u64 = 0
+    let depth:u64 = 0
+    let key = ""
+    let pending = false
+    let numbered = false
+    let header = false
+    while pos < text.len() {
+        let c = text.byte(pos)
+        pos += 1
+        if c == 32 || c == 9 || c == 10 || c == 13 { continue }
+        if c == 47 && pos < text.len() && text.byte(pos) == 47 {
+            while pos < text.len() && text.byte(pos) != 10 { pos += 1 }
+            continue
+        }
+        if c == 123 {
+            if !pending || depth >= 16 { return [] }
+            if depth == 0 {
+                if header || (key != "libraryfolders" && key != "LibraryFolders") { return [] }
+                header = true
+            }
+            if depth == 1 { numbered = vdf_number(key) }
+            depth += 1
+            pending = false
+            continue
+        }
+        if c == 125 {
+            if pending || depth == 0 { return [] }
+            depth -= 1
+            continue
+        }
+        if c != 34 { return [] }
+        let start = pos
+        while pos < text.len() && text.byte(pos) != 34 {
+            if text.byte(pos) == 92 { pos += 1 }
+            pos += 1
+        }
+        if pos >= text.len() || pos-start > 4096 { return [] }
+        let value = std.text.from_utf8_slice(text[start..pos]) ?? ""
+        pos += 1
+        if !pending { key = value; pending = true; continue }
+        if depth == 0 { return [] }
+        if (depth == 2 && numbered && key == "path") || (depth == 1 && vdf_number(key)) {
+            if out.len() < 128 && library_path(value) { out.push(value) }
+        }
+        pending = false
+    }
+    if depth != 0 || pending { return [] }
+    out
+}
+
+priv fn library_manifest(path:str) -> Vec<str> needs { std.sys.Fs } {
+    let .Ok(fd) = (try std.sys.Fs.open(path,.ReadNonBlockNoFollow)) else { return [] }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let .Ok(info) = (try std.sys.Fs.stat_fd(fd)) else { return [] }
+    if info.kind != .File || info.len == 0 || info.len > 1048576 { return [] }
+    let .Ok(bytes) = (try std.sys.Fs.read_exact_at(fd,0,info.len)) else { return [] }
+    let .Ok(text) = (try bytes.to_str()) else { return [] }
+    vdf_paths(text)
+}
+
+pub fn steam_roots(home:str) -> Vec<str> needs { std.sys.Fs } {
+    let roots:Vec<str> = []
+    if !library_path(home) { return roots }
+    let defaults:Vec<str> = ["$home/.local/share/Steam","$home/.steam/steam","$home/.steam/root",
+        "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam","$home/Library/Application Support/Steam"]
+    let checked = Set.new<str>()
+    let candidates = defaults.clone()
+    for base in defaults {
+        let .Ok(real) = (try std.sys.Fs.resolve(base)) else { continue }
+        if !checked.insert(real.clone()) { continue }
+        for p in library_manifest("$real/steamapps/libraryfolders.vdf") { candidates.push(p.clone()) }
+        for p in library_manifest("$real/config/libraryfolders.vdf") { candidates.push(p.clone()) }
+    }
+    let seen = Set.new<str>()
+    for base in candidates {
+        let .Ok(real) = (try std.sys.Fs.resolve("$base/steamapps/common/The Forest")) else { continue }
+        if !library_path(real) || !seen.insert(real.clone()) { continue }
+        let .Ok(marker) = (try std.sys.Fs.stat("$real/TheForest_Data/globalgamemanagers")) else { continue }
+        if marker.kind == .File { roots.push(real) }
+    }
+    roots
+}
+
+test "Steam VDF recognizes modern and legacy libraries with spacing and comments" {
+    let text = "\"libraryfolders\" { // note\n \"0\" { \"path\" \"/mnt/Steam Games\" \"apps\" { \"path\" \"/fake\" } } \"1\" \"/Volumes/Store\" }"
+    assert vdf_paths(text) == ["/mnt/Steam Games","/Volumes/Store"]
+    assert vdf_paths("\"LibraryFolders\" { \"1\" \"/external\" }") == ["/external"]
+}
+
+test "Steam VDF ignores relative paths, traversal, malformed input and unrelated entries" {
+    assert vdf_paths("\"libraryfolders\" { \"0\" { \"path\" \"../drive\" } \"label\" \"/ignore\" }").is_empty()
+    assert vdf_paths("\"libraryfolders\" { \"1\" \"/drive\"").is_empty()
+    assert !library_path("/mnt/foo/../data")
+    assert !library_path("//server/disk")
+    assert !library_path("/data/./steam")
+    assert !library_path("/data/\nother")
+    assert library_path("/Volumes/Game Library/")
+}

@@ -1,0 +1,134 @@
+namespace forest.host
+
+// The light of the open world by time of day, as the original's `TheForestAtmosphere` works it out. Its time runs in
+// degrees: 0 is noon, 90 dusk, 180 midnight and 270 dawn. The numbers are those saved in its level 2.
+
+/// When a new game begins: about eight in the morning.
+pub const FIRST_TIME:f32 = 302.0
+/// Degrees of time in a second of play. Nights pass twice as fast.
+pub const TIME_SPEED:f32 = 0.13
+
+/// Everything in linear light. `to` points at the sun, or at the moon by night.
+@derive(Copy)
+pub struct Daylight {
+    pub to:be.core.Vec3, pub sun:be.core.Vec3, pub day:bool, pub up:f32,
+    /// What comes from straight above, from each side and from below, and the land's bounce, which comes from opposite the sun.
+    pub above:be.core.Vec3, pub around:be.core.Vec3, pub below:be.core.Vec3, pub bounce:be.core.Vec3,
+    /// Linear too. Air takes this colour with distance, twice: once as the original's fog, once as what the sun lights of it.
+    pub haze:be.core.Vec3,
+    /// How much shadows darken the air.
+    pub beams:f32,
+    /// How red the sky is, how bright, and how much of the night shows.
+    pub sky:be.core.Vec3
+}
+
+fn curve_off(v:f32) -> f32 { if v <= 0.04045 { v/12.92 } else { be.core.pow((v+0.055)/1.055,2.4) } }
+fn uncurved(c:be.core.Vec3) -> be.core.Vec3 { be.core.Vec3.new(curve_off(c.x),curve_off(c.y),curve_off(c.z)) }
+fn rgb(x:f32,y:f32,z:f32) -> be.core.Vec3 { be.core.Vec3.new(x,y,z) }
+
+/// The day's share of the time that has gone by, for the next `seconds`.
+pub fn later(time:f32,seconds:f32) -> f32 {
+    let dark = be.core.cos(time*0.01745329252) < 0.0
+    let t = time+seconds*TIME_SPEED*(if dark { 2.0 } else { 1.0 })
+    if t >= 360.0 { t-360.0 } else { t }
+}
+
+// uSky's own rule, by the height of the sun, from -1 to 1. Its sky is exposed by 0.84 and scatters twice as much as air does.
+fn sky_by_sun(y:f32) -> be.core.Vec3 {
+    let seen = be.core.atan2(be.core.max(y,-0.1975)*5.35,1.0)/1.1+0.74
+    let shown = be.core.min(seen,1.0)
+    rgb(be.core.saturate((seen-1.0)*0.125),3.36*shown*1.41421356,1.0-shown)
+}
+
+pub fn daylight(time:f32) -> Daylight {
+    let a = time*0.01745329252
+    let (sin,cos) = (be.core.sin(a),be.core.cos(a))
+    let day = cos >= 0.0
+    let up = be.core.saturate(cos)
+    let down = be.core.saturate(-cos)
+    // The sun turns from its evening colour to white as it climbs past ten degrees.
+    let low = 0.17364818 // the cosine of 80 degrees
+    let high = be.core.saturate((up-low)/(1.0-low))
+    let white = 1.0-be.core.pow(1.0-high,4.0)
+    let evening = rgb(1.0,0.7205,0.2206)
+    // The original's moon is a light whose colour is black, and nothing ever gives it one: nights are lit by the sky alone.
+    let moon = rgb(0.0,0.0,0.0)
+    let color = toward(evening,rgb(1.0,0.9943,0.9485),white)
+    if white <= 0.0 { color = toward(evening,moon,be.core.saturate(be.core.abs(up-low)/low*1.5)) }
+    let strength = 0.75*be.core.saturate((1.0-(1.0-up)*(1.0-up))*1.1-0.1)
+    if !day { color = moon }
+    let k = if day { up } else { down }
+    // Each is dusk's, then what it turns into at noon or at midnight.
+    let above = toward(rgb(0.0607,0.0725,0.0809).scale(0.034),if day { rgb(0.2059,0.2059,0.2059).scale(0.031) } else { rgb(0.0273,0.0336,0.0368).scale(0.1) },k)
+    let around = toward(rgb(0.0441,0.04,0.0266).scale(0.034),if day { rgb(0.1686,0.1529,0.1294).scale(0.031) } else { rgb(0.0,0.0,0.0) },k)
+    let below = toward(rgb(0.0,0.0,0.0),if day { rgb(0.2132,0.2059,0.1929).scale(0.031) } else { rgb(0.0,0.0,0.0) },k)
+    let thrown = if day { uncurved(rgb(0.3137,0.3686,0.3882).scale(0.378*up)) } else { rgb(0.0,0.0,0.0) }
+    let full = uncurved(color)
+    let part = be.core.saturate(k/0.34)
+    Daylight { to:if day { rgb(sin,cos,0.0) } else { rgb(-sin,-cos,0.0) },sun:uncurved(color.scale(strength)),day,up,
+        above,around,below,bounce:rgb(full.x*thrown.x,full.y*thrown.y,full.z*thrown.z).scale(part),haze:uncurved(rgb(0.1476,0.1767,0.1912).scale(up)),
+        beams:be.core.saturate(10.0*k),sky:sky_by_sun(cos) }
+}
+
+/// How much the eye opens, from how bright the parts of the picture are: the original's histogram from 13.7 to 99 per cent,
+/// brought to 0.25, and no darker scene than 2^-7 counted.
+pub fn eye_opens(light:[f32]) -> f32 {
+    let bins:[u64;64] = [0;64]
+    let all:u64 = 0
+    for y in light {
+        if !y.is_finite() { continue }
+        bins[be.core.clamp((be.core.log2(be.core.max(y,1.0e-6))+10.0)/14.0*64.0,0.0,63.0).to_u64()] += 1
+        all += 1
+    }
+    let low = all.to_f32()*0.13731453
+    let high = all.to_f32()*0.99
+    let (seen,sum,counted) = (0.0f32,0.0f32,0.0f32)
+    for k in 0..64 {
+        let n = bins[k].to_f32()
+        let part = be.core.max(be.core.min(seen+n,high)-be.core.max(seen,low),0.0)
+        seen += n
+        sum += part*be.core.exp2((k.to_f32()+0.5)/64.0*14.0-10.0)
+        counted += part
+    }
+    if counted <= 0.0 { return 1.0 }
+    0.25/be.core.clamp(sum/counted,0.0078125,2.0)
+}
+
+test "the sun is over the land by day and the moon by night" {
+    for t in 0..360 {
+        let d = daylight(t.to_u32().to_f32())
+        assert d.to.y >= -1.0e-5 && be.core.abs(d.to.length()-1.0) < 1.0e-4
+        assert d.sun.x >= 0.0 && d.sun.z >= 0.0 && d.above.x >= 0.0 && d.bounce.z >= 0.0
+    }
+    let noon = daylight(0.0)
+    let start = daylight(FIRST_TIME)
+    assert noon.day && !daylight(180.0).day
+    assert noon.sun.x > start.sun.x && start.sun.x > daylight(85.0).sun.x
+    // Morning light is warmer than noon's.
+    assert start.sun.z/start.sun.x < noon.sun.z/noon.sun.x
+    assert be.core.abs(start.to.y-0.5299) < 0.001
+}
+
+test "at night only the sky gives light, and the sky is as uSky's own material was saved" {
+    let night = daylight(180.0)
+    assert night.sun.length() == 0.0 && night.above.y > 0.003 && night.haze.length() == 0.0 && night.sky.z > 0.99
+    let noon = daylight(0.0)
+    assert be.core.abs(noon.sky.x-0.125) < 0.002 && be.core.abs(noon.sky.y-4.752) < 0.001 && noon.sky.z == 0.0
+    // At dusk the sun goes out into the moon's black.
+    assert daylight(88.0).bounce.length() == 0.0
+}
+
+test "time goes round, and faster at night" {
+    assert later(359.99,1.0) < 1.0
+    assert be.core.abs(later(0.0,10.0)-1.3) < 1.0e-4
+    assert be.core.abs(later(180.0,10.0)-182.6) < 1.0e-3
+}
+
+test "the eye opens in the dark, within its limits" {
+    let dim = Vec.filled<f32>(100,0.02)
+    let bright = Vec.filled<f32>(100,0.5)
+    assert eye_opens(dim) > eye_opens(bright)
+    assert be.core.abs(eye_opens(Vec.filled<f32>(100,0.000001))-32.0) < 0.01
+    assert eye_opens([]) == 1.0
+    assert eye_opens(Vec.filled<f32>(10,0.0)) == 32.0
+}

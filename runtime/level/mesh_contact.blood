@@ -1,0 +1,59 @@
+namespace forest.host
+
+fn edge_contact(a:be.core.Vec3,b:be.core.Vec3,start:be.core.Vec3,delta:be.core.Vec3) -> f32 {
+    let v = b.sub(a)
+    let len = v.length()
+    if len < 0.000001 { return sphere_fraction(start.sub(a),delta,CAMERA_RADIUS) }
+    capsule_fraction(SolidCapsule { center:a.add(b).scale(0.5),axis:v.scale(1.0/len),
+        half:len*0.5,radius:CAMERA_RADIUS },start,delta)
+}
+
+// Sweep the camera against both sides of a face and its three rounded edges.
+fn triangle_contact(a:be.core.Vec3,b:be.core.Vec3,c:be.core.Vec3,start:be.core.Vec3,delta:be.core.Vec3) -> f32 {
+    let ab = b.sub(a)
+    let n = ab.cross(c.sub(a))
+    let length = n.length()
+    if length < 0.00000001 { return 1.0 }
+    let unit = n.scale(1.0/length)
+    let d = unit.dot(start.sub(a))
+    let speed = unit.dot(delta)
+    if be.core.min(d,d+speed) > CAMERA_RADIUS || be.core.max(d,d+speed) < -CAMERA_RADIUS { return 1.0 }
+    if d*speed < 0.0 && be.core.abs(d) >= CAMERA_RADIUS {
+        let t = (be.core.abs(d)-CAMERA_RADIUS)/be.core.abs(speed)
+        let p = start.add(delta.scale(t))
+        if ab.cross(p.sub(a)).dot(n) >= 0.0 && c.sub(b).cross(p.sub(b)).dot(n) >= 0.0 &&
+            a.sub(c).cross(p.sub(c)).dot(n) >= 0.0 { return t }
+    }
+    be.core.min(edge_contact(a,b,start,delta),be.core.min(edge_contact(b,c,start,delta),edge_contact(c,a,start,delta)))
+}
+
+fn sweep_meshes(g:Gallery,start:be.core.Vec3,to:be.core.Vec3) -> be.core.Vec3 {
+    let delta = to.sub(start)
+    let len2 = delta.lengthsq()
+    if !len2.is_finite() || len2 == 0.0 { return start }
+    let hit:f32 = 1.0
+    let tested:u64 = 0
+    for item in g.surfaces {
+        let offset = item.bound.center.sub(start)
+        let nearest = be.core.clamp(offset.dot(delta)/len2,0.0,hit)
+        let r = item.bound.radius+CAMERA_RADIUS
+        if offset.sub(delta.scale(nearest)).lengthsq() > r*r { continue }
+        hit = shape_hit(g.shapes[item.mesh],item.matrix,start,delta,hit,mut tested)
+    }
+    if hit >= 1.0 { return to }
+    start.add(delta.scale(be.core.max(0.0,hit-0.001/std.f32.sqrt(len2))))
+}
+
+test "camera sphere hits either face, glances off edges and misses beyond corners" {
+    let a = be.core.Vec3.new(-1.0,0.0,5.0)
+    let b = be.core.Vec3.new(1.0,0.0,5.0)
+    let c = be.core.Vec3.new(0.0,2.0,5.0)
+    let delta = be.core.Vec3.new(0.0,0.0,10.0)
+    let p = be.core.Vec3.new(0.0,0.5,0.0)
+    let t = triangle_contact(a,b,c,p,delta)
+    assert t > 0.484 && t < 0.486
+    assert triangle_contact(a,b,c,p.add(delta),delta.scale(-1.0)) == t
+    let graze = triangle_contact(a,b,c,be.core.Vec3.new(0.0,-0.1,0.0),delta)
+    assert graze > t && graze < 0.5
+    assert triangle_contact(a,b,c,be.core.Vec3.new(1.5,0.0,0.0),delta) == 1.0
+}

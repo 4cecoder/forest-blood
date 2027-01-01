@@ -1,0 +1,141 @@
+namespace forest.unity
+
+// Headless mechanics. IDs, carrying limits, slots and recipes come from the caller.
+@derive(Copy, Eq, std.Json)
+pub struct Stock { pub item: u64, pub quantity: u64 }
+@derive(Copy, Eq, std.Json)
+pub struct ItemRule { pub item: u64, pub limit: u64, pub slot: u64 }
+pub struct Bag { pub quantities: Map<u64,u64>, pub equipped: Map<u64,u64> }
+
+pub fn empty_bag() -> Bag { Bag { quantities: Map.new(), equipped: Map.new() } }
+
+pub fn quantity(bag: Bag, item: u64) -> u64 { bag.quantities.lookup(item) ?? 0 }
+
+pub fn collect(mut bag: Bag, rule: ItemRule, amount: u64) -> bool {
+    let have = quantity(bag,rule.item)
+    if amount == 0 || have > rule.limit || amount > rule.limit-have { return false }
+    bag.quantities.insert(rule.item,have+amount)
+    true
+}
+
+pub fn equip(mut bag: Bag, rule: ItemRule) -> bool {
+    if rule.slot == 0 || quantity(bag,rule.item) == 0 { return false }
+    bag.equipped.insert(rule.slot,rule.item)
+    true
+}
+
+pub fn consume(mut bag: Bag, rule: ItemRule, amount: u64) -> bool {
+    let have = quantity(bag,rule.item)
+    if amount == 0 || have < amount { return false }
+    if have == amount {
+        let _ = bag.quantities.remove(rule.item)
+        if bag.equipped.lookup(rule.slot) == .Some(rule.item) {
+            let _ = bag.equipped.remove(rule.slot)
+        }
+    } else { bag.quantities.insert(rule.item,have-amount) }
+    true
+}
+
+pub fn transfer(mut source: Bag, mut target: Bag, rule: ItemRule, amount: u64) -> bool {
+    if quantity(source,rule.item) < amount || !collect(mut target,rule,amount) { return false }
+    consume(mut source,rule,amount)
+}
+
+pub fn craft(mut bag: Bag, rules: Map<u64,ItemRule>, costs: Vec<Stock>, output: Stock) -> bool {
+    if costs.is_empty() { return false }
+    let next = Bag { quantities: bag.quantities.clone(), equipped: bag.equipped.clone() }
+    for input in costs {
+        let .Some(rule) = rules.lookup(input.item) else { return false }
+        if !consume(mut next,rule,input.quantity) { return false }
+    }
+    let .Some(rule) = rules.lookup(output.item) else { return false }
+    if !collect(mut next,rule,output.quantity) { return false }
+    bag = next
+    true
+}
+
+test "storage failure preserves equipped item and last-item transfer clears slot" {
+    let bag = empty_bag()
+    let chest = empty_bag()
+    let rule = ItemRule { item: 10, limit: 2, slot: 1 }
+    assert !equip(mut bag,rule)
+    assert collect(mut bag,rule,2)
+    assert !collect(mut bag,rule,std.u64.MAX)
+    assert equip(mut bag,rule)
+    assert collect(mut chest,rule,1)
+    assert !transfer(mut bag,mut chest,rule,2)
+    assert bag.equipped.lookup(1) == .Some(10)
+    assert quantity(chest,10) == 1
+    assert transfer(mut bag,mut chest,rule,1)
+    assert bag.equipped.lookup(1) == .Some(10)
+    assert consume(mut chest,rule,1)
+    assert transfer(mut bag,mut chest,rule,1)
+    assert bag.equipped.lookup(1) is .None
+    assert quantity(chest,10) == 2
+}
+
+test "crafting rejects duplicate overdraw and full output without spending items" {
+    let bag = empty_bag()
+    let raw = ItemRule { item: 1, limit: 4, slot: 0 }
+    let product = ItemRule { item: 2, limit: 1, slot: 2 }
+    let rules = Map.new<u64,ItemRule>()
+    rules.insert(1,raw)
+    rules.insert(2,product)
+    let ingredient = Stock { item: 1, quantity: 2 }
+    let output = Stock { item: 2, quantity: 1 }
+    assert collect(mut bag,raw,3)
+    assert !craft(mut bag,rules,[ingredient,ingredient],output)
+    assert quantity(bag,1) == 3
+    assert collect(mut bag,raw,1)
+    assert craft(mut bag,rules,[ingredient],output)
+    assert !craft(mut bag,rules,[ingredient],output)
+    assert quantity(bag,1) == 2 && quantity(bag,2) == 1
+}
+
+@derive(std.Json)
+struct InventoryEvent {
+    action: str, item: u64, amount: u64, costs: Vec<Stock>
+}
+
+@derive(std.Json)
+struct Scenario { rules: Vec<ItemRule>, events: Vec<InventoryEvent> }
+
+@derive(std.Json)
+struct ItemState { item: u64, carried: u64, stored: u64, equipped: bool }
+
+@derive(std.Json)
+pub struct Replay { accepted: Vec<bool>, state: Vec<ItemState> }
+
+pub fn replay_inventory(text: str) -> Replay fails { std.Malformed } {
+    let parsed = try std.json.decode<Scenario>(text)
+    let .Ok(scenario) = parsed else { fail std.Malformed { at: 0 } }
+    let rules = Map.new<u64,ItemRule>()
+    for r in scenario.rules {
+        if rules.contains(r.item) || r.limit == 0 { fail std.Malformed { at: r.item } }
+        rules.insert(r.item,r)
+    }
+    let bag = empty_bag()
+    let chest = empty_bag()
+    let accepted = Vec.new<bool>()
+    for e in scenario.events {
+        let .Some(rule) = rules.lookup(e.item) else { fail std.Malformed { at: accepted.len() } }
+        if e.action != "craft" && !e.costs.is_empty() { fail std.Malformed { at: accepted.len() } }
+        let ok = match e.action {
+            "collect" => collect(mut bag,rule,e.amount)
+            "consume" => consume(mut bag,rule,e.amount)
+            "equip" => e.amount == 1 && equip(mut bag,rule)
+            "store" => transfer(mut bag,mut chest,rule,e.amount)
+            "retrieve" => transfer(mut chest,mut bag,rule,e.amount)
+            "craft" => craft(mut bag,rules,e.costs,Stock { item: e.item, quantity: e.amount })
+            _ => { fail std.Malformed { at: accepted.len() } }
+        }
+        accepted.push(ok)
+    }
+    let state = Vec.new<ItemState>()
+    for rule in scenario.rules {
+        let item = rule.item
+        state.push(ItemState { item, carried: quantity(bag,item), stored: quantity(chest,item),
+            equipped: bag.equipped.lookup(rule.slot) == .Some(item) })
+    }
+    Replay { accepted, state }
+}

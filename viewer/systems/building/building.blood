@@ -1,0 +1,197 @@
+namespace viewer
+
+// Building from the survival book. This file keeps what stands and says who takes each step; placing.blood chooses a place,
+// filling.blood brings a plan its ingredients, hearth.blood and stores.blood are what finished things do, marks.blood shows
+// what the player can do, and ghost.blood and flames.blood draw.
+
+/// One plan or building: what is kept of it, what it consists of, and what shows of it now.
+struct Stead { lot:forest.host.Lot, up:forest.host.Raised, stand:forest.host.Standing = forest.host.Standing {}, spot:be.core.Vec3, reach:f32 }
+
+/// What the player's hands would reach: a plan to fill, or what a finished building is used for.
+@derive(Copy, Eq)
+enum Near { Nothing, Plan { at:u64 }, Spot { at:u64, use:u64 } }
+
+struct Building {
+    all:Vec<Stead> = [], spare:forest.host.Spare = forest.host.Spare {}, placing:Option<Placing> = .None, near:Near = .Nothing,
+    /// How long the key that matters now is held, and which. Its work is done once a press.
+    held:f32 = 0.0, key:u64 = 0, spent:bool = false,
+    /// The food that the craft key lays down; 0 stands for a leaf.
+    food:u64 = 0,
+    /// Whether it rains. The weather sets this; collectors fill and fires burn faster.
+    rain:bool = false,
+    icons:Map<u64,Art> = Map.new<u64,Art>(), flicker:f32 = 0.0,
+    /// The saved file couldn't be read, so it is left alone.
+    broken:bool = false
+}
+
+fn begin_building(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if base == "" || ui.cards.is_empty() { return }
+    let .Some(lots) = forest.host.read_lots(base) else {
+        std.sys.Stdio.eprintln("Could not read what was built in this game; its file is left as it is")
+        g.building.broken = true
+        return
+    }
+    for l in move lots { add_stead(mut ui,mut g,l) }
+    show_ghosts(mut ui,g)
+}
+
+/// Whether the book can hand this plan over to be placed.
+fn can_plan(ui:Ui,kind:u64) -> bool {
+    if ui.cards.is_empty() { return false }
+    let .Some(k) = forest.host.plan_of(ui.cards[0].out.plans,kind) else { return false }
+    let p = ui.cards[0].out.plans.all[k]
+    if p.free { !p.log.is_empty() } else { !p.needs.is_empty() }
+}
+
+fn step_building(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return false }
+    if ui.book is .Some(b) && b.chosen is .Some(kind) { start_placing(mut ui,mut g,kind) }
+    let moved = burn_fires(mut ui,mut g,dt)
+    step_stores(mut g,dt)
+    if g.building.placing.is_some() { return step_placing(mut ui,mut g,dt) || moved }
+    let was = g.building.near
+    g.building.near = find_near(ui,g)
+    if g.building.near != was { g.building.held = 0.0; g.building.spent = true; load_icons(mut ui,mut g); moved = true }
+    match g.building.near {
+        .Nothing => {}
+        .Plan { at } => { moved = step_filling(mut ui,mut g,at,dt) || moved }
+        .Spot { at,use } => { moved = step_use(mut ui,mut g,at,use,dt) || moved }
+    }
+    moved
+}
+
+fn draw_building(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.tasks.Tasks } { if ui.set.hud { draw_marks(mut ui,mut g) } }
+
+/// Escape puts a plan back in the book.
+fn escape_building(mut ui:Ui,mut g:Game) -> bool {
+    if g.building.placing.is_none() { return false }
+    g.building.placing = .None
+    show_ghosts(mut ui,g)
+    true
+}
+
+fn save_building(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    if ui.cards.is_empty() || g.building.broken { return }
+    let lots:Vec<forest.host.Lot> = []
+    for s in g.building.all { lots.push(s.lot.clone()) }
+    if (try forest.host.write_lots(base,lots)).is_err() { std.sys.Stdio.eprintln("Could not save what was built") }
+}
+
+fn trace_building(ui:Ui,g:Game) -> str {
+    let done:u64 = 0
+    let lit:u64 = 0
+    let given:u64 = 0
+    for s in g.building.all {
+        if s.lot.done { done += 1 }
+        if s.lot.flame.lit { lit += 1 }
+        for n in s.lot.given { given += n }
+    }
+    let placing = if g.building.placing is .Some(p) { "{\"kind\":${p.kind},\"clear\":${p.clear},\"points\":${p.points.len()}}" } else { "null" }
+    let near = match g.building.near { .Nothing => "", .Plan { at } => "plan ${g.building.all[at].lot.kind}", .Spot { at,.. } => "use ${g.building.all[at].lot.kind}" }
+    ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)}}"
+}
+
+/// Keys that mean something to a building here, so that they don't open a screen: saving and crafting share one.
+fn busy_keys(g:Game) -> u64 { if g.building.placing.is_some() || g.building.near != .Nothing { bit(ACT_SAVE) } else { 0 } }
+
+// ---- What stands
+
+fn plan_at(ui:Ui,kind:u64) -> u64 { forest.host.plan_of(ui.cards[0].out.plans,kind) ?? 0 }
+
+/// Put a plan in the world. One of a kind that this world doesn't know is left out.
+fn add_stead(mut ui:Ui,mut g:Game,move lot:forest.host.Lot) {
+    let .Some(k) = forest.host.plan_of(ui.cards[0].out.plans,lot.kind) else { return }
+    let up = forest.host.raise_lot(ui.cards[0].out.plans.all[k],lot,ui.cards[0].out,g.session)
+    let need = forest.host.raised_counts(up)
+    if lot.given.len() != need.len() { lot.given = Vec.filled<u64>(need.len(),0) }
+    let spot = up.at.transform(up.low.add(up.high).scale(0.5))
+    let s = Stead { lot,spot,reach:up.high.sub(up.low).length()*0.5,up }
+    if s.lot.done { forest.host.make_firm(mut g.session,mut s.stand,s.up.blocks) }
+    g.building.all.push(s)
+    show_stead(mut ui,mut g,g.building.all.len()-1)
+}
+
+/// Show a building as it is now.
+fn show_stead(mut ui:Ui,mut g:Game,i:u64) {
+    let pieces:Vec<forest.host.PlanPiece> = []
+    let s = g.building.all[i]
+    if s.lot.done {
+        for p in s.up.built { pieces.push(p) }
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)]
+        for p in if s.lot.charred { plan.lit } else { plan.unlit } { pieces.push(forest.host.PlanPiece { model:p.model,at:s.up.at.mul(p.at) }) }
+        for u in plan.uses { for k in 0..std.num.min(s.lot.store,u.shown.len()) { pieces.push(forest.host.PlanPiece { model:u.shown[k].model,at:s.up.at.mul(u.shown[k].at) }) } }
+    } else {
+        let standing = forest.host.pieces_standing(s.up,s.lot.given)
+        for k in 0..s.up.ghost.len() { if standing[k] { pieces.push(s.up.ghost[k]) } }
+    }
+    let reach = s.reach
+    forest.host.show_pieces(mut ui.cards[0].out,mut g.building.spare,mut g.building.all[i].stand,pieces,reach)
+}
+
+/// A building is gone: burnt down, fallen in or broken up.
+fn drop_stead(mut ui:Ui,mut g:Game,i:u64) {
+    forest.host.show_pieces(mut ui.cards[0].out,mut g.building.spare,mut g.building.all[i].stand,[],0.0)
+    forest.host.make_loose(mut g.session,mut g.building.all[i].stand)
+    let left:Vec<Stead> = []
+    let k:u64 = 0
+    for s in move std.mem.take(mut g.building.all) { if k != i { left.push(s) }; k += 1 }
+    g.building.all = left
+    g.building.near = .Nothing
+    show_ghosts(mut ui,g)
+}
+
+fn flat_ahead(g:Game) -> be.core.Vec3 { be.core.Vec3.new(be.core.sin(g.session.eye.yaw),0.0,be.core.cos(g.session.eye.yaw)) }
+
+// How far before the player their hands are, and how near a thing has to be to them. Guesses: the original asks whether the
+// player's own trigger touches the building's.
+const HANDS_AHEAD:f32 = 1.5
+// Enough to reach a thing from where it was put down, also down a slope.
+const HANDS_REACH:f32 = 3.5
+const BEHIND_US:f32 = 0.5
+
+fn hands_at(g:Game) -> be.core.Vec3 { forest.host.feet(g.session).add(be.core.Vec3.new(0.0,1.5,0.0)).add(flat_ahead(g).scale(HANDS_AHEAD)) }
+
+// A plan comes before what is finished.
+fn find_near(ui:Ui,g:Game) -> Near {
+    let p = hands_at(g)
+    let best:Near = .Nothing
+    let least = HANDS_REACH
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        if s.spot.sub(p).length() > s.reach+6.0 { continue }
+        if !s.lot.done {
+            let d = forest.host.away_from(s.up,p)-HANDS_REACH
+            if d < least && d < 0.0 { least = d; best = .Plan { at:i } }
+            continue
+        }
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)]
+        for u in 0..plan.uses.len() {
+            // Nothing is done with a shelter here: see `near_shelter`.
+            if plan.uses[u].what == .Rest { continue }
+            let middle = s.up.at.transform(plan.uses[u].middle)
+            // Turned away from it, its keys are the game's again: saving is one of them.
+            if middle.sub(forest.host.feet(g.session)).dot(flat_ahead(g)) < -BEHIND_US { continue }
+            let d = middle.sub(p).length()-plan.uses[u].reach
+            if d < least { least = d; best = .Spot { at:i,use:u } }
+        }
+    }
+    best
+}
+
+/// True once when `action` has been held for half a second, as the original's GetButtonAfterDelay says.
+fn held_long(mut g:Game,action:u64,dt:f32) -> bool {
+    if g.building.key != action { if g.hands.held & bit(action) == 0 { return false }; g.building.key = action; g.building.held = 0.0; g.building.spent = false }
+    if g.hands.held & bit(action) == 0 { g.building.key = NO_KEY; g.building.held = 0.0; g.building.spent = false; return false }
+    g.building.held += dt
+    if g.building.spent || g.building.held < forest.rules.BREAK_AFTER { return false }
+    g.building.spent = true
+    true
+}
+const NO_KEY:u64 = 99
+
+/// A fresh press of any of these actions, which nobody else then gets.
+fn take_press(mut g:Game,actions:u64) -> bool {
+    if g.hands.fresh & actions == 0 { return false }
+    g.hands.fresh = g.hands.fresh & ~actions
+    true
+}

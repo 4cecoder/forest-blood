@@ -1,0 +1,292 @@
+namespace forest.host
+
+// Events made by hand, played without files: what starts, when, how loud, and when it's over.
+
+fn number(mut l:SoundLibrary,kind:forest.unity.SoundKind,at:u64) -> u64 { forest.unity.seat_new(mut l.book,kind,at) }
+
+fn add_wave(mut l:SoundLibrary,sample:u64,dB:f32,loops:i64,bus:u64) -> u64 {
+    l.book.waves.push(forest.unity.SoundWave { bank:0,sample })
+    let w = number(mut l,.Wave,l.book.waves.len()-1)
+    l.book.players.push(forest.unity.SoundPlayer { kind:.Wave,target:w,volume:dB,loops,bus })
+    number(mut l,.Player,l.book.players.len()-1)
+}
+
+/// One event on two tracks' worth of buses; the caller gives its timeline.
+fn add_event(mut l:SoundLibrary,path:str,move line:forest.unity.SoundLine,move master:forest.unity.SoundBus,move sheets:Vec<u64>) {
+    l.book.buses.push(master)
+    let m = number(mut l,.Bus,l.book.buses.len()-1)
+    l.book.lines.push(line)
+    let t = number(mut l,.Line,l.book.lines.len()-1)
+    l.book.events.push(forest.unity.SoundEvent { line:t,input:0,master:m,sheets })
+    let e = number(mut l,.Event,l.book.events.len()-1)
+    forest.unity.name_number(mut l.book,path,e)
+}
+
+fn box_at(player:u64,from:u64,size:u64,tied:bool) -> forest.unity.LineBox { forest.unity.LineBox { player,from,size,tied } }
+fn line_of(move boxes:Vec<forest.unity.LineBox>) -> forest.unity.SoundLine { forest.unity.SoundLine { boxes,holds:[],marks:[] } }
+
+fn flat_sample(frames:u64) -> Vec<i16> { Vec.filled<i16>(frames,4096) } // 0.25
+
+fn stage_mixer(all:Vec<Vec<i16>>) -> SoundMixer {
+    let d = new_desk()
+    let lib = test_sounds(mut d,all)
+    let m = sound_mixer(lib)
+    m.desk = move d
+    obey_sound(mut m,.Volumes { effects:1.0,music:1.0 })
+    m
+}
+
+/// The left ear's first heard frame and last, and its greatest value, over some blocks.
+fn listen_to(mut m:SoundMixer,blocks:u64) -> (u64,u64,f32) needs { std.sys.Fs } {
+    let first:u64 = std.u64.MAX
+    let last:u64 = 0
+    let most:f32 = 0.0
+    for b in 0..blocks {
+        mix_sounds(mut m)
+        for i in 0..MIX_BLOCK {
+            let x = be.core.abs(m.desk.out[i*2])
+            if x > 0.001 {
+                first = std.num.min(first,b*MIX_BLOCK+i)
+                last = b*MIX_BLOCK+i
+            }
+            most = std.f32.max(most,x)
+        }
+    }
+    (first,last,most)
+}
+
+fn start_path(mut m:SoundMixer,path:str) { obey_sound(mut m,.Play { tag:1,path:path.clone(),place:.None,values:[],over:false }) }
+
+// A centred mono sound reaches each ear at -3 dB.
+fn near(a:f32,b:f32) -> bool { be.core.abs(a-b) < 0.004 }
+
+test "a sound starts where its box does, as loud as it says, and its event ends after it" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(2000)])
+        let p = add_wave(mut m.lib,0,-6.0206,0,0)
+        add_event(mut m.lib,"event:/a",line_of([box_at(p,1024,2000,false)]),forest.unity.SoundBus {},[])
+        start_path(mut m,"event:/a")
+        let (first,last,most) = listen_to(mut m,12)
+        assert first >= 1024 && first < 1024+8 && last >= first+1990 && last < first+2010 && near(most,0.25*0.5*0.7071)
+        assert sounds_playing(m) == 0
+        start_path(mut m,"event:/nobody")
+        assert m.unknown == "event:/nobody" && sounds_playing(m) == 0
+    }
+}
+
+test "a loop goes on until it's told to stop, and then fades as its envelope says" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(700)])
+        let p = add_wave(mut m.lib,0,0.0,-1,0)
+        // Attack none, release half a second, from and to silence.
+        m.lib.book.mods.push(forest.unity.SoundMod { kind:0,values:[-80.0,0.0,0.0,0.0,0.0,0.0,0.5,0.0,0.0,0.0] })
+        let e = number(mut m.lib,.Mod,0)
+        let fade = forest.unity.SoundProp { id:0,adds:true,map:0,controls:[],mods:[e] }
+        m.lib.book.params.push(forest.unity.SoundParam { name:"x",kind:.Game,least:0.0,most:1.0,start:0.5,drift:0.0,chase:0.0 })
+        let x = number(mut m.lib,.Param,0)
+        m.lib.book.sheets.push(forest.unity.SoundSheet { param:x,boxes:[(p,0.25,0.5)] })
+        let sheet = number(mut m.lib,.Sheet,0)
+        add_event(mut m.lib,"event:/wind",line_of([]),forest.unity.SoundBus { props:[fade] },[sheet])
+        start_path(mut m,"event:/wind")
+        let (_,last,most) = listen_to(mut m,100)
+        assert last == 100*MIX_BLOCK-1 && near(most,0.25*0.7071) && sounds_playing(m) == 1
+        // Outside its stretch of the parameter it's silent, and comes back inside.
+        obey_sound(mut m,.Set { tag:1,name:"x",value:0.9 })
+        let _ = listen_to(mut m,2)
+        assert listen_to(mut m,10).2 < 0.001 && sounds_playing(m) == 1
+        obey_sound(mut m,.Set { tag:1,name:"x",value:0.3 })
+        assert near(listen_to(mut m,10).2,0.25*0.7071)
+        obey_sound(mut m,.Stop { tag:1,fade:true })
+        let (_,end,_) = listen_to(mut m,60)
+        assert end > 9000 && end < 24000+MIX_BLOCK && sounds_playing(m) == 0
+        start_path(mut m,"event:/wind")
+        let _ = listen_to(mut m,4)
+        obey_sound(mut m,.Stop { tag:1,fade:false })
+        assert listen_to(mut m,3).1 < MIX_BLOCK+8 && sounds_playing(m) == 0
+    }
+}
+
+test "a choice never repeats, a jump goes round, and a hold waits" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(100),Vec.filled<i16>(100,8192)])
+        let a = add_wave(mut m.lib,0,0.0,0,0)
+        let b = add_wave(mut m.lib,1,0.0,0,0)
+        m.lib.book.players.push(forest.unity.SoundPlayer { kind:.Many,choice:2,parts:[(a,1.0),(b,1.0)],loops:5 })
+        let many = number(mut m.lib,.Player,m.lib.book.players.len()-1)
+        add_event(mut m.lib,"event:/many",line_of([box_at(many,0,100,false)]),forest.unity.SoundBus {},[])
+        start_path(mut m,"event:/many")
+        let heard:Vec<f32> = []
+        for _ in 0..6 { heard.push(listen_to(mut m,1).2) }
+        for i in 1..6 { assert be.core.abs(heard[i]-heard[i-1]) > 0.1 }
+        assert listen_to(mut m,2).2 == 0.0 && sounds_playing(m) == 0
+
+        // Round and round: at 2048 back to the marker at 0.
+        let mark = number(mut m.lib,.Nothing,0)
+        let round = line_of([box_at(a,0,100,false)])
+        round.marks.push((mark,0))
+        round.jumps.push(forest.unity.LineJump { mark,from:2048,to:2048,when:[],chance:100.0 })
+        add_event(mut m.lib,"event:/round",move round,forest.unity.SoundBus {},[])
+        start_path(mut m,"event:/round")
+        let beats:u64 = 0
+        for _ in 0..40 { if listen_to(mut m,1).2 > 0.1 { beats += 1 } }
+        assert beats >= 9 && beats <= 11 && sounds_playing(m) == 1
+        obey_sound(mut m,.Stop { tag:1,fade:false })
+        let _ = listen_to(mut m,1)
+
+        let wait = line_of([box_at(a,0,100,false),box_at(a,5000,100,false)])
+        wait.holds.push(1000)
+        add_event(mut m.lib,"event:/wait",move wait,forest.unity.SoundBus {},[])
+        start_path(mut m,"event:/wait")
+        assert listen_to(mut m,50).1 < 600 && sounds_playing(m) == 1
+    }
+}
+
+test "distance and side: the panner, and a curve over Distance" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(9000)])
+        let p = add_wave(mut m.lib,0,0.0,0,0)
+        let pan = Vec.filled<f32>(21,0.0)
+        pan[0] = 2.0
+        pan[11] = 1.0
+        pan[12] = 10.0
+        pan[13] = 110.0
+        m.lib.book.effects.push(forest.unity.SoundEffect { dsp:forest.unity.PANNER,off:false,values:pan })
+        let fx = number(mut m.lib,.Effect,0)
+        add_event(mut m.lib,"event:/far",line_of([box_at(p,0,9000,false)]),forest.unity.SoundBus { effects:[fx] },[])
+        assert sound_reach(m,"event:/far") == 110.0
+        obey_sound(mut m,.Play { tag:1,path:"event:/far",place:.Some(be.core.Vec3.new(60.0,0.0,0.0)),values:[],over:false })
+        let _ = listen_to(mut m,2)
+        // Sixty metres to the right: half as loud, and all of it in the right ear.
+        assert be.core.abs(m.desk.out[1000]) < 0.001 && near(m.desk.out[1001],0.125)
+        obey_sound(mut m,.Listen { ear:Ear { right:be.core.Vec3.new(-1.0,0.0,0.0) } })
+        let _ = listen_to(mut m,2)
+        assert near(m.desk.out[1000],0.125) && be.core.abs(m.desk.out[1001]) < 0.001
+        obey_sound(mut m,.Move { tag:1,place:be.core.Vec3.new(500.0,0.0,0.0) })
+        let _ = listen_to(mut m,2)
+        assert m.desk.voices == 0 && sounds_playing(m) == 1
+    }
+}
+
+test "a menu silences the game but not itself, and volumes are two" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(48000)])
+        let p = add_wave(mut m.lib,0,0.0,-1,0)
+        for path in ["event:/game","event:/music/song"] { add_event(mut m.lib,path,line_of([box_at(p,0,480000,false)]),forest.unity.SoundBus {},[]) }
+        start_path(mut m,"event:/game")
+        obey_sound(mut m,.Play { tag:2,path:"event:/music/song",place:.None,values:[],over:true })
+        obey_sound(mut m,.Volumes { effects:0.5,music:0.25 })
+        assert near(listen_to(mut m,4).2,0.75*0.25*0.7071)
+        obey_sound(mut m,.Hush { on:true })
+        let _ = listen_to(mut m,40)
+        assert near(listen_to(mut m,2).2,0.25*0.25*0.7071)
+        obey_sound(mut m,.Hush { on:false })
+        let _ = listen_to(mut m,40)
+        assert near(listen_to(mut m,2).2,0.75*0.25*0.7071)
+        obey_sound(mut m,.Clear)
+        let _ = listen_to(mut m,100)
+        assert sounds_playing(m) == 1
+    }
+}
+
+test "orders arrive in their order, news comes back, and an unheard mixer isn't flooded" {
+    let post = open_post()
+    assert post != 0
+    let m = stage_mixer([flat_sample(48000)])
+    let p = add_wave(mut m.lib,0,0.0,-1,0)
+    add_event(mut m.lib,"event:/hum",line_of([box_at(p,0,48000,false)]),forest.unity.SoundBus {},[])
+    let waiting:Vec<SoundOrder> = [.Play { tag:3,path:"event:/hum",place:.None,values:[],over:false },.Volumes { effects:0.25,music:1.0 }]
+    send_orders(post,mut waiting)
+    assert waiting.is_empty() && read_news(post).is_some()
+    assert !serve_post(post,mut m,0.0) && sounds_playing(m) == 1 && m.effects == 0.25
+    assert !serve_post(post,mut m,0.5)
+    let .Some(n) = read_news(post) else { assert false }
+    assert n.ready && n.playing == 1 && n.peak == 0.5
+    for i in 0..1000 { waiting.push(.Stop { tag:i,fade:true }) }
+    send_orders(post,mut waiting)
+    assert !serve_post(post,mut m,0.0) && sounds_playing(m) == 1
+    // While the mixer is held up, what comes one at a time doesn't pile up either: the first is long forgotten.
+    for i in 3..1000 {
+        waiting.push(.Stop { tag:i,fade:false })
+        send_orders(post,mut waiting)
+    }
+    assert !serve_post(post,mut m,0.0)
+    provide { std.sys.Host } { let _ = listen_to(mut m,1) }
+    assert sounds_playing(m) == 1
+    end_post(post)
+    assert serve_post(post,mut m,0.0) && !post_left(post)
+    leave_post(post)
+    assert post_left(post) && post_left(0)
+    assert std.hot.try_box_drop<SoundPost>(post)
+    // Gone: nothing breaks.
+    assert read_news(post).is_none() && take_reaches(post).is_empty()
+}
+
+test "with many voices the quietest give way" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(48000)])
+        for i in 0..40 {
+            let p = add_wave(mut m.lib,0,-1.0*i.to_f32()-6.0,-1,0)
+            add_event(mut m.lib,"event:/$i",line_of([box_at(p,0,48000,false)]),forest.unity.SoundBus {},[])
+            obey_sound(mut m,.Play { tag:0,path:"event:/$i",place:.Some(be.core.Vec3.ZERO),values:[],over:false })
+        }
+        mix_sounds(mut m)
+        assert m.desk.voices == 40
+        let _ = listen_to(mut m,90)
+        assert m.desk.voices <= 20 && m.desk.voices >= 6 && sounds_playing(m) == 40
+        // The loudest are all still there: flat ones from -6 dB down add up to nearly all of the sum.
+        assert listen_to(mut m,1).2 > 0.3
+    }
+}
+
+test "a sound that nobody stops ends by itself, even where its event would wait" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(700)])
+        let p = add_wave(mut m.lib,0,0.0,0,0)
+        m.lib.book.params.push(forest.unity.SoundParam { name:"fall",kind:.Game,least:0.0,most:1.0,start:0.0,drift:0.0,chase:0.0 })
+        let x = number(mut m.lib,.Param,0)
+        m.lib.book.sheets.push(forest.unity.SoundSheet { param:x,boxes:[(p,0.5,0.5)] })
+        let sheet = number(mut m.lib,.Sheet,0)
+        add_event(mut m.lib,"event:/land",line_of([]),forest.unity.SoundBus {},[sheet])
+        for tag in [0u64,9] {
+            obey_sound(mut m,.Play { tag,path:"event:/land",place:.None,values:[("fall",0.75)],over:false })
+            assert listen_to(mut m,8).2 > 0.1
+            assert sounds_playing(m) == (if tag == 0 { 0 } else { 1 })
+        }
+    }
+}
+
+test "an event without a release of its own fades when asked to, and stops at once otherwise" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(480000)])
+        let p = add_wave(mut m.lib,0,0.0,-1,0)
+        add_event(mut m.lib,"event:/hum",line_of([box_at(p,0,480000,false)]),forest.unity.SoundBus {},[])
+        for fade in [false,true] {
+            obey_sound(mut m,.Play { tag:4,path:"event:/hum",place:.None,values:[],over:false })
+            let full = listen_to(mut m,8).2
+            obey_sound(mut m,.Stop { tag:4,fade })
+            let _ = listen_to(mut m,46)
+            // 46 blocks are half a second.
+            assert sounds_playing(m) == (if fade { 1 } else { 0 })
+            let half = listen_to(mut m,1).2
+            if fade { assert half > full*0.4 && half < full*0.6 } else { assert half == 0.0 }
+            let _ = listen_to(mut m,60)
+            assert sounds_playing(m) == 0
+        }
+    }
+}
+
+test "a hushed game goes on where it was" {
+    provide { std.sys.Host } {
+        let m = stage_mixer([flat_sample(4800)])
+        let p = add_wave(mut m.lib,0,0.0,0,0)
+        // A tenth of a second in, and heard for as long.
+        add_event(mut m.lib,"event:/late",line_of([box_at(p,4800,4800,false)]),forest.unity.SoundBus {},[])
+        obey_sound(mut m,.Hush { on:true })
+        let _ = listen_to(mut m,50)
+        start_path(mut m,"event:/late")
+        let _ = listen_to(mut m,200)
+        assert sounds_playing(m) == 1
+        obey_sound(mut m,.Hush { on:false })
+        assert listen_to(mut m,15).2 > 0.05
+    }
+}

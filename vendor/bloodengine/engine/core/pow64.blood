@@ -1,0 +1,228 @@
+/// pow for f64: FreeBSD's e_pow.c, as musl 1.1.18 has it, with + - * / and sqrt only. Not correctly
+/// rounded. The raised-flag lines of the C code are left out. A NaN result is always the same NaN.
+/// Ported from PurrNet Cheetah, engine/src/math64/pow.c (musl, MIT). Don't reorder the arithmetic.
+namespace be.core
+
+priv const POW_BP: [f64; 2] = [1.0, 1.5]
+priv const POW_DP_H: [f64; 2] = [0.0, 5.84962487220764160156e-01]
+priv const POW_DP_L: [f64; 2] = [0.0, 1.35003920212974897128e-08]
+priv const POW_TWO53: f64 = 9007199254740992.0
+priv const POW_HUGE: f64 = 1.0e300
+priv const POW_TINY: f64 = 1.0e-300
+priv const POW_L1: f64 = 5.99999999999994648725e-01
+priv const POW_L2: f64 = 4.28571428578550184252e-01
+priv const POW_L3: f64 = 3.33333329818377432918e-01
+priv const POW_L4: f64 = 2.72728123808534006489e-01
+priv const POW_L5: f64 = 2.30660745775561754067e-01
+priv const POW_L6: f64 = 2.06975017800338417784e-01
+priv const POW_P1: f64 = 1.66666666666666019037e-01
+priv const POW_P2: f64 = -2.77777777770155933842e-03
+priv const POW_P3: f64 = 6.61375632143793436117e-05
+priv const POW_P4: f64 = -1.65339022054652515390e-06
+priv const POW_P5: f64 = 4.13813679705723846039e-08
+priv const POW_LG2: f64 = 6.93147180559945286227e-01
+priv const POW_LG2_H: f64 = 6.93147182464599609375e-01
+priv const POW_LG2_L: f64 = -1.90465429995776804525e-09
+priv const POW_OVT: f64 = 8.0085662595372944372e-017
+priv const POW_CP: f64 = 9.61796693925975554329e-01
+priv const POW_CP_H: f64 = 9.61796700954437255859e-01
+priv const POW_CP_L: f64 = -7.02846165095275826516e-09
+priv const POW_IVLN2: f64 = 1.44269504088896338700e+00
+priv const POW_IVLN2_H: f64 = 1.44269502162933349609e+00
+priv const POW_IVLN2_L: f64 = 1.92596299112661746887e-08
+
+
+/// The sign of the result of x ** y if it is -1: x negative, y an odd whole number.
+/// 0 if y is not a whole number, 1 if odd, 2 if even.
+@overflow(wrap)
+priv fn whole_kind(hx: i32, ly: u32, iy: i32) -> i32 {
+    let kind: i32 = 0
+    if hx < 0 {
+        if iy >= 0x43400000 {
+            kind = 2
+        } else if iy >= 0x3ff00000 {
+            let k = (iy >> 20) - 0x3ff
+            if k > 20 {
+                let j = ly >> (52 - k).to_u32()
+                if (j << (52 - k).to_u32()) == ly { kind = 2 - (j & 1).to_i32() }
+            } else if ly == 0 {
+                let j = (iy >> (20 - k)).to_u32()
+                if (j << (20 - k).to_u32()) == iy.to_u32() { kind = 2 - (j & 1).to_i32() }
+            }
+        }
+    }
+    kind
+}
+
+@overflow(wrap)
+pub fn pow_f64(x: f64, y: f64) -> f64 {
+    let hx = high_word(x).to_i32()
+    let lx = low_word(x)
+    let hy = high_word(y).to_i32()
+    let ly = low_word(y)
+    let ix = hx & 0x7fffffff
+    let iy = hy & 0x7fffffff
+    let huge = POW_HUGE
+    let tiny = POW_TINY
+
+    if (iy.to_u32() | ly) == 0 { return 1.0 }
+    if hx == 0x3ff00000 && lx == 0 { return 1.0 }
+    if ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0) {
+        return std.f64.NAN
+    }
+
+    // 0 if x is negative and y is not a whole number, 1 if it is odd, 2 if even.
+    let yisint = whole_kind(hx, ly, iy)
+
+    if ly == 0 {
+        if iy == 0x7ff00000 {
+            // y is infinite
+            if ((ix - 0x3ff00000).to_u32() | lx) == 0 { return 1.0 }
+            if ix >= 0x3ff00000 { return if hy >= 0 { y } else { 0.0 } }
+            return if hy >= 0 { 0.0 } else { -y }
+        }
+        if iy == 0x3ff00000 {
+            // y is 1 or -1
+            if hy >= 0 { return x }
+            return 1.0 / x
+        }
+        if hy == 0x40000000 { return x * x }
+        if hy == 0x3fe00000 && hx >= 0 { return std.f64.sqrt(x) }
+    }
+
+    let ax = std.f64.abs(x)
+    if lx == 0 && (ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000) {
+        // x is 0, infinite or 1, in size
+        let z = ax
+        if hy < 0 { z = 1.0 / z }
+        if hx < 0 {
+            if ((ix - 0x3ff00000).to_u32() | yisint.to_u32()) == 0 {
+                return std.f64.NAN
+            } else if yisint == 1 {
+                z = -z
+            }
+        }
+        return z
+    }
+
+    let s: f64 = 1.0
+    if hx < 0 {
+        if yisint == 0 { return std.f64.NAN }
+        if yisint == 1 { s = -1.0 }
+    }
+
+    let t1: f64 = 0.0
+    let t2: f64 = 0.0
+    if iy > 0x41e00000 {
+        // |y| over 2^31
+        if iy > 0x43f00000 {
+            // over 2^64: certain to over- or underflow
+            if ix <= 0x3fefffff { return if hy < 0 { huge * huge } else { tiny * tiny } }
+            if ix >= 0x3ff00000 { return if hy > 0 { huge * huge } else { tiny * tiny } }
+        }
+        // over- or underflow if x is not close to 1
+        if ix < 0x3fefffff { return if hy < 0 { s * huge * huge } else { s * tiny * tiny } }
+        if ix > 0x3ff00000 { return if hy > 0 { s * huge * huge } else { s * tiny * tiny } }
+        // |1-x| is at most 2^-20: log(x) by x - x^2/2 + x^3/3 - x^4/4
+        let t = ax - 1.0
+        let w = (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))
+        let u = POW_IVLN2_H * t
+        let v = t * POW_IVLN2_L - w * POW_IVLN2
+        t1 = with_low_word(u + v, 0)
+        t2 = v - (t1 - u)
+    } else {
+        let n: i32 = 0
+        let ixn = ix
+        let axn = ax
+        // A subnormal x: scale it up.
+        if ixn < 0x00100000 {
+            axn *= POW_TWO53
+            n -= 53
+            ixn = high_word(axn).to_i32()
+        }
+        n += (ixn >> 20) - 0x3ff
+        let j = ixn & 0x000fffff
+        // Which interval of x is it in?
+        ixn = j | 0x3ff00000
+        let k: i32 = 0
+        if j <= 0x3988e {
+            k = 0
+        } else if j < 0xbb67a {
+            k = 1
+        } else {
+            k = 0
+            n += 1
+            ixn -= 0x00100000
+        }
+        axn = with_high_word(axn, ixn.to_u32())
+        let ku = k.to_u64()
+
+        // log(ax) as 2/(3 ln 2) * (u + v)
+        let u = axn - POW_BP[ku]
+        let v = 1.0 / (axn + POW_BP[ku])
+        let ss = u * v
+        let s_h = with_low_word(ss, 0)
+        // t_h = axn + bp[k], high part
+        let t_h = with_high_word(0.0, (((ixn >> 1) | 0x20000000) + 0x00080000 + (k << 18)).to_u32())
+        let t_l = axn - (t_h - POW_BP[ku])
+        let s_l = v * ((u - s_h * t_h) - s_h * t_l)
+        let s2 = ss * ss
+        let r = s2 * s2 * (POW_L1 + s2 * (POW_L2 + s2 * (POW_L3 + s2 * (POW_L4 + s2 * (POW_L5 + s2 * POW_L6)))))
+        r += s_l * (s_h + ss)
+        s2 = s_h * s_h
+        t_h = with_low_word(3.0 + s2 + r, 0)
+        t_l = r - ((t_h - 3.0) - s2)
+        // u + v = ss * (1 + ...)
+        u = s_h * t_h
+        v = s_l * t_h + t_l * ss
+        let p_h = with_low_word(u + v, 0)
+        let p_l = v - (p_h - u)
+        let z_h = POW_CP_H * p_h
+        let z_l = POW_CP_L * p_h + p_l * POW_CP + POW_DP_L[ku]
+        let t = n.to_f64()
+        t1 = with_low_word(((z_h + z_l) + POW_DP_H[ku]) + t, 0)
+        t2 = z_l - (((t1 - t) - POW_DP_H[ku]) - z_h)
+    }
+
+    // Split up y into y1 + y2 and compute (y1 + y2) * (t1 + t2).
+    let y1 = with_low_word(y, 0)
+    let p_l = (y - y1) * t1 + y * t2
+    let p_h = y1 * t1
+    let z = p_l + p_h
+    let j = high_word(z).to_i32()
+    let i = low_word(z).to_i32()
+    if j >= 0x40900000 {
+        // z of 1024 or more
+        if (((j - 0x40900000) | i).to_u32()) != 0 { return s * huge * huge }
+        if p_l + POW_OVT > z - p_h { return s * huge * huge }
+    } else if (j & 0x7fffffff) >= 0x4090cc00 {
+        // z of -1075 or less
+        if ((j.to_u32() - 0xc090cc00) | i.to_u32()) != 0 { return s * tiny * tiny }
+        if p_l <= z - p_h { return s * tiny * tiny }
+    }
+
+    // 2^(p_h + p_l): n is the whole part of z, rounded.
+    let i2 = j & 0x7fffffff
+    let k = (i2 >> 20) - 0x3ff
+    let n: i32 = 0
+    if i2 > 0x3fe00000 {
+        n = j + (0x00100000 >> (k + 1))
+        k = ((n & 0x7fffffff) >> 20) - 0x3ff
+        let t = with_high_word(0.0, (n & ~(0x000fffff >> k)).to_u32())
+        n = ((n & 0x000fffff) | 0x00100000) >> (20 - k)
+        if j < 0 { n = -n }
+        p_h -= t
+    }
+    let t = p_l + p_h
+    t = with_low_word(t, 0)
+    let u = t * POW_LG2_H
+    let v = (p_l - (t - p_h)) * POW_LG2 + t * POW_LG2_L
+    let z2 = u + v
+    let w = v - (z2 - u)
+    t = z2 * z2
+    let t3 = z2 - t * (POW_P1 + t * (POW_P2 + t * (POW_P3 + t * (POW_P4 + t * POW_P5))))
+    let r = (z2 * t3) / (t3 - 2.0) - (w + z2 * w)
+    let z3 = 1.0 - (r - z2)
+    let jz = (high_word(z3) + (n.to_u32() << 20)).to_i32()
+    if (jz >> 20) <= 0 { s * scalbn(z3, n) } else { s * with_high_word(z3, jz.to_u32()) }
+}

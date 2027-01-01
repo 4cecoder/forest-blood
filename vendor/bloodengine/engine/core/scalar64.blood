@@ -1,0 +1,74 @@
+/// f64 helpers, the same as scalar.blood's for f32 and with the same operation order.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the double scalars (MIT).
+namespace be.core
+
+pub const DEG2RAD_F64: f64 = 0.017453292519943295
+pub const RAD2DEG_F64: f64 = 57.29577951308232
+/// The smallest f64 that is not subnormal.
+pub const DBL_MIN_NORMAL: f64 = 2.2250738585072014e-308
+
+pub fn abs_f64(x: f64) -> f64 { std.f64.from_bits(x.to_bits() & 0x7fffffffffffffff) }
+
+pub fn copysign_f64(magnitude: f64, sign: f64) -> f64 {
+    std.f64.from_bits((magnitude.to_bits() & 0x7fffffffffffffff) | (sign.to_bits() & 0x8000000000000000))
+}
+
+/// 1, -1 or 0 (also 0 for NaN).
+pub fn sign_f64(x: f64) -> f64 {
+    let up: f64 = if x > 0.0 { 1.0 } else { 0.0 }
+    let down: f64 = if x < 0.0 { 1.0 } else { 0.0 }
+    up - down
+}
+
+/// Every f64 but NaN and the infinities, read from the bits.
+pub fn is_finite_f64(x: f64) -> bool { (x.to_bits() & 0x7ff0000000000000) != 0x7ff0000000000000 }
+
+/// With one NaN argument, `min_f64` and `max_f64` return the other one.
+pub fn min_f64(a: f64, b: f64) -> f64 { if a < b || b != b { a } else { b } }
+pub fn max_f64(a: f64, b: f64) -> f64 { if a > b || b != b { a } else { b } }
+
+/// NaN gives `lo`, so a clamped value is always in range.
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { if x == x { max_f64(lo, min_f64(hi, x)) } else { lo } }
+
+/// NaN gives 0.
+pub fn saturate_f64(x: f64) -> f64 { clamp_f64(x, 0.0, 1.0) }
+
+/// From 2^52 up every f64 is already a whole number (or infinite or NaN).
+pub fn trunc_f64(x: f64) -> f64 {
+    if !(abs_f64(x) < 4503599627370496.0) { return x }
+    copysign_f64(x.to_i64().to_f64(), x)
+}
+
+pub fn floor_f64(x: f64) -> f64 {
+    let t = trunc_f64(x)
+    if t > x { t - 1.0 } else { t }
+}
+
+pub fn ceil_f64(x: f64) -> f64 {
+    let t = trunc_f64(x)
+    if t < x { t + 1.0 } else { t }
+}
+
+/// The nearest whole number, ties to even: adding and taking away 2^52 rounds in the FPU.
+pub fn round_f64(x: f64) -> f64 {
+    let a = abs_f64(x)
+    if !(a < 4503599627370496.0) { return x }
+    copysign_f64((a + 4503599627370496.0) - 4503599627370496.0, x)
+}
+
+pub fn frac_f64(x: f64) -> f64 { x - floor_f64(x) }
+
+/// 1 / sqrt, exact, not an approximation.
+pub fn rsqrt_f64(x: f64) -> f64 { 1.0 / std.f64.sqrt(x) }
+
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 { a + t * (b - a) }
+pub fn unlerp_f64(a: f64, b: f64, x: f64) -> f64 { (x - a) / (b - a) }
+pub fn step_f64(edge: f64, x: f64) -> f64 { if x >= edge { 1.0 } else { 0.0 } }
+
+pub fn smoothstep_f64(a: f64, b: f64, x: f64) -> f64 {
+    let t = saturate_f64((x - a) / (b - a))
+    t * t * (3.0 - (2.0 * t))
+}
+
+pub fn radians_f64(degrees: f64) -> f64 { degrees * DEG2RAD_F64 }
+pub fn degrees_f64(radians: f64) -> f64 { radians * RAD2DEG_F64 }

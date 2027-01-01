@@ -1,0 +1,171 @@
+namespace forest.unity
+
+// AssetStudio Classes/Mesh.cs, Unity 5.6 player layout. See licenses/UnityReaders-MIT.txt.
+@derive(std.Json)
+pub struct Section { pub first: u64, pub count: u64, pub topology: u64 }
+@derive(std.Json)
+pub struct Geometry { pub positions: Vec<Vec<f64>>, pub normals: Vec<Vec<f64>>, pub colors: Vec<Vec<f64>>, pub uv0: Vec<Vec<f64>>, pub uv1: Vec<Vec<f64>>, pub uv2: Vec<Vec<f64>>, pub uv3: Vec<Vec<f64>>, pub tangents: Vec<Vec<f64>>, pub indices: Vec<u64>, pub sections: Vec<Section> }
+
+fn skip_records(b: [u8], mut c: Cursor, stride: u64) fails { std.Malformed } {
+    let count = number(b, mut c, 4)?
+    let _ = advance(mut c, count * stride)?
+}
+
+pub fn mesh(b: [u8], index: u64) -> Geometry fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) || index >= dir.entries.len() {
+        fail std.Malformed { at: index }
+    }
+    let entry = dir.entries[index]
+    if entry.class_id != 43 { fail std.Malformed { at: index } }
+    decode_mesh(b, entry)?
+}
+
+/// A mesh whose directory entry is at hand already.
+pub fn mesh_at(b: [u8], entry: Entry) -> Geometry fails { std.Malformed } {
+    check_range(entry.offset, entry.size, b.len())?
+    if entry.class_id != 43 { fail std.Malformed { at: entry.offset } }
+    decode_mesh(b, entry)?
+}
+
+fn decode_mesh(b: [u8], entry: Entry) -> Geometry fails { std.Malformed } {
+    let c = Cursor { pos: entry.offset, end: entry.offset + entry.size, be: b[16] == 1 }
+    aligned_text(b, mut c)?
+    let sections = Vec.new<Section>()
+    let n = number(b, mut c, 4)?
+    if n > 65536 { fail std.Malformed { at: c.pos } }
+    for i in 0..n {
+        let start = number(b, mut c, 4)?
+        if start % 2 != 0 { fail std.Malformed { at: c.pos } }
+        let count = number(b, mut c, 4)?
+        let topology = number(b, mut c, 4)?
+        advance(mut c, 32)?
+        sections.push(Section { first: start/2, count, topology })
+    }
+    // Blend vertices, frames, named channels, weights, bind poses and bone hashes.
+    skip_records(b, mut c, 40)?
+    skip_records(b, mut c, 12)?
+    let shapes = number(b, mut c, 4)?
+    for i in 0..shapes {
+        aligned_text(b, mut c)?
+        advance(mut c, 12)?
+    }
+    skip_records(b, mut c, 4)?
+    skip_records(b, mut c, 64)?
+    skip_records(b, mut c, 4)?
+    advance(mut c, 4)?
+    let compression = number(b, mut c, 1)?
+    if compression > 3 { fail std.Malformed { at: c.pos } }
+    advance(mut c, 3)?
+    let bytes = number(b, mut c, 4)?
+    if bytes % 2 != 0 || bytes > 8388608 { fail std.Malformed { at: c.pos } }
+    let start = advance(mut c, bytes)?
+    let ic = Cursor { pos: start, end: c.pos, be: c.be }
+    advance(mut c, (4 - c.pos % 4) % 4)?
+    skip_records(b, mut c, 32)?
+    advance(mut c, 4)?
+    let vertices = number(b, mut c, 4)?
+    let channels = number(b, mut c, 4)?
+    if vertices > 65536 || channels > 32 { fail std.Malformed { at: c.pos } }
+    if compression != 0 {
+        // The 5.6 packed layout uses empty ordinary vertex and index buffers.
+        if vertices != 0 || bytes != 0 { fail std.Malformed { at: c.pos } }
+        advance(mut c, channels * 4)?
+        if number(b, mut c, 4)? != 0 { fail std.Malformed { at: c.pos } }
+        return packed_geometry(b, mut c, move sections)?
+    }
+    if channels == 0 { fail std.Malformed { at: c.pos } }
+    let strides: [u64; 32] = [0; 32]
+    let starts: [u64; 32] = [0; 32]
+    let layout = Vec.new<Channel>()
+    for i in 0..channels {
+        let stream = number(b, mut c, 1)?
+        let offset = number(b, mut c, 1)?
+        let format = number(b, mut c, 1)?
+        let dim = number(b, mut c, 1)? & 15
+        if i == 2 && format == 2 && dim != 0 { dim = 4 }
+        if stream >= 32 || dim > 4 || (i == 0 && dim != 3) { fail std.Malformed { at: c.pos } }
+        let width: u64 = match format {
+            0 => 4
+            1 => 2
+            2 => 1
+            3 => 1
+            4 => 4
+            _ => { fail std.Malformed { at: c.pos } }
+        }
+        strides[stream] += width * dim
+        layout.push(Channel { stream, offset, format, dim, width })
+    }
+    let size = number(b, mut c, 4)?
+    let data = advance(mut c, size)?
+    let relative: u64 = 0
+    for i in 0..32 {
+        if strides[i] == 0 { continue }
+        check_range(relative, vertices*strides[i], size)?
+        starts[i] = data + relative
+        relative += vertices*strides[i]
+        relative += (16 - relative%16)%16
+    }
+    let attrs = Vec.new<Vec<Vec<f64>>>()
+    for i in 0..8 {
+        if i >= channels { attrs.push([]); continue }
+        let ch = layout[i]
+        let stride = strides[ch.stream]
+        if ch.dim != 0 { check_range(ch.offset, ch.width*ch.dim, stride)? }
+        attrs.push(attribute(b, c.be, starts[ch.stream], stride, vertices, ch)?)
+    }
+    let indices = Vec.new<u64>()
+    while ic.pos < ic.end {
+        let value = number(b, mut ic, 2)?
+        if value >= vertices { fail std.Malformed { at: ic.pos } }
+        indices.push(value)
+    }
+    for s in sections { check_range(s.first, s.count, indices.len())? }
+    Geometry { positions: std.mem.take(mut attrs[0]), normals: std.mem.take(mut attrs[1]), colors: std.mem.take(mut attrs[2]), uv0: std.mem.take(mut attrs[3]), uv1: std.mem.take(mut attrs[4]), uv2: std.mem.take(mut attrs[5]), uv3: std.mem.take(mut attrs[6]), tangents: std.mem.take(mut attrs[7]), indices, sections }
+}
+
+@derive(std.Json)
+pub struct Coverage {
+    decoded: u64, vertices: u64, normals: u64, uv0: u64, tangents: u64, colors: u64, skipped: Vec<u64>
+}
+
+pub fn mesh_report(b: [u8]) -> Coverage fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at: 8 } }
+    let stats = Coverage { decoded: 0, vertices: 0, normals: 0, uv0: 0, tangents: 0, colors: 0, skipped: [] }
+    let remaining = b.len()
+    for i in 0..dir.entries.len() {
+        let item = dir.entries[i]
+        if item.class_id != 43 { continue }
+        if item.size > remaining { fail std.Malformed { at: item.offset } }
+        remaining -= item.size
+        let result = try decode_mesh(b, item)
+        if result is .Ok(g) {
+            stats.decoded += 1
+            stats.vertices += g.positions.len()
+            if !g.normals.is_empty() { stats.normals += 1 }
+            if !g.uv0.is_empty() { stats.uv0 += 1 }
+            if !g.tangents.is_empty() { stats.tangents += 1 }
+            if !g.colors.is_empty() { stats.colors += 1 }
+        } else { stats.skipped.push(i) }
+    }
+    stats
+}
+
+// Collect only requested Mesh path IDs. A level's dependency table and
+// local Mesh entries share a single parse, regardless of instance count.
+pub fn collect_meshes(b: [u8], file: u64, wanted: Set<str>, mut cache: Map<str,Geometry>) -> Vec<External> fails { std.Malformed } {
+    let tables = Tables { scripts: [], externals: [] }
+    let dir = parse_file(b, file == 0, mut tables)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at: 8 } }
+    let remaining = b.len()
+    for entry in dir.entries {
+        if entry.class_id != 43 { continue }
+        let key = "$file/${entry.name}"
+        if !wanted.contains(key) || cache.contains(key) { continue }
+        if entry.size > remaining { fail std.Malformed { at:entry.offset } }
+        remaining -= entry.size
+        if (try decode_mesh(b,entry)) is .Ok(g) { cache.insert(key,g) }
+    }
+    tables.externals
+}

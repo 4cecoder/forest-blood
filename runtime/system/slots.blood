@@ -1,0 +1,124 @@
+namespace forest.host
+
+// Saved games and settings of the title menu: five single-player and five multiplayer slots, one file each, kept in the
+// player's own data folder and never in the installation.
+
+@derive(std.Json)
+struct SlotFile { version:u64, mode:str, level:u64, saved:i64, checkpoint:str, site:u64 = 0, time:f32 = 302.0 }
+
+/// `site` is the place where this game's plane came down, `time` the time of day.
+pub struct Saved { pub mode:Mode, pub level:u64, pub saved:i64, pub checkpoint:str, pub site:u64 = 0, pub time:f32 = FIRST_TIME }
+
+pub fn slot_path(home:str,shared:bool,slot:u64) -> str { "$home/${if shared { "host" } else { "solo" }}-${slot+1}" }
+
+fn read_slot_text(text:str) -> Option<Saved> {
+    let .Ok(f) = (try std.json.decode<SlotFile>(text)) else { return .None }
+    let .Some(mode) = mode_named(f.mode) else { return .None }
+    if !f.time.is_finite() || f.time < 0.0 || f.time >= 360.0 { return .None }
+    if f.version != 1 || f.saved < 0 || f.saved > 253402300799 { return .None }
+    .Some(Saved { mode,level:f.level,saved:f.saved,checkpoint:f.checkpoint,site:f.site,time:f.time })
+}
+
+/// A missing or damaged slot reads as empty.
+pub fn read_slot(home:str,shared:bool,slot:u64) -> Option<Saved> needs { std.sys.Fs } {
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("${slot_path(home,shared,slot)}.json",131072)) else { return .None }
+    let .Ok(text) = (try b.into_vec().to_str()) else { return .None }
+    read_slot_text(text)
+}
+
+/// The picture beside a slot: THUMB_W x THUMB_H, three bytes a pixel, top row first.
+pub const THUMB_W:u64 = 250
+pub const THUMB_H:u64 = 175
+
+pub fn read_thumb(home:str,shared:bool,slot:u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("${slot_path(home,shared,slot)}.rgb",THUMB_W*THUMB_H*3)) else { return .None }
+    let v = b.into_vec()
+    if v.len() == THUMB_W*THUMB_H*3 { .Some(v) } else { .None }
+}
+
+pub fn write_slot(home:str,shared:bool,slot:u64,s:Session,mode:Mode,site:u64,time:f32,now:i64,thumb:[u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("${slot_path(home,shared,slot)}.rgb",thumb)?
+    let text = std.json.encode(SlotFile { version:1,mode:mode_label(mode),level:s.level,saved:now,checkpoint:save_session(s),site,time })
+    std.sys.Fs.write_atomic("${slot_path(home,shared,slot)}.json",text)?
+}
+
+/// Keys by action, in the order of the key-binding screen: X11 keysyms without modifiers, 0 for none.
+pub const ACTIONS:u64 = 25
+const DEFAULT_KEYS:[u32;25] = [0x69,0x62,0x77,0x73,0x61,0x64,0x20,0xffe1,0xffe3,0x65,0x67,0x7a,0x63,0x6c,0x63,0x70,0x6d,0x71,0x31,0x32,0x33,0x34,0x72,0x65,0xff09]
+
+pub fn default_keys() -> Vec<u32> { [k for k in DEFAULT_KEYS] }
+
+/// What the options screen keeps. Sliders count 0 to 100; `fov` is degrees from top to bottom.
+@derive(Eq, std.Json)
+pub struct Settings { pub version:u64 = SETTINGS_VERSION, pub size:u64 = 2, pub preset:u64 = 1, pub fullscreen:bool = false, pub hud:bool = true,
+    pub bright:u64 = NEUTRAL_BRIGHT, pub contrast:u64 = NEUTRAL_CONTRAST, pub invert:bool = false, pub fov:u64 = 75,
+    /// The original starts without a limit; here it starts with one, to keep the machine cool.
+    pub uncapped:bool = false,
+    pub turn_x:u64 = 50, pub turn_y:u64 = 50, pub smooth:u64 = 10, pub sound:u64 = 50, pub music:u64 = 100, pub crouch_toggle:bool = false, pub sprint_toggle:bool = false,
+    pub keys:Vec<u32> = default_keys() }
+
+/// Where the tone sliders stand by default, as the original has them: gamma 2 of 1.5 to 2.3, contrast 1 of 0.9 to 1.15.
+pub const NEUTRAL_BRIGHT:u64 = 63
+pub const NEUTRAL_CONTRAST:u64 = 40
+const SETTINGS_VERSION:u64 = 2
+
+/// Heights that the world is drawn at; the picture is then scaled to the window.
+pub const RENDER_HEIGHTS:[u64;4] = [360,540,720,1080]
+
+// A value out of range goes back to its default and leaves the others alone.
+fn read_settings_text(text:str) -> Settings {
+    let d = Settings {}
+    let .Ok(s) = (try std.json.decode<Settings>(text)) else { return d }
+    if s.version == 0 || s.version > SETTINGS_VERSION { return d }
+    // Version 1 had both tone sliders neutral at 50, on another scale.
+    if s.version == 1 { s.bright = d.bright; s.contrast = d.contrast; s.version = SETTINGS_VERSION }
+    if s.size >= RENDER_HEIGHTS.len() { s.size = d.size }
+    if s.preset > 1 { s.preset = d.preset }
+    if s.bright > 100 { s.bright = d.bright }
+    if s.contrast > 100 { s.contrast = d.contrast }
+    if s.fov < 60 || s.fov > 95 { s.fov = d.fov }
+    if s.turn_x > 100 { s.turn_x = d.turn_x }
+    if s.turn_y > 100 { s.turn_y = d.turn_y }
+    if s.smooth > 100 { s.smooth = d.smooth }
+    if s.sound > 100 { s.sound = d.sound }
+    if s.music > 100 { s.music = d.music }
+    if s.keys.len() != ACTIONS { s.keys = default_keys() }
+    s
+}
+
+pub fn read_settings(home:str) -> Settings needs { std.sys.Fs } {
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("$home/settings.json",4096)) else { return read_settings_text("") }
+    let .Ok(text) = (try b.into_vec().to_str()) else { return read_settings_text("") }
+    read_settings_text(text)
+}
+
+pub fn write_settings(home:str,s:Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$home/settings.json",std.json.encode(s))?
+}
+
+pub fn use_detail(mut s:Session,reduced:bool) { s.fast = reduced }
+
+test "slots: paths differ, a good file reads back and bad ones read as empty" {
+    assert slot_path("/x",false,0) == "/x/solo-1" && slot_path("/x",true,4) == "/x/host-5"
+    let good = SlotFile { version:1,mode:"PEACEFUL",level:2,saved:5,checkpoint:"{}" }
+    let .Some(s) = read_slot_text(std.json.encode(good)) else { assert false; return }
+    assert s.mode == .Peaceful && s.level == 2 && s.saved == 5 && s.checkpoint == "{}"
+    good.mode = "EASY"
+    assert read_slot_text(std.json.encode(good)).is_none()
+    good.mode = "HARD"
+    good.version = 2
+    assert read_slot_text(std.json.encode(good)).is_none()
+    assert read_slot_text("static").is_none()
+}
+
+test "settings: an old file keeps what it knew, one bad value spoils only itself, and keys come back" {
+    let old = read_settings_text(r#"{"version":1,"size":3,"preset":0,"fullscreen":true,"hud":false,"bright":80,"contrast":50,"invert":true}"#)
+    assert old.size == 3 && old.preset == 0 && old.fullscreen && !old.hud && old.invert
+    assert old.bright == NEUTRAL_BRIGHT && old.contrast == NEUTRAL_CONTRAST && old.fov == 75 && !old.uncapped && old.keys == default_keys()
+    let bad = read_settings_text(r#"{"version":2,"size":9,"fov":200,"turn_x":101,"sound":101,"music":30,"smooth":7}"#)
+    assert bad.size == 2 && bad.fov == 75 && bad.turn_x == 50 && bad.sound == 50 && bad.music == 30 && bad.smooth == 7
+    let s = Settings { fov:90,crouch_toggle:true }
+    s.keys[3] = 0
+    assert read_settings_text(std.json.encode(s)) == s
+    for text in ["","{}x",r#"{"version":3,"size":1}"#,r#"{"keys":[1,2]}"#] { assert read_settings_text(text) == Settings {} }
+}

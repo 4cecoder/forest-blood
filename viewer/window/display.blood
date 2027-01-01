@@ -1,0 +1,366 @@
+namespace viewer
+
+// Xlib on Linux LP64. XIDs and pointer-sized handles live only in this module.
+// All X calls run on the main thread. Xlib owns the display and graphics context.
+extern service Display {
+    fn visual(display: u64, screen: i32) -> u64 = "XDefaultVisual"
+    fn image(display: u64, visual: u64, depth: u32, format: i32, offset: i32, @ptr pixels: [u32], w: u32, h: u32, pad: i32, stride: i32) -> u64 = "XCreateImage"
+    fn pixel(image: u64, x: i32, y: i32) -> u64 = "XGetPixel"
+    fn put(display: u64, window: u64, gc: u64, image: u64, sx: i32, sy: i32, x: i32, y: i32, width: u32, height: u32) -> i32 = "XPutImage"
+    fn release(address: u64) -> i32 = "XFree"
+    fn open(@ptr name: Option<[u8]>) -> u64 = "XOpenDisplay"
+    fn close(display: u64) -> i32 = "XCloseDisplay"
+    fn screen(display: u64) -> i32 = "XDefaultScreen"
+    fn root(display: u64, screen: i32) -> u64 = "XRootWindow"
+    fn depth(display: u64, screen: i32) -> i32 = "XDefaultDepth"
+    fn window(display: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border: u32, edge: u64, background: u64) -> u64 = "XCreateSimpleWindow"
+    fn title(display: u64, window: u64, name: std.ffi.CStr) -> i32 = "XStoreName"
+    fn hints(display: u64, window: u64, data: SizeHints) = "XSetWMNormalHints"
+    fn atom(display: u64, name: std.ffi.CStr, existing: i32) -> u64 = "XInternAtom"
+    fn protocols(display: u64, window: u64, @ptr atoms: [u64], count: i32) -> i32 = "XSetWMProtocols"
+    fn select(display: u64, window: u64, events: i64) -> i32 = "XSelectInput"
+    fn map(display: u64, window: u64) -> i32 = "XMapWindow"
+    fn gc(display: u64, drawable: u64, mask: u64, @ptr values: Option<[u8]>) -> u64 = "XCreateGC"
+    fn exposures(display: u64, gc: u64, enabled: i32) -> i32 = "XSetGraphicsExposures"
+    fn flush(display: u64) -> i32 = "XFlush"
+    fn next(display: u64, @ptr mut event: [u64]) -> i32 = "XNextEvent"
+    fn pending(display: u64) -> i32 = "XPending"
+    fn peek(display: u64, @ptr mut event: [u64]) -> i32 = "XPeekEvent"
+    fn detectable(display: u64, request: i32, mut supported: i32) -> i32 = "XkbSetDetectableAutoRepeat"
+    fn lookup(@ptr event: [u64], @ptr mut bytes: [u8], size: i32, mut symbol: u64, @ptr compose: Option<[u8]>) -> i32 = "XLookupString"
+    fn send(display: u64, window: u64, propagate: i32, mask: i64, @ptr event: [u64]) -> i32 = "XSendEvent"
+    fn grab(display: u64, window: u64, owner: i32, events: u32, pointer_mode: i32, keyboard_mode: i32, confine: u64, cursor: u64, time: u64) -> i32 = "XGrabPointer"
+    fn ungrab(display: u64, time: u64) -> i32 = "XUngrabPointer"
+    fn warp(display: u64, from: u64, to: u64, sx: i32, sy: i32, w: u32, h: u32, x: i32, y: i32) -> i32 = "XWarpPointer"
+    fn bitmap(display: u64, drawable: u64, @ptr bits: [u8], w: u32, h: u32) -> u64 = "XCreateBitmapFromData"
+    fn cursor(display: u64, source: u64, mask: u64, @ptr front: [u64], @ptr back: [u64], x: u32, y: u32) -> u64 = "XCreatePixmapCursor"
+    fn use_cursor(display: u64, window: u64, cursor: u64) -> i32 = "XDefineCursor"
+    fn plain_cursor(display: u64, window: u64) -> i32 = "XUndefineCursor"
+    fn free_cursor(display: u64, cursor: u64) -> i32 = "XFreeCursor"
+    fn free_pixmap(display: u64, pixmap: u64) -> i32 = "XFreePixmap"
+    fn free_gc(display: u64, gc: u64) -> i32 = "XFreeGC"
+    fn pixmap(display: u64, drawable: u64, w: u32, h: u32, depth: u32) -> u64 = "XCreatePixmap"
+    fn point(display: u64, window: u64, cursor: u64) -> i32 = "XDefineCursor"
+    fn render(display: u64, mut event: i32, mut error: i32) -> i32 = "XRenderQueryExtension"
+    fn render_format(display: u64, kind: i32) -> u64 = "XRenderFindStandardFormat"
+    fn picture(display: u64, drawable: u64, format: u64, mask: u64, @ptr values: Option<[u8]>) -> u64 = "XRenderCreatePicture"
+    fn picture_cursor(display: u64, picture: u64, x: u32, y: u32) -> u64 = "XRenderCreateCursor"
+    fn free_picture(display: u64, picture: u64) = "XRenderFreePicture"
+    @c_symbol("forest_x_error") fn x_error_at() -> std.ffi.CFn<fn(u64,u64) -> i32>
+    @c_symbol("forest_x_gone") fn x_gone_at() -> std.ffi.CFn<fn(u64) -> i32>
+    fn on_error(act: std.ffi.CFn<fn(u64,u64) -> i32>) -> u64 = "XSetErrorHandler"
+    fn on_gone(act: std.ffi.CFn<fn(u64) -> i32>) -> u64 = "XSetIOErrorHandler"
+    fn sync(display: u64, discard: i32) -> i32 = "XSync"
+    fn set_words(display: u64, window: u64, name: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], count: i32) -> i32 = "XChangeProperty"
+    fn set_text(display: u64, window: u64, name: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], count: i32) -> i32 = "XChangeProperty"
+    fn place(display: u64, window: u64, x: i32, y: i32, w: u32, h: u32) -> i32 = "XMoveResizeWindow"
+    fn lift(display: u64, window: u64) -> i32 = "XRaiseWindow"
+    fn focus(display: u64, window: u64, back: i32, time: u64) -> i32 = "XSetInputFocus"
+}
+
+// Matches XSizeHints in X11/Xutil.h. PSize | PMinSize: resizable, min
+// 320x180, no max. No position: the window manager chooses it.
+@repr(C)
+struct SizeHints {
+    flags: i64 = 24
+    x: i32 = 0, y: i32 = 0, w: i32 = 1280, h: i32 = 720
+    min_w: i32 = 320, min_h: i32 = 180, max_w: i32 = 0, max_h: i32 = 0
+    inc_w: i32 = 0, inc_h: i32 = 0
+    min_ax: i32 = 0, min_ay: i32 = 0, max_ax: i32 = 0, max_ay: i32 = 0
+    base_w: i32 = 0, base_h: i32 = 0, gravity: i32 = 0
+}
+
+@derive(Copy)
+struct ViewWindow {
+    display: u64, window: u64, visual: u64, depth: u32, gc: u64, wm: u64, delete: u64, root: u64 = 0, hand: u64 = 0, blank: u64 = 0,
+    ping: u64 = 0, plan: FullPlan = .Ask, area: [i32;4] = [0,0,1280,720]
+}
+
+// Install the handlers too: without them Xlib ends the program at the first error.
+fn open_display(name:str) -> u64 needs { Display } {
+    let _ = Display.on_error(Display.x_error_at())
+    let _ = Display.on_gone(Display.x_gone_at())
+    let text = std.bytes.of_str(name)
+    text.push(0)
+    Display.open(.Some(text))
+}
+
+fn open_view(name:str) -> Option<ViewWindow> needs { Display,XAsk,Sys,Call,std.sys.Env,std.sys.Fs,std.sys.Process } {
+    let display = open_display(name)
+    if display == 0 { return .None }
+    let screen = Display.screen(display)
+    let depth = Display.depth(display,screen)
+    let visual = Display.visual(display,screen)
+    if (depth != 24 && depth != 32) || visual == 0 || !format_ok(display,visual,depth.to_u32()) {
+        Display.close(display)
+        return .None
+    }
+    let window = Display.window(display,Display.root(display,screen),0,0,1280,720,0,0,0x101a17)
+    let gc = Display.gc(display,window,0,.None)
+    if gc == 0 {
+        Display.close(display)
+        return .None
+    }
+    Display.exposures(display,gc,0)
+    Display.title(display,window,c"Forest Blood - Scene Viewer")
+    Display.hints(display,window,SizeHints {})
+    let wm = Display.atom(display,c"WM_PROTOCOLS",0)
+    let delete = Display.atom(display,c"WM_DELETE_WINDOW",0)
+    let ping = Display.atom(display,c"_NET_WM_PING",0)
+    let atoms: [u64;2] = [delete,ping]
+    Display.protocols(display,window,atoms,2)
+    introduce(display,window)
+    // KeyPress, KeyRelease, ButtonPress, ButtonRelease, PointerMotion, Exposure, StructureNotify and FocusChange.
+    Display.select(display,window,0x22804f)
+    let supported:i32 = 0
+    Display.detectable(display,1,mut supported)
+    Display.map(display,window)
+    let root = Display.root(display,screen)
+    let desk = manager(display,root)
+    if !desk.present {
+        // Nobody else gives the window the keyboard. It must be on show first.
+        Display.sync(display,0)
+        Display.focus(display,window,2,0)
+    }
+    let area = full_area(monitors(display,root),XAsk.wide(display,screen),XAsk.tall(display,screen))
+    Display.flush(display)
+    .Some(ViewWindow { display, window, visual, depth:depth.to_u32(), gc, wm, delete, root, ping, plan:full_plan(desk.present,desk.fullscreen), area })
+}
+
+fn close_view(s: ViewWindow) needs { Display } {
+    Display.free_gc(s.display,s.gc)
+    // The server releases the window with the connection, even if it was
+    // already removed by an external window manager.
+    let _ = Display.close(s.display)
+}
+
+fn wm_key(s: ViewWindow, event: [u64]) -> str {
+    let kind = event[0] & 0xffffffff
+    if kind == 12 { return "redraw" }
+    if kind == 9 { return "focus" }
+    if kind == 10 || kind == 18 { return "blur" }
+    if kind == 17 { return "close" }
+    if kind == 33 && event[4] == s.window && event[5] == s.wm && (event[6] & 0xffffffff) == 32 && event[7] == s.delete {
+        return "close"
+    }
+    ""
+}
+
+fn key_text(symbol: u64, count: i32, bytes: [u8]) -> str {
+    if symbol == 0xff1b { return "escape" }
+    if symbol == 0xff0d { return "enter" }
+    if symbol == 0xff51 { return "left" }
+    if symbol == 0xff52 { return "up" }
+    if symbol == 0xff53 { return "right" }
+    if symbol == 0xff54 { return "down" }
+    if symbol == 0xff8d { return "enter" }
+    if count == 1 && bytes.len() != 0 && bytes[0] < 128 {
+        return std.text.from_utf8_slice(bytes[0..1]) ?? ""
+    }
+    ""
+}
+
+struct ViewEvent {
+    key:str = ""
+    code:u64 = 0
+    release:bool = false
+    x:i32 = 0
+    y:i32 = 0
+    /// Which key, as the keysym it gives alone, or which mouse button from 1. Set on releases too.
+    sym:u64 = 0
+}
+
+// In the LP64 XKeyEvent, keycode follows state at byte offset 84.
+fn key_code(event:[u64]) -> u64 { event[10] >> 32 }
+
+// Older X servers synthesize release/press pairs with the same timestamp
+// and keycode when detectable auto-repeat is unavailable.
+fn auto_repeat(up:[u64],down:[u64]) -> bool {
+    (down[0] & 0xffffffff) == 2 && up[4] == down[4] &&
+        up[7] == down[7] && key_code(up) == key_code(down)
+}
+
+fn low(word:u64) -> i32 { (word & 0xffffffff).to_u32().cast_signed() }
+
+// Button presses, pointer motion and window sizes. All three keep a pair of ints in one word.
+fn pointer(event:[u64]) -> ViewEvent {
+    let kind = event[0] & 0xffffffff
+    if kind == 22 { return ViewEvent { key:"resize",x:low(event[7]),y:low(event[7] >> 32) } }
+    let at = ViewEvent { key:"move",x:low(event[8]),y:low(event[8] >> 32) }
+    if kind == 4 {
+        // Left and right buttons, then the wheel.
+        at.key = match event[10] >> 32 { 1 => "click", 3 => "second", 4 => "up", 5 => "down", _ => "" }
+    }
+    if kind == 4 || kind == 5 { at.sym = event[10] >> 32 }
+    if kind == 5 { at.key = ""; at.release = true }
+    at
+}
+
+fn next_event(s: ViewWindow) -> ViewEvent needs { Display } {
+    let event: [u64;24] = [0;24]
+    Display.next(s.display,mut event)
+    let kind = event[0] & 0xffffffff
+    if kind == 3 {
+        if Display.pending(s.display) > 0 {
+            let next:[u64;24] = [0;24]
+            Display.peek(s.display,mut next)
+            if auto_repeat(event,next) { return ViewEvent {} }
+        }
+        return ViewEvent { code:key_code(event),release:true,sym:bare_key(event) }
+    }
+    if kind == 4 || kind == 5 || kind == 6 || kind == 22 { return pointer(event) }
+    if is_ping(s,event) { pong(s,event); return ViewEvent {} }
+    if kind != 2 { return ViewEvent { key:wm_key(s,event) } }
+    let bytes: [u8;32] = [0;32]
+    let symbol: u64 = 0
+    let sym = bare_key(event)
+    // Held Control would turn letters into control characters.
+    event[10] = event[10] & ~4
+    let count = Display.lookup(event,mut bytes,32,mut symbol,.None)
+    if bytes[0] >= 65 && bytes[0] <= 90 { bytes[0] += 32 }
+    ViewEvent { code:key_code(event),key:key_text(symbol,count,bytes),sym }
+}
+
+// The keysym a key gives with nothing else held, so that Shift and Control don't change which key it is.
+fn bare_key(event:[u64]) -> u64 needs { Display } {
+    let alone:[u64;24] = [0;24]
+    for i in 0..12 { alone[i] = event[i] }
+    alone[10] = (event[10] >> 32) << 32
+    let bytes:[u8;32] = [0;32]
+    let symbol:u64 = 0
+    Display.lookup(alone,mut bytes,32,mut symbol,.None)
+    symbol
+}
+
+/// Keep the pointer in the window and hide it. False when another program has it.
+fn grab_pointer(s:ViewWindow) -> bool needs { Display } {
+    let none:[u8;1] = [0]
+    let dot = Display.bitmap(s.display,s.window,none,1,1)
+    if dot == 0 { return false }
+    let black:[u64;2] = [0;2]
+    let clear = Display.cursor(s.display,dot,dot,black,black,0,0)
+    Display.free_pixmap(s.display,dot)
+    // ButtonPress, ButtonRelease and PointerMotion, not frozen.
+    let got = Display.grab(s.display,s.window,0,0x4c,1,1,s.window,clear,0) == 0
+    if got { Display.use_cursor(s.display,s.window,clear) }
+    // The server keeps the cursor for as long as the window shows it.
+    Display.free_cursor(s.display,clear)
+    got
+}
+
+fn free_pointer(s:ViewWindow) needs { Display } {
+    Display.ungrab(s.display,0)
+    // Back to the game's own hand, if it could be loaded.
+    if s.hand != 0 { let _ = Display.use_cursor(s.display,s.window,s.hand) } else { Display.plain_cursor(s.display,s.window) }
+    let _ = Display.flush(s.display)
+}
+
+test "legacy X11 repeat requires the same timestamp, window and physical key" {
+    let up:[u64;24] = [0;24]
+    up[0] = 3
+    up[4] = 42
+    up[7] = 123
+    up[10] = 31 << 32
+    let down = up
+    down[0] = 2
+    down[10] += 1
+    assert auto_repeat(up,down)
+    down[7] += 1
+    assert !auto_repeat(up,down)
+    down[7] -= 1
+    down[10] = 32 << 32
+    assert !auto_repeat(up,down)
+    down[10] = up[10]
+    down[4] += 1
+    assert !auto_repeat(up,down)
+}
+
+test "X11 filters non-ASCII keys and handles Escape" {
+    let ascii: [u8;1] = [119]
+    let unicode: [u8;2] = [195,164]
+    assert key_text(0xff1b,0,ascii) == "escape"
+    assert key_text(0xff0d,0,ascii) == "enter"
+    assert key_text(0xff51,0,ascii) == "left" && key_text(0xff52,0,ascii) == "up"
+    assert key_text(0xff53,0,ascii) == "right" && key_text(0xff54,0,ascii) == "down"
+    assert key_text(119,1,ascii) == "w"
+    assert key_text(0,0,ascii) == ""
+    assert key_text(0,2,unicode) == ""
+    assert key_text(0,1,unicode) == ""
+}
+
+test "X11 client messages must address this window and match WM_DELETE_WINDOW" {
+    let s = ViewWindow { display: 0, window: 7, visual: 0, depth: 24, gc: 0, wm: 5, delete: 6 }
+    let e: [u64;24] = [0;24]
+    e[0] = 12
+    assert wm_key(s,e) == "redraw"
+    e[0] = 33
+    e[4] = s.window
+    e[5] = s.wm
+    e[6] = 32
+    e[7] = s.delete
+    assert wm_key(s,e) == "close"
+    e[7] = 0
+    assert wm_key(s,e) == ""
+    e[7] = s.delete
+    e[4] = 99
+    assert wm_key(s,e) == ""
+}
+
+// XCreateImage borrows the data pointer. Keep the Blood buffer live until
+// XPutImage copies it into the connection. XFree releases only the XImage
+// header, while XDestroyImage would also free our buffer.
+fn hold_pixels(_pixels: Vec<u32>) {}
+
+fn format_ok(display:u64,visual:u64,depth:u32) -> bool needs { Display } {
+    let probe:Vec<u32> = [0x00123456,0x00789abc]
+    defer hold_pixels(probe)
+    let image = Display.image(display,visual,depth,2,0,probe,2,1,32,8)
+    if image == 0 { return false }
+    defer { let _ = Display.release(image) }
+    Display.pixel(image,0,0) == 0x123456 && Display.pixel(image,1,0) == 0x789abc
+}
+
+fn x11_pixel(rgba:u32) -> u32 {
+    ((rgba & 255) << 16) | (rgba & 0xff00) | ((rgba >> 16) & 255) | 0xff000000
+}
+
+fn show_frame(s:ViewWindow,t:be.raster.Target,title:str) needs { Display } {
+    if t.ns != 1 || t.color.len() != (t.w * t.h).to_u64() { return }
+    let pixels = Vec.with_capacity<u32>((t.w * t.h).to_u64())
+    for rgba in t.color { pixels.push(x11_pixel(rgba)) }
+    defer hold_pixels(pixels)
+    let image = Display.image(s.display,s.visual,s.depth,2,0,pixels,t.w.to_u32(),t.h.to_u32(),32,t.w * 4)
+    if image == 0 { return }
+    defer { let _ = Display.release(image) }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(title) ?? c"Forest Blood"
+        Display.title(s.display,s.window,name)
+    }
+    Display.put(s.display,s.window,s.gc,image,0,0,0,0,t.w.to_u32(),t.h.to_u32())
+    let _ = Display.flush(s.display)
+}
+
+test "X11 converts raster ABGR to opaque ARGB" {
+    assert x11_pixel(0xaa112233) == 0xff332211
+    assert x11_pixel(0x00ff0000) == 0xff0000ff
+    assert x11_pixel(0x000000ff) == 0xffff0000
+}
+
+test "X11 pointer, wheel and resize events carry their numbers" {
+    let e:[u64;24] = [0;24]
+    e[0] = 6
+    e[8] = 300 | (200 << 32)
+    assert pointer(e).key == "move" && pointer(e).x == 300 && pointer(e).y == 200
+    e[0] = 4
+    e[10] = 1 << 32
+    assert pointer(e).key == "click" && pointer(e).x == 300
+    e[10] = 3 << 32
+    assert pointer(e).key == "second"
+    assert pointer(e).sym == 3 && !pointer(e).release
+    e[0] = 5
+    e[10] = 1 << 32
+    assert pointer(e).key == "" && pointer(e).release && pointer(e).sym == 1
+    e[0] = 22
+    e[7] = 1920 | (1080 << 32)
+    assert pointer(e).key == "resize" && pointer(e).x == 1920 && pointer(e).y == 1080
+}

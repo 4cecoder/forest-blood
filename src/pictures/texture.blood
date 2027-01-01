@@ -1,0 +1,58 @@
+namespace forest.unity
+
+@derive(std.Json)
+pub struct Texture {
+    pub width: u64
+    pub height: u64
+    pub format: u64
+    pub mips: u64
+    pub offset: u64
+    pub size: u64
+    pub stream: str
+}
+
+// Unity 5.6 player Texture2D. Embedded offsets address the original serialized file.
+pub fn texture(b: [u8], index: u64) -> Texture fails { std.Malformed } {
+    let dir = serialized(b)?
+    if index >= dir.entries.len() || dir.version != 17 || !dir.engine.starts_with("5.6.") {
+        fail std.Malformed { at: index }
+    }
+    let item = dir.entries[index]
+    if item.class_id != 28 { fail std.Malformed { at: index } }
+    texture_of(b, item)?
+}
+
+/// The same by its entry in the archive's directory, which spares reading that again. Also takes cubes, whose six sides follow
+/// one another in the bytes.
+pub fn texture_at(b:[u8],item:Entry) -> Texture fails { std.Malformed } {
+    if item.class_id != 28 && item.class_id != 89 { fail std.Malformed { at:item.offset } }
+    texture_of(b,item)?
+}
+
+fn texture_of(b: [u8], item: Entry) -> Texture fails { std.Malformed } {
+    let c = Cursor { pos: item.offset, end: item.offset + item.size, be: b[16] == 1 }
+    aligned_text(b, mut c)?
+    let width = number(b, mut c, 4)?
+    let height = number(b, mut c, 4)?
+    advance(mut c, 4)?
+    let format = number(b, mut c, 4)?
+    let mips = number(b, mut c, 4)?
+    advance(mut c, 4)?
+    let images = number(b, mut c, 4)?
+    let dimension = number(b, mut c, 4)?
+    if (if item.class_id == 89 { images != 6 || dimension != 4 } else { images != 1 || dimension != 2 }) || width == 0 || height == 0 || width > 16384 || height > 16384 || mips == 0 {
+        fail std.Malformed { at: c.pos }
+    }
+    // Filter, anisotropy, mip bias, wrap, lightmap and color space.
+    advance(mut c, 24)?
+    let size = number(b, mut c, 4)?
+    if size != 0 {
+        let offset = advance(mut c, size)?
+        return Texture { width, height, format, mips, offset, size, stream: "" }
+    }
+    let offset = number(b, mut c, 4)?
+    size = number(b, mut c, 4)?
+    let stream = aligned_text(b, mut c)?
+    if stream.is_empty() || size == 0 { fail std.Malformed { at: c.pos } }
+    Texture { width, height, format, mips, offset, size, stream }
+}

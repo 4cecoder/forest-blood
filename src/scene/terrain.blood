@@ -1,0 +1,60 @@
+namespace forest.unity
+
+// The land's tables.
+
+pub struct Heights { pub side:u64, pub scale:Vec<f64>, pub values:Vec<u16> }
+
+/// The height map of a TerrainData object (class 156, Unity 5.6). Values run from 0 to 32768, one column of z after
+/// another along x. The grass tables in front are long and of varying size, so this reads from the object's end.
+pub fn heights(b:[u8],entry:Entry) -> Heights fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 156 || b.len() < 20 || b[16] != 0 || entry.size < 28 { fail std.Malformed { at:entry.offset } }
+    let end = entry.offset+entry.size
+    let c = Cursor { pos:end-28,end,be:false }
+    let side = number(b,mut c,4)?
+    let other = number(b,mut c,4)?
+    advance(mut c,4)?
+    let levels = number(b,mut c,4)?
+    let scale = vector(b,mut c,3)?
+    if side != other || side < 33 || side > 4097 || levels > 9 { fail std.Malformed { at:end-28 } }
+    // One error value for each patch of each level, and a smallest and a largest height.
+    let patches:u64 = 0
+    for l in 0..levels+1 { patches += 1 << (2*l) }
+    let bytes = side*side*2
+    let pad = (4-bytes%4)%4
+    let tail = 28+(4+patches*8)+(4+patches*4)+pad+bytes+4
+    if tail > entry.size { fail std.Malformed { at:entry.offset } }
+    let at = end-tail
+    let check = Cursor { pos:at,end,be:false }
+    if number(b,mut check,4)? != side*side { fail std.Malformed { at } }
+    let data:[u8] = b[at+4..at+4+bytes]
+    let values = Vec.with_capacity<u16>(side*side)
+    for i in 0..side*side { values.push((data[i*2].to_u32() | (data[i*2+1].to_u32() << 8)).to_u16()) }
+    Heights { side,scale,values }
+}
+
+test "heights are found from the object's end and checked against the patch tables" {
+    // 33 samples a side, two levels: 1+4 patches.
+    let bytes:u64 = 33*33*2
+    let pad:u64 = 2
+    let size = 40+4+bytes+pad+4+20+4+40+28
+    let b = Vec.filled<u8>(64+size,0)
+    put32(mut b,64+40,33*33)
+    b[64+44] = 1
+    b[64+45] = 2
+    let at = 64+size-28
+    put32(mut b,at,33)
+    put32(mut b,at+4,33)
+    put32(mut b,at+12,1)
+    put32(mut b,at+16,0x3f800000)
+    put32(mut b,at+20,0x437a0000)
+    put32(mut b,at+24,0x3f800000)
+    let e = Entry { name:"1",offset:64,size,flags:0,class_id:156 }
+    let h = heights(b,e)?
+    assert h.side == 33 && h.scale == [1.0,250.0,1.0] && h.values.len() == 33*33 && h.values[0] == 513
+    put32(mut b,64+40,33)
+    assert (try heights(b,e)).is_err()
+    put32(mut b,64+40,33*33)
+    put32(mut b,at+12,2)
+    assert (try heights(b,e)).is_err()
+}

@@ -1,0 +1,91 @@
+namespace forest.rules
+
+// What stands in the way, and the two endings: which thing opens which door, and what each step publishes. The places
+// themselves (caves, yacht, laboratory) can't be entered yet, so nothing calls most of this: these are only the rules.
+
+pub const ITEM_KEYCARD:u64 = 210
+pub const ITEM_ELEVATOR_CARD:u64 = 242
+
+/// A door, or something like one.
+@derive(Copy, Eq)
+pub enum Gate {
+    /// The door at the bottom of the sinkhole that leads to the laboratory (level 2's EndgameEntrance).
+    Vault,
+    /// The card reader of the lift that leaves the artefact's room (level 7).
+    Lift,
+    /// Rock that only the climbing axe holds on to.
+    Wall
+}
+
+/// Metres to a card reader, from activateKeypadDoor.
+const CARD_REACH:f32 = 4.75
+
+pub fn carries(s:Satchel,item:u64) -> bool { held_of(s,item) > 0 }
+
+/// Whether it opens for someone this far away, and what trying tells the story: a wall that can't be climbed is the one
+/// thing that does.
+pub fn try_gate(g:Gate,s:Satchel,away:f32) -> (bool,Option<Happening>) {
+    match g {
+        .Vault => (carries(s,ITEM_KEYCARD) && away <= CARD_REACH,.None),
+        .Lift => (carries(s,ITEM_ELEVATOR_CARD) && away <= CARD_REACH,.None),
+        .Wall => if carries(s,ITEM_CLIMBING_AXE) { (true,.None) } else { (false,.Some(.Reached { element:STORY_CLIMB_WALL })) }
+    }
+}
+
+/// How far a door of the caves' last part stands open, 0 to 1, with so much weight on it (DoorWeightOpener). It's held
+/// open by weapons laid in its rack, five at most.
+pub fn weighed_open(weight:f32) -> f32 { be.core.saturate(weight/5.0) }
+
+/// Seconds that the key is held for the steps in the laboratory.
+pub const LAB_HOLD:f32 = 0.5
+
+/// The steps of the last part, in their order.
+@derive(Copy, Eq)
+pub enum LastStep { FindTimmy, GiveMegan, TakeLift, CrashPlane, SpareIt }
+
+/// Whether a step can be taken. Megan's machine waits for Timmy's; her body has the card for the lift; either ending is
+/// chosen behind the lift.
+pub fn may_take(k:LastStep,t:Tale,s:Satchel) -> bool {
+    match k {
+        .FindTimmy => !reached(t,STORY_TIMMY),
+        .GiveMegan => reached(t,STORY_TIMMY) && !reached(t,STORY_MEGAN),
+        .TakeLift => carries(s,ITEM_ELEVATOR_CARD),
+        .CrashPlane | .SpareIt => reached(t,STORY_MEGAN) && carries(s,ITEM_ELEVATOR_CARD)
+    }
+}
+
+/// What taking it tells the story.
+pub fn step_tells(k:LastStep) -> Option<Happening> {
+    match k { .FindTimmy => .Some(.Reached { element:STORY_TIMMY }), .GiveMegan => .Some(.Reached { element:STORY_MEGAN }), _ => .None }
+}
+
+priv fn with(item:u64) -> Satchel { Satchel { owned:[forest.unity.Stock { item,quantity:1 }] } }
+
+test "each reader takes its own card, near enough" {
+    assert try_gate(.Vault,with(210),4.75).0 && !try_gate(.Vault,with(210),4.8).0 && !try_gate(.Vault,with(242),1.0).0 && !try_gate(.Vault,Satchel {},1.0).0
+    assert try_gate(.Lift,with(242),1.0).0 && !try_gate(.Lift,with(210),1.0).0
+}
+
+test "a wall without the axe puts the axe on the list" {
+    let t = new_tale(1)
+    let (open,tells) = try_gate(.Wall,Satchel {},0.5)
+    let .Some(what) = tells else { assert false; return }
+    assert !open && happen(mut t,what,false) == [News.ToDo] && t.jobs[JOB_AXE].seen
+    assert try_gate(.Wall,with(138),0.5).0 && try_gate(.Wall,with(138),0.5).1.is_none()
+}
+
+test "weapons in the rack hold the door open by their weight" {
+    assert weighed_open(0.0) == 0.0 && weighed_open(2.5) == 0.5 && weighed_open(9.0) == 1.0
+}
+
+test "the last part goes in one order and ends in a choice" {
+    let t = new_tale(1)
+    let s = Satchel {}
+    assert may_take(.FindTimmy,t,s) && !may_take(.GiveMegan,t,s) && !may_take(.TakeLift,t,s) && !may_take(.CrashPlane,t,with(242))
+    if step_tells(.FindTimmy) is .Some(e) { let _ = happen(mut t,e,false) }
+    assert !may_take(.FindTimmy,t,s) && may_take(.GiveMegan,t,s)
+    if step_tells(.GiveMegan) is .Some(e) { let _ = happen(mut t,e,false) }
+    assert !may_take(.GiveMegan,t,s) && !may_take(.CrashPlane,t,s) && !may_take(.SpareIt,t,s)
+    s = with(242)
+    assert may_take(.TakeLift,t,s) && may_take(.CrashPlane,t,s) && may_take(.SpareIt,t,s) && t.jobs[JOB_SACRIFICE].seen
+}

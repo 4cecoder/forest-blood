@@ -1,0 +1,133 @@
+namespace be.raster.golden
+
+priv fn bc_of(i: u64) -> (be.raster.BcFormat, bool) {
+    match i {
+        0 => (be.raster.BcFormat.Bc1Rgb, false)
+        1 => (be.raster.BcFormat.Bc1Rgba, true)
+        2 => (be.raster.BcFormat.Bc1Rgba, false)
+        3 => (be.raster.BcFormat.Bc3, false)
+        4 => (be.raster.BcFormat.Bc3, true)
+        5 => (be.raster.BcFormat.Bc5, false)
+        6 => (be.raster.BcFormat.Bc7, false)
+        _ => (be.raster.BcFormat.Bc7, true)
+    }
+}
+
+/// 16 random bytes; for BC7 the first byte gets a random mode (or none, now and then).
+priv fn block(mut g: G, bc7: bool) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..4 {
+        let w = g.next()
+        for k in 0..4 { b.push(((w >> (k * 8).to_u32()) & 0xff).to_u8()) }
+    }
+    if bc7 {
+        let mode = g.ri(9)
+        if mode == 8 { b[0] = 0 }
+        else { b[0] = (b[0].to_u32() & (~((1 << (mode + 1)) - 1) & 0xff) | (1 << mode)).to_u8() }
+    }
+    b
+}
+
+pub fn raster_bc() -> u64 {
+    let g = G { rng: 0xbc7e0011 }
+    for round in 0..4000 {
+        let f = bc_of(round % 8)
+        let blk = block(mut g, f.0 == be.raster.BcFormat.Bc7)
+        for ly in 0..4 {
+            for lx in 0..4 {
+                let p = be.raster.bc_texel(f.0, f.1, blk, 0, lx, ly)
+                g.hf(p.r)
+                g.hf(p.g)
+                g.hf(p.b)
+                g.hf(p.a)
+            }
+        }
+    }
+    g.h
+}
+
+pub fn raster_tex() -> u64 {
+    let g = G { rng: 0x7e8a0012 }
+    for round in 0..500 {
+        let kind = round % 10
+        let w = 1 + g.ri(40)
+        let h = 1 + g.ri(40)
+        let levels: u32 = 1
+        let big = if w > h { w } else { h }
+        while (big >> (levels - 1)) > 1 { levels += 1 }
+        let one = g.ri(4) == 0
+        if one { levels = 1 }
+        let is_bc = kind >= 2
+        let bf = bc_of(if is_bc { kind - 2 } else { 0 })
+        let bw: u32 = if is_bc { 4 } else { 1 }
+        let mips: Vec<Vec<u8>> = []
+        for m in 0..levels {
+            let mw = be.raster.mip_dim(w, m)
+            let mh = be.raster.mip_dim(h, m)
+            let level: Vec<u8> = []
+            for _ in 0..((mh + bw - 1) / bw) {
+                for _ in 0..((mw + bw - 1) / bw) {
+                    if is_bc {
+                        let b = block(mut g, bf.0 == be.raster.BcFormat.Bc7)
+                        for i in 0..bf.0.block_bytes() { level.push(b[i]) }
+                    } else {
+                        let p = g.next()
+                        for k in 0..4 { level.push(((p >> (k * 8).to_u32()) & 0xff).to_u8()) }
+                    }
+                }
+            }
+            mips.push(level)
+        }
+        let tk = if is_bc { be.raster.TexKind.Bc } else if kind == 1 { be.raster.TexKind.Rgba8Srgb } else { be.raster.TexKind.Rgba8 }
+        let img = be.raster.Image { width: w, height: h, kind: tk, bc: bf.0, bc_srgb: bf.1, opaque: !is_bc, mips }
+        let mag = g.ri(2)
+        let mn = g.ri(2)
+        let mp = g.ri(2)
+        let au = g.ri(3)
+        let av = g.ri(3)
+        let bias: f32 = if g.ri(2) == 0 { 0.0 } else { g.rf(-1.5, 1.5) }
+        let min_lod: f32 = if g.ri(3) == 0 { g.rf(0.0, 2.0) } else { 0.0 }
+        let max_lod: f32 = if g.ri(3) == 0 { g.rf(0.0, 3.0) } else { 1000.0 }
+        let samp = be.raster.Sampler { mag_linear: mag == 1, min_linear: mn == 1, mip_linear: mp == 1, address_u: addr_of(au), address_v: addr_of(av), lod_bias: bias, min_lod, max_lod }
+        g.hu(mag)
+        for _ in 0..6 {
+            let u0 = g.rf(-2.0, 3.0)
+            let v0 = g.rf(-2.0, 3.0)
+            let scales: [f32; 5] = [0.0005, 0.004, 0.03, 0.12, 0.5]
+            let scale = scales[g.ri(5).to_u64()]
+            let a = g.rf(-1.0, 1.0) * scale
+            let b = g.rf(-1.0, 1.0) * scale
+            let c = g.rf(-1.0, 1.0) * scale
+            let d = g.rf(-1.0, 1.0) * scale
+            let us: Vec<f32> = []
+            let vs: Vec<f32> = []
+            let bs: Vec<f32> = []
+            for lane in 0..4 {
+                let ix = (lane & 1).to_f32()
+                let iy = (lane >> 1).to_f32()
+                us.push(u0 + ix * a + iy * c)
+                vs.push(v0 + ix * b + iy * d)
+                bs.push(if g.ri(2) == 0 { 0.0 } else { g.rf(-1.0, 1.0) })
+            }
+            let out = be.raster.sample_quad(img, samp, us.clone(), vs.clone(), bs.clone())
+            for lane in 0..4 {
+                g.hf(us[lane])
+                g.hf(vs[lane])
+                g.hf(bs[lane])
+                g.hf(out[lane].r)
+                g.hf(out[lane].g)
+                g.hf(out[lane].b)
+                g.hf(out[lane].a)
+            }
+        }
+    }
+    g.h
+}
+
+priv fn addr_of(i: u32) -> be.raster.Address {
+    match i {
+        0 => be.raster.Address.Repeat
+        1 => be.raster.Address.Mirror
+        _ => be.raster.Address.Clamp
+    }
+}

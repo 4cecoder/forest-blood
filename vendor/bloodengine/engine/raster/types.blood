@@ -1,0 +1,95 @@
+/// Pixel rectangles, the viewport and 24.8 fixed-point screen coordinates.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rast/src/lib.rs. Changed: Rust to Blood; no `negative_one_to_one` depth
+/// range; the 4x sample positions are the standard ones only.
+namespace be.raster
+
+pub const TILE_SIZE: i32 = 8
+pub const SUBPIXEL_BITS: i32 = 8
+pub const SUBPIXEL_SCALE: i32 = 256
+pub const HALF_PIXEL: i32 = 128
+
+/// Integer pixel rectangle `[min_x, max_x) x [min_y, max_y)`.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub min_x: i32
+    pub min_y: i32
+    pub max_x: i32
+    pub max_y: i32
+}
+
+pub const EMPTY_RECT: Rect = Rect { min_x: 0, min_y: 0, max_x: 0, max_y: 0 }
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.min_x >= r.max_x || r.min_y >= r.max_y }
+
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    let r = Rect {
+        min_x: if a.min_x > b.min_x { a.min_x } else { b.min_x }
+        min_y: if a.min_y > b.min_y { a.min_y } else { b.min_y }
+        max_x: if a.max_x < b.max_x { a.max_x } else { b.max_x }
+        max_y: if a.max_y < b.max_y { a.max_y } else { b.max_y }
+    }
+    if r.is_empty() { EMPTY_RECT } else { r }
+}
+
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool { x >= r.min_x && x < r.max_x && y >= r.min_y && y < r.max_y }
+
+/// Vulkan viewport; depth runs from `min_depth` at clip z = 0 to `max_depth` at z = w.
+@derive(Copy)
+pub struct Viewport {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub min_depth: f32
+    pub max_depth: f32
+}
+
+pub fn Viewport.new(width: u32, height: u32) -> Viewport {
+    Viewport { x: 0.0, y: 0.0, width: width.to_f32(), height: height.to_f32(), min_depth: 0.0, max_depth: 1.0 }
+}
+
+pub fn Viewport.pixel_rect(v: Viewport) -> Rect {
+    let xa = v.x + v.width
+    let ya = v.y + v.height
+    let x0 = be.core.floor(be.core.min(v.x, xa)).to_i32()
+    let y0 = be.core.floor(be.core.min(v.y, ya)).to_i32()
+    let x1 = be.core.ceil(be.core.max(v.x, xa)).to_i32()
+    let y1 = be.core.ceil(be.core.max(v.y, ya)).to_i32()
+    Rect { min_x: imax(x0, 0), min_y: imax(y0, 0), max_x: imax(x1, 0), max_y: imax(y1, 0) }
+}
+
+pub fn imax(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+pub fn imin(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+/// The same as Rust's `f32::clamp`: a NaN stays a NaN.
+pub fn fclamp(x: f32, lo: f32, hi: f32) -> f32 {
+    let a = if x < lo { lo } else { x }
+    if a > hi { hi } else { a }
+}
+
+/// 24.8 fixed point, round to nearest even; a NaN becomes the lower bound.
+pub fn fixed_from_f32(v: f32) -> i32 {
+    let c = if v != v { -8000000.0 } else { fclamp(v, -8000000.0, 8000000.0) }
+    std.f32.round_ties_even(c * 256.0).to_i32()
+}
+
+pub fn fixed_to_f32(f: i32) -> f32 { f.to_f32() * 0.00390625 }
+
+@derive(Copy, Eq)
+pub enum Cull {
+    None
+    Front
+    Back
+    FrontAndBack
+}
+
+/// Which winding faces the viewer: counter-clockwise is the Vulkan default.
+@derive(Copy, Eq)
+pub enum Front {
+    CounterClockwise
+    Clockwise
+}
+
+/// The four standard Vulkan sample positions in 1/256 of a pixel.
+pub const SAMPLES_X: [i32; 4] = [96, 224, 32, 160]
+pub const SAMPLES_Y: [i32; 4] = [32, 96, 160, 224]

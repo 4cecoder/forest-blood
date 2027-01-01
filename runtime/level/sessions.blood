@@ -1,0 +1,52 @@
+namespace forest.host
+
+fn gallery_fixture() -> Session {
+    let a = be.core.Vec3.new(-1.0,-1.0,0.0)
+    let b = be.core.Vec3.new(1.0,-1.0,0.0)
+    let c = be.core.Vec3.new(0.0,1.0,0.0)
+    let shape = Shape { points:[a,b,c],indices:[0,1,2],lo:a,hi:be.core.Vec3.new(1.0,1.0,0.0) }
+    let items:Vec<Instance> = []
+    for z in 0..2 {
+        let matrix = be.core.Float4x4.translate(be.core.Vec3.new(0.0,0.0,4.0-8.0*z.to_f32()))
+        items.push(Instance { mesh:0,matrix,bound:world_bounds(shape,matrix) })
+    }
+    let g = Gallery { shapes:[shape],items,surfaces:[],hidden:0,unresolved:0,focus:0,filters:2 }
+    let eye = Eye { pos:be.core.Vec3.ZERO,yaw:0.0,pitch:0.0,step:8.0,near:0.01 }
+    Session { g,eye,selected:0,solids:CollisionWorld { boxes:[],spheres:[] } }
+}
+
+test "perspective frustum rejects behind-eye instances and focus reset repeats the frame" {
+    let s = gallery_fixture()
+    let t = be.raster.Target.new(96,54,1)
+    let count = paint(mut t,s.g,s.eye)
+    assert count.visible == 1 && count.submitted == 1 && t.stats.pixels_shaded > 0
+    assert control(mut s,"r")
+    let _ = draw_session(s,mut t)
+    let before = t.color.clone()
+    assert control(mut s,"j") && control(mut s,"a")
+    let _ = draw_session(s,mut t)
+    assert t.color != before
+    assert control(mut s,"[") && s.selected == 1
+    assert control(mut s,"]") && s.selected == 0
+    let _ = draw_session(s,mut t)
+    assert t.color == before
+    assert !control(mut s,"?")
+}
+
+test "camera sweeps transformed triangles and disabling collision allows passage" {
+    let s = gallery_fixture()
+    let matrix = s.g.items[0].matrix
+    s.g.surfaces.push(Instance { mesh:0,matrix,bound:s.g.items[0].bound })
+    assert control(mut s,"w") && s.hits == 1
+    assert s.eye.pos.z > 3.84 && s.eye.pos.z < 3.85
+    assert control(mut s,"c") && control(mut s,"w")
+    assert s.eye.pos.z > 11.8 && s.hits == 1
+}
+
+test "pitch and movement step remain bounded" {
+    let s = gallery_fixture()
+    for k in 0..100 { assert control(mut s,"i") && control(mut s,"+") }
+    assert s.eye.pitch <= 1.52 && s.eye.step == 100.0
+    for k in 0..100 { assert control(mut s,"k") && control(mut s,"-") }
+    assert s.eye.pitch >= -1.52 && s.eye.step == 0.001
+}

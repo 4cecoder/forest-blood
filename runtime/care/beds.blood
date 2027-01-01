@@ -1,0 +1,34 @@
+namespace forest.host
+
+// Where the player wakes after the first knock-out: the original's DeadSpots, of which level 2 uses one, deep in a cave
+// in the west.
+
+const BED:str = "Cave2DeadPlace"
+
+fn find_beds(mut w:Work,c:Cast) {
+    for e in c.scene.entities {
+        if e.name != BED { continue }
+        if c.owners.lookup(e.id) is .Some(i) { w.out.beds.push(c.matrices[i].transform(be.core.Vec3.ZERO)) }
+    }
+}
+
+/// Land this far above the feet is a cave's roof.
+const ROOF_OVER:f32 = 4.0
+
+/// Whether `feet` are in a cave. The wreck lies partly in the ground, and isn't one.
+pub fn in_cave(o:Outdoors,feet:be.core.Vec3) -> bool {
+    if wreck_floor(o,feet).is_some() { return false }
+    let .Some(h) = ground_height(o.land,feet.x,feet.z) else { return false }
+    feet.y < h-ROOF_OVER
+}
+
+/// The northern heights, where it's always cold: the original's own bounds.
+pub fn in_snow(feet:be.core.Vec3) -> bool { feet.y > 160.0 && feet.z < -300.0 }
+
+test "under the land is a cave, on it isn't, and the snow lies high in the north" {
+    let o = no_outdoors()
+    o.land = Land { side:3,cell:100.0,tall:0.0,origin:be.core.Vec3.new(0.0,50.0,0.0),heights:[0,0,0,0,0,0,0,0,0],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let h = ground_height(o.land,50.0,50.0) ?? 0.0
+    assert !in_cave(o,be.core.Vec3.new(50.0,h,50.0)) && !in_cave(o,be.core.Vec3.new(50.0,h-1.0,50.0)) && in_cave(o,be.core.Vec3.new(50.0,h-9.0,50.0))
+    assert in_snow(be.core.Vec3.new(0.0,170.0,-400.0)) && !in_snow(be.core.Vec3.new(0.0,170.0,400.0))
+}

@@ -1,0 +1,114 @@
+namespace forest.host
+
+// The player in water: wading on the bottom, floating with the head out, and diving where the eyes point. Speeds are those
+// of the original's player. How strongly water lifts and slows is a guess: the original pushes on many small boxes instead.
+
+const SWIM_SPEED:f32 = 3.75
+/// Most on the surface and under it.
+const SWIM_MOST:f32 = 3.0
+const DIVE_MOST:f32 = 7.0
+/// Speed up and down that looking fully up and down gives in a second.
+const DIVE_UP:f32 = 18.0
+const DIVE_DOWN:f32 = 13.5
+/// Water over the feet from which the player floats: the middle of the body half a metre under.
+const FLOAT_DEEP:f32 = 2.85
+/// How steeply one looks down to dive, of a right angle.
+const DIVE_LOOK:f32 = 0.65
+/// Up, out of the water: half as high as a jump on land.
+const WATER_JUMP:f32 = 6.3245553
+const LIFT:f32 = 20.0
+const WATER_DRAG:f32 = 5.0
+
+/// Tell the body where the water's surface is, before each step; none on dry land.
+pub fn wade(mut s:Session,level:Option<f32>) { s.water = if level is .Some(h) && h.is_finite() { level } else { .None } }
+
+/// Floating or diving, rather than standing in it.
+pub fn swimming(s:Session) -> bool {
+    let .Some(b) = s.body else { return false }
+    let .Some(level) = s.water else { return false }
+    afloat(b,level)
+}
+
+/// The eyes are under water.
+pub fn under_water(s:Session) -> bool { if s.water is .Some(level) { s.eye.pos.y < level } else { false } }
+
+fn afloat(b:Body,level:f32) -> bool { level-b.feet.y > FLOAT_DEEP-(if b.grounded { 0.0 } else { 0.35 }) }
+
+fn swim(mut b:Body,s:Session,wish:Wish,level:f32,floor:Option<f32>,dt:f32) {
+    b.trod = false
+    b.low = be.core.max(b.low-dt/CROUCH_SECONDS,0.0)
+    b.stamina = be.core.min(b.stamina+REST_GAIN*dt,100.0)
+    let asked = be.core.Vec3.new(wish.side,0.0,wish.ahead)
+    let size = asked.length()
+    if size < 0.1 { asked = be.core.Vec3.ZERO } else if size > 1.1 { asked = asked.scale(1.1/size) }
+    let (sy,cy) = (be.core.sin(s.eye.yaw),be.core.cos(s.eye.yaw))
+    let goal = be.core.Vec3.new(asked.x*cy+asked.z*sy,0.0,asked.z*cy-asked.x*sy).scale(SWIM_SPEED)
+    b.speed.x += be.core.clamp(goal.x-b.speed.x,-GRIP,GRIP)*8.0*dt
+    b.speed.z += be.core.clamp(goal.z-b.speed.z,-GRIP,GRIP)*8.0*dt
+    let look = be.core.clamp(s.eye.pitch/1.5707964,-1.0,1.0)
+    let diving = b.feet.y+EYE_TALL+0.25 < level || look < -DIVE_LOOK && asked.z > 0.0
+    if diving {
+        // No weight. Forward goes where the eyes point; backward the other way.
+        let push = look*(if look < 0.0 { DIVE_DOWN } else { DIVE_UP })*be.core.min(size,1.0)
+        b.speed.y += (if asked.z < 0.0 { -push } else { push })*dt
+        b.speed.y -= b.speed.y*be.core.min(WATER_DRAG*(if size < 0.1 { 1.0 } else { 1.0-be.core.abs(look) })*dt,1.0)
+    } else {
+        let off = level-FLOAT_DEEP-b.feet.y
+        b.speed.y += (off*LIFT-b.speed.y*WATER_DRAG*1.7)*dt
+        if wish.jump && be.core.abs(off) < 0.5 && b.speed.y < 1.0 { b.speed.y = WATER_JUMP }
+        if be.core.abs(off) < 0.002 && be.core.abs(b.speed.y) < 0.002 { b.feet.y += off; b.speed.y = 0.0 }
+    }
+    if size < 0.1 && be.core.abs(b.speed.x)+be.core.abs(b.speed.z) < 0.002 { b.speed.x = 0.0; b.speed.z = 0.0 }
+    // Water stops a fall within a few metres.
+    let fast = b.speed.length()
+    let most = if diving { DIVE_MOST } else if b.speed.y > 1.0 { WATER_JUMP+SWIM_MOST } else { SWIM_MOST }
+    if fast > most { b.speed = b.speed.scale(be.core.max(most/fast,1.0-6.0*dt)) }
+    let path = b.speed.scale(dt)
+    let near = gather(s,b.feet,path.length()+1.0)
+    let cuts = be.core.max(be.core.ceil(path.length()/0.3),1.0).to_u64()
+    b.grounded = false
+    for i in 0..cuts {
+        b.feet = b.feet.add(path.scale(1.0/cuts.to_f32()))
+        if settle_body(mut b,near) { b.grounded = true }
+        if floor is .Some(h) && b.feet.y < h && b.feet.y > h-UNDER_LAND { b.feet.y = h; b.speed.y = be.core.max(b.speed.y,0.0); b.grounded = true }
+    }
+}
+
+test "deep water holds the player up with the eyes out of it, and comes to rest" {
+    let s = flat_fixture()
+    s.eye.pos = be.core.Vec3.new(0.0,16.0,0.0)
+    start_walking(mut s,.Some(0.0))
+    wade(mut s,.Some(10.0))
+    for i in 0..600 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert be.core.abs(feet(s).y-7.15) < 0.01 && swimming(s) && !under_water(s)
+    assert !walk(mut s,Wish {},.Some(0.0))
+}
+
+test "swimming is slow, looking down dives to the bottom and looking up comes back" {
+    let s = flat_fixture()
+    s.eye.pos = be.core.Vec3.new(0.0,11.4,0.0)
+    start_walking(mut s,.Some(0.0))
+    wade(mut s,.Some(10.0))
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let from = feet(s)
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let went = feet(s).sub(from).length()
+    assert went > 2.7 && went < 3.3
+    s.eye.pitch = -1.2
+    for i in 0..240 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert be.core.abs(feet(s).y) < 0.01 && under_water(s)
+    s.eye.pitch = 1.2
+    for i in 0..240 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert !under_water(s) && feet(s).y < 8.5
+}
+
+test "in shallow water the player walks as on land" {
+    let s = flat_fixture()
+    wade(mut s,.Some(2.0))
+    for i in 0..30 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let from = feet(s)
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert be.core.abs(feet(s).sub(from).length()-6.5) < 0.1 && !swimming(s)
+    wade(mut s,.Some(0.0/0.0))
+    assert s.water.is_none()
+}

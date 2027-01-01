@@ -1,0 +1,241 @@
+/// Texture sampling: nearest, bilinear and trilinear, repeat / mirror / clamp, mip level from the screen-space slope of the
+/// coordinates, for RGBA8 (also sRGB) and BC1, BC3, BC5, BC7 images.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-tex/src/texture/{scalar_ops.rs (`sample_level_2d`, the per-lane
+/// path of `sample_2d_quad_resolved`), mod.rs (`trilinear_mip_pair`, `clamp_lod_bias`, `bilinear_frac`),
+/// formats.rs (`wrap_texel_coord`, `nearest_mip_from_lod`, `footprint_log2`, `fast_log2_f32`)}. Changed: Rust to Blood; only 2D
+/// images with no layers, offsets, anisotropy, depth compare or clamp-to-border; one 2x2 quad at a time; the pixels of a quad
+/// share the slopes the way the original's per-lane path does.
+namespace be.raster
+
+@derive(Copy, Eq)
+pub enum Address {
+    Repeat
+    Mirror
+    Clamp
+}
+
+@derive(Copy)
+pub struct Sampler {
+    pub mag_linear: bool
+    pub min_linear: bool
+    pub mip_linear: bool
+    pub address_u: Address
+    pub address_v: Address
+    pub lod_bias: f32
+    pub min_lod: f32
+    pub max_lod: f32
+}
+
+@derive(Copy, Eq)
+pub enum TexKind {
+    Rgba8
+    Rgba8Srgb
+    Bc
+}
+
+/// `mips[m]` is the bytes of level m: rows of pixels (4 bytes each), or rows of 4x4 blocks for BC.
+pub struct Image {
+    pub width: u32
+    pub height: u32
+    pub kind: TexKind
+    pub bc: BcFormat
+    pub bc_srgb: bool
+    /// Alpha reads as 1 whatever the bytes say (an RGBX texture).
+    pub opaque: bool
+    pub mips: Vec<Vec<u8>>
+}
+
+pub fn mip_dim(base: u32, mip: u32) -> u32 {
+    if mip >= 32 { return 1 }
+    let d = base >> mip
+    if d > 1 { d } else { 1 }
+}
+
+/// How many mip levels a full chain has.
+pub fn mip_count(w: u32, h: u32) -> u32 {
+    let n: u32 = 1
+    let d = if w > h { w } else { h }
+    while d > 1 {
+        d = d >> 1
+        n += 1
+    }
+    n
+}
+
+priv fn imax32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+/// Rust's `f32::clamp`: NaN stays NaN.
+priv fn clampf(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+priv fn rem_euclid(i: i32, n: i32) -> i32 {
+    let r = i % n
+    if r < 0 { r + n } else { r }
+}
+
+priv fn wrap(i: i32, size: i32, mode: Address) -> i32 {
+    match mode {
+        Address.Repeat => rem_euclid(i, size)
+        Address.Mirror => {
+            let period = size * 2
+            let r = rem_euclid(i, period)
+            if r < size { r } else { period - 1 - r }
+        }
+        Address.Clamp => if i < 0 { 0 } else if i > size - 1 { size - 1 } else { i }
+    }
+}
+
+/// The original's cast of a float to i32: saturating, NaN is 0.
+priv fn to_i32_sat(x: f32) -> i32 {
+    if x != x { return 0 }
+    if x >= 2147483648.0 { return 2147483647 }
+    if x <= -2147483648.0 { return -2147483648 }
+    x.to_i32()
+}
+
+priv fn ceil_i32(x: f32) -> i32 {
+    let i = to_i32_sat(x)
+    let up = if x > i.to_f32() { 1 } else { 0 }
+    if i > 2147483647 - up { 2147483647 } else { i + up }
+}
+
+priv fn floor_i32(x: f32) -> i32 {
+    let i = to_i32_sat(x)
+    let down = if x < i.to_f32() { 1 } else { 0 }
+    if i < -2147483648 + down { -2147483648 } else { i - down }
+}
+
+pub fn nearest_mip_from_lod(lod: f32, max_mip: u32) -> u32 {
+    let c = ceil_i32(lod + 0.5)
+    let m = if c <= -2147483647 { -2147483648 } else { c - 1 }
+    let k = imax32(m, 0).to_u32()
+    if k < max_mip { k } else { max_mip }
+}
+
+/// A cheap log2, good to 1e-4: the exponent bits plus a polynomial of the mantissa.
+pub fn fast_log2(x: f32) -> f32 {
+    let bits = x.to_bits()
+    let e = ((bits >> 23).to_i32() - 127).to_f32()
+    let t = std.f32.from_bits((bits & 0x007fffff) | 0x3f800000) - 1.0
+    e + t * (1.4384189 + t * (-0.67719 + t * (0.3218538 - 0.0830827 * t)))
+}
+
+pub fn footprint_log2(rho: f32) -> f32 {
+    if rho <= 0.0 { -std.f32.INFINITY } else { fast_log2(rho) }
+}
+
+pub fn clamp_lod_bias(sampler: f32, shader: f32) -> f32 {
+    let sum = sampler + shader
+    if sum != sum { 0.0 } else { clampf(sum, -16.0, 16.0) }
+}
+
+/// The two mip levels and the weight of the second, for a `lod` already clamped to the chain.
+pub fn trilinear_mip_pair(lod: f32, max_mip: u32) -> (u32, u32, f32) {
+    if !be.core.is_finite(lod) {
+        let m: u32 = if lod == std.f32.INFINITY { max_mip } else { 0 }
+        return (m, m, 0.0)
+    }
+    let d = clampf(lod, 0.0, max_mip.to_f32())
+    let f0 = imax32(floor_i32(d), 0).to_u32()
+    let m0 = if f0 < max_mip { f0 } else { max_mip }
+    let m1 = if m0 + 1 < max_mip { m0 + 1 } else { max_mip }
+    let frac = clampf(d - m0.to_f32(), 0.0, 1.0)
+    if m0 == m1 || !(frac > 0.00001) { (m0, m0, 0.0) } else { (m0, m1, frac) }
+}
+
+priv fn lerp4(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba { r: a.r + t * (b.r - a.r), g: a.g + t * (b.g - a.g), b: a.b + t * (b.b - a.b), a: a.a + t * (b.a - a.a) }
+}
+
+/// One texel of level `m`.
+pub fn texel(img: Image, m: u32, x: i32, y: i32) -> Rgba {
+    let data = img.mips[m.to_u64()]
+    let mw = mip_dim(img.width, m)
+    let inv: f32 = 1.0 / 255.0
+    if img.kind == TexKind.Bc {
+        let bx = (x / 4).to_u64()
+        let by = (y / 4).to_u64()
+        let blocks_x = ((mw + 3) / 4).to_u64()
+        let at = (by * blocks_x + bx) * img.bc.block_bytes()
+        return bc_texel(img.bc, img.bc_srgb, data, at, (x % 4).to_u64(), (y % 4).to_u64())
+    }
+    let at = ((y.to_u64() * mw.to_u64()) + x.to_u64()) * 4
+    let p = data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+    let a = if img.opaque { 1.0 } else { (p >> 24).to_f32() * inv }
+    if img.kind == TexKind.Rgba8Srgb {
+        Rgba { r: srgb_to_linear(p & 0xff), g: srgb_to_linear((p >> 8) & 0xff), b: srgb_to_linear((p >> 16) & 0xff), a }
+    } else {
+        Rgba { r: (p & 0xff).to_f32() * inv, g: ((p >> 8) & 0xff).to_f32() * inv, b: ((p >> 16) & 0xff).to_f32() * inv, a }
+    }
+}
+
+priv fn fetch(img: Image, samp: Sampler, m: u32, ix: i32, iy: i32) -> Rgba {
+    texel(img, m, wrap(ix, mip_dim(img.width, m).to_i32(), samp.address_u), wrap(iy, mip_dim(img.height, m).to_i32(), samp.address_v))
+}
+
+/// One level, nearest texel or the bilinear blend of four.
+pub fn sample_level(img: Image, samp: Sampler, m: u32, u: f32, v: f32, linear: bool) -> Rgba {
+    let mw = mip_dim(img.width, m)
+    let mh = mip_dim(img.height, m)
+    let fu = u * mw.to_f32() + 0.0
+    let fv = v * mh.to_f32() + 0.0
+    if !linear { return fetch(img, samp, m, to_i32_sat(be.core.floor(fu)), to_i32_sat(be.core.floor(fv))) }
+    let su = fu - 0.5
+    let sv = fv - 0.5
+    let flu = be.core.floor(su)
+    let flv = be.core.floor(sv)
+    let x0 = to_i32_sat(flu)
+    let y0 = to_i32_sat(flv)
+    let dfx = su - flu
+    let dfy = sv - flv
+    let fx = if dfx != dfx { 0.0 } else { dfx }
+    let fy = if dfy != dfy { 0.0 } else { dfy }
+    let x1 = if x0 == 2147483647 { x0 } else { x0 + 1 }
+    let y1 = if y0 == 2147483647 { y0 } else { y0 + 1 }
+    let top = lerp4(fetch(img, samp, m, x0, y0), fetch(img, samp, m, x1, y0), fx)
+    let bot = lerp4(fetch(img, samp, m, x0, y1), fetch(img, samp, m, x1, y1), fx)
+    lerp4(top, bot, fy)
+}
+
+/// A 2x2 quad: pixel order 0 1 / 2 3. `bias` is the shader's LOD bias per pixel. Each pixel picks its mip level from its own
+/// slopes, mixes two levels when the sampler says so.
+pub fn sample_quad(img: Image, samp: Sampler, u: [f32], v: [f32], bias: [f32]) -> Vec<Rgba> {
+    let bw = mip_dim(img.width, 0).to_f32()
+    let bh = mip_dim(img.height, 0).to_f32()
+    let dudx0 = (u[1] - u[0]) * bw
+    let dudx1 = (u[3] - u[2]) * bw
+    let dvdx0 = (v[1] - v[0]) * bh
+    let dvdx1 = (v[3] - v[2]) * bh
+    let dudy0 = (u[2] - u[0]) * bw
+    let dudy1 = (u[3] - u[1]) * bw
+    let dvdy0 = (v[2] - v[0]) * bh
+    let dvdy1 = (v[3] - v[1]) * bh
+    let max_idx = img.mips.len().to_u32() - 1
+    let max_f = max_idx.to_f32()
+    let lo = samp.min_lod
+    let hi = if samp.max_lod > lo { samp.max_lod } else { lo }
+    let out: Vec<Rgba> = []
+    for lane in 0..4 {
+        let dux = if lane < 2 { dudx0 } else { dudx1 }
+        let dvx = if lane < 2 { dvdx0 } else { dvdx1 }
+        let duy = if lane % 2 == 0 { dudy0 } else { dudy1 }
+        let dvy = if lane % 2 == 0 { dvdy0 } else { dvdy1 }
+        let rx = dux * dux + dvx * dvx + 0.0 * 0.0
+        let ry = duy * duy + dvy * dvy + 0.0 * 0.0
+        let rho_sq = if rx != rx { ry } else if ry != ry { rx } else if rx > ry { rx } else { ry }
+        let raw = 0.5 * footprint_log2(rho_sq) + clamp_lod_bias(samp.lod_bias, bias[lane])
+        let lp = clampf(raw, lo, hi)
+        let linear = if lp <= 0.0 { samp.mag_linear } else { samp.min_linear }
+        let lod = clampf(lp, 0.0, max_f)
+        if max_idx == 0 || !samp.mip_linear {
+            out.push(sample_level(img, samp, nearest_mip_from_lod(lod, max_idx), u[lane], v[lane], linear))
+        } else {
+            let pair = trilinear_mip_pair(lod, max_idx)
+            if pair.0 == pair.1 {
+                out.push(sample_level(img, samp, pair.0, u[lane], v[lane], linear))
+            } else {
+                out.push(lerp4(sample_level(img, samp, pair.0, u[lane], v[lane], linear), sample_level(img, samp, pair.1, u[lane], v[lane], linear), pair.2))
+            }
+        }
+    }
+    out
+}

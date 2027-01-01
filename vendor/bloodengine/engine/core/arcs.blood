@@ -1,0 +1,39 @@
+/// atan, asin and acos for f32, from the f64 arctangent in trig.blood.
+/// Ported from PurrNet Cheetah, engine/src/math.c (MIT). Don't reorder the arithmetic.
+namespace be.core
+
+/// atan2 on f64, with C99's answers for zeros and infinities. NaN gives NaN.
+priv fn atan2_d(y: f64, x: f64) -> f64 {
+    if y != y || x != x { return std.f64.NAN }
+    let half = std.f64.from_bits(PIO2)
+    let pi = std.f64.from_bits(PI_D)
+    let y_negative = is_negative(y)
+    if y == 0.0 { return if is_negative(x) { if y_negative { -pi } else { pi } } else { y } }
+    if x == 0.0 { return if y_negative { -half } else { half } }
+    let x_inf = std.f64.abs(x) > std.f64.MAX
+    let y_inf = std.f64.abs(y) > std.f64.MAX
+    let a = if x_inf && y_inf { if is_negative(x) { 3.0 * half / 2.0 } else { half / 2.0 } }
+        else if y_inf { half }
+        else if x_inf { if is_negative(x) { pi } else { 0.0 } }
+        else {
+            let near = atan_d(std.f64.abs(y / x))
+            if x < 0.0 { pi - near } else { near }
+        }
+    if y_negative { -a } else { a }
+}
+
+pub fn atan(x: f32) -> f32 { atan_d(x.to_f64()).to_f32() }
+
+/// NaN for an |x| over 1.
+pub fn asin(x: f32) -> f32 {
+    if !(std.f32.abs(x) <= 1.0) { return std.f32.NAN }
+    let d = x.to_f64()
+    atan2_d(d, std.f64.sqrt((1.0 - d) * (1.0 + d))).to_f32()
+}
+
+/// NaN for an |x| over 1.
+pub fn acos(x: f32) -> f32 {
+    if !(std.f32.abs(x) <= 1.0) { return std.f32.NAN }
+    let d = x.to_f64()
+    atan2_d(std.f64.sqrt((1.0 - d) * (1.0 + d)), d).to_f32()
+}

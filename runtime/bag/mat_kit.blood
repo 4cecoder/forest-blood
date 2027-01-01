@@ -1,0 +1,184 @@
+namespace forest.host
+
+// The parts of a small software renderer that the bag's picture is drawn with.
+
+struct MatShelf { names:Vec<str> = [], bytes:Vec<Vec<u8>> = [], dirs:Vec<forest.unity.Directory> = [], links:Vec<Vec<forest.unity.External>> = [] }
+
+fn mat_shelf_open(data:str,name:str,mut s:MatShelf) -> Option<u64> needs { std.sys.Fs } {
+    for i in 0..s.names.len() { if s.names[i] == name { return .Some(i) } }
+    if name != "level1" && name != "globalgamemanagers.assets" && !mesh_archive(name) { return .None }
+    let .Ok(b) = (try std.sys.Fs.read_regular_bounded_nofollow("$data/$name",536870912)) else { return .None }
+    let bytes = b.into_vec()
+    let .Ok(dir) = (try forest.unity.serialized(bytes)) else { return .None }
+    let .Ok(tables) = (try forest.unity.dependencies(bytes)) else { return .None }
+    s.names.push(name.clone())
+    s.bytes.push(bytes)
+    s.dirs.push(dir)
+    s.links.push(tables.externals)
+    .Some(s.names.len()-1)
+}
+
+// A link's file number counts within the archive that holds the link.
+fn mat_shelf_follow(data:str,mut s:MatShelf,from:u64,ref:forest.unity.Link) -> Option<u64> needs { std.sys.Fs } {
+    if ref.path == "0" { return .None }
+    if ref.file == 0 { return .Some(from) }
+    let name = ""
+    for e in s.links[from] { if e.file == ref.file { name = e.path.clone() } }
+    mat_shelf_open(data,name,mut s)
+}
+
+/// A texture with its smaller copies. Sides are powers of two, so coordinates wrap with a mask.
+struct MatPicture { w:u64, h:u64, levels:Vec<Vec<u32>> }
+
+fn mat_picture(data:str,mut s:MatShelf,from:u64,ref:forest.unity.Link) -> Option<MatPicture> needs { std.sys.Fs } {
+    let .Some(k) = mat_shelf_follow(data,mut s,from,ref) else { return .None }
+    let .Some(i) = forest.unity.entry_of(s.dirs[k],ref.path,28) else { return .None }
+    let .Ok(t) = (try forest.unity.texture(s.bytes[k],i)) else { return .None }
+    if (t.width & (t.width-1)) != 0 || (t.height & (t.height-1)) != 0 { return .None }
+    let .Some(first) = read_texels(data,s.bytes[k],t) else { return .None }
+    let w = t.width
+    let h = t.height
+    let p = MatPicture { w,h,levels:[first] }
+    while w > 1 || h > 1 {
+        let next = half_size(p.levels[p.levels.len()-1],w,h)
+        w = std.num.max(w/2,1)
+        h = std.num.max(h/2,1)
+        p.levels.push(next)
+    }
+    .Some(p)
+}
+
+// Smoothly filtered mat_sample, each channel from 0 to 1.
+fn mat_sample(p:MatPicture,u:f32,v:f32,level:u64) -> Lit {
+    let l = std.num.min(level,p.levels.len()-1)
+    let w = std.num.max(p.w >> l,1)
+    let h = std.num.max(p.h >> l,1)
+    let fx = (u-be.core.floor(u))*w.to_f32()+w.to_f32()-0.5
+    let fy = (v-be.core.floor(v))*h.to_f32()+h.to_f32()-0.5
+    let x = fx.to_u64()
+    let y = fy.to_u64()
+    let ax = fx-x.to_f32()
+    let ay = fy-y.to_f32()
+    let tex:[u32] = p.levels[l]
+    let out = Lit { x:0.0,y:0.0,z:0.0,w:0.0 }
+    for k in 0..4 {
+        let c = tex[((y+k/2) & (h-1))*w+((x+k%2) & (w-1))]
+        let m = (if k%2 == 0 { 1.0-ax } else { ax })*(if k < 2 { 1.0-ay } else { ay })/255.0
+        out.x += (c & 255).to_f32()*m
+        out.y += ((c >> 8) & 255).to_f32()*m
+        out.z += ((c >> 16) & 255).to_f32()*m
+        out.w += (c >> 24).to_f32()*m
+    }
+    out
+}
+
+struct MatFinish { albedo:Option<MatPicture>, bump:Option<MatPicture>, color:be.core.Vec3, su:f32, sv:f32, ou:f32, ov:f32 }
+
+@derive(Copy)
+struct MatGlow { at:be.core.Vec3, aim:be.core.Vec3, color:be.core.Vec3, range:f32, spot:bool, shadow:bool, edge:f32 }
+
+/// Where a camera or a shadow-casting light stands, and the tangent of half its vertical angle.
+@derive(Copy)
+struct MatAim { eye:be.core.Vec3, right:be.core.Vec3, up:be.core.Vec3, ahead:be.core.Vec3, tangent:f32 }
+
+fn mat_aim(m:be.core.Float4x4,degrees:f64) -> MatAim {
+    let half = degrees.to_f32()*0.00872664626
+    MatAim { eye:m.transform(be.core.Vec3.ZERO),right:mat_unit(m.rotate(be.core.Vec3.new(1.0,0.0,0.0))),up:mat_unit(m.rotate(be.core.Vec3.new(0.0,1.0,0.0))),
+        ahead:mat_unit(m.rotate(be.core.Vec3.new(0.0,0.0,1.0))),tangent:be.core.sin(half)/be.core.cos(half) }
+}
+
+pub struct MatTitleScene { corners:Vec<Corner>, faces:Vec<Face3>, skins:Vec<MatFinish>, glows:Vec<MatGlow>, lens:MatAim, shade_from:Option<MatAim> }
+
+fn mat_unit(v:be.core.Vec3) -> be.core.Vec3 { let l = v.length(); if l > 1.0e-12 { v.scale(1.0/l) } else { v } }
+
+struct MatNear { depth:Vec<f32>, face:Vec<u32>, s:Vec<f32>, t:Vec<f32> }
+
+// A corner in view space, with its share of the triangle's second and third corners.
+@derive(Copy)
+struct MatSeen { x:f32, y:f32, z:f32, s:f32, t:f32 }
+
+fn mat_fill_near(mut n:MatNear,w:u64,h:u64,a:MatSeen,b:MatSeen,c:MatSeen,id:u32,zoom:f32) {
+    let hw = w.to_f32()*0.5
+    let hh = h.to_f32()*0.5
+    let ia = 1.0/a.z
+    let ib = 1.0/b.z
+    let ic = 1.0/c.z
+    let ax = hw+a.x*ia*zoom
+    let ay = hh-a.y*ia*zoom
+    let bx = hw+b.x*ib*zoom
+    let by = hh-b.y*ib*zoom
+    let cx = hw+c.x*ic*zoom
+    let cy = hh-c.y*ic*zoom
+    let area = (bx-ax)*(cy-ay)-(cx-ax)*(by-ay)
+    if be.core.abs(area) < 1.0e-6 { return }
+    let x0 = be.core.max(be.core.min(ax,be.core.min(bx,cx)),0.0)
+    let x1 = be.core.min(be.core.max(ax,be.core.max(bx,cx)),w.to_f32())
+    let y0 = be.core.max(be.core.min(ay,be.core.min(by,cy)),0.0)
+    let y1 = be.core.min(be.core.max(ay,be.core.max(by,cy)),h.to_f32())
+    if x0 >= x1 || y0 >= y1 { return }
+    let inv = 1.0/area
+    let bdx = (cy-ay)*inv
+    let bdy = -(cx-ax)*inv
+    let cdx = -(by-ay)*inv
+    let cdy = (bx-ax)*inv
+    let px0 = x0.to_u64()
+    let px1 = std.num.min(be.core.ceil(x1).to_u64(),w)
+    for y in y0.to_u64()..std.num.min(be.core.ceil(y1).to_u64(),h) {
+        let fy = y.to_f32()+0.5-ay
+        for x in px0..px1 {
+            let fx = x.to_f32()+0.5-ax
+            let wb = fx*bdx+fy*bdy
+            let wc = fx*cdx+fy*cdy
+            let wa = 1.0-wb-wc
+            if wa < 0.0 || wb < 0.0 || wc < 0.0 { continue }
+            let iz = wa*ia+wb*ib+wc*ic
+            let k = y*w+x
+            if iz <= n.depth[k] { continue }
+            n.depth[k] = iz
+            n.face[k] = id
+            n.s[k] = (wa*ia*a.s+wb*ib*b.s+wc*ic*c.s)/iz
+            n.t[k] = (wa*ia*a.t+wb*ib*b.t+wc*ic*c.t)/iz
+        }
+    }
+}
+
+fn mat_nearest(scene:MatTitleScene,from:MatAim,w:u64,h:u64,both_sides:bool) -> MatNear {
+    let n = MatNear { depth:Vec.filled<f32>(w*h,0.0),face:Vec.filled<u32>(w*h,NO_FACE),s:Vec.filled<f32>(w*h,0.0),t:Vec.filled<f32>(w*h,0.0) }
+    let zoom = h.to_f32()*0.5/from.tangent
+    let near:f32 = 0.05
+    for i in 0..scene.faces.len() {
+        let f = scene.faces[i]
+        let pa = scene.corners[f.a.to_u64()].p.sub(from.eye)
+        let pb = scene.corners[f.b.to_u64()].p.sub(from.eye)
+        let pc = scene.corners[f.c.to_u64()].p.sub(from.eye)
+        // Unity shows the side whose corners run clockwise.
+        if !both_sides && pb.sub(pa).cross(pc.sub(pa)).dot(pa) >= 0.0 { continue }
+        let v:[MatSeen;3] = [
+            MatSeen { x:pa.dot(from.right),y:pa.dot(from.up),z:pa.dot(from.ahead),s:0.0,t:0.0 },
+            MatSeen { x:pb.dot(from.right),y:pb.dot(from.up),z:pb.dot(from.ahead),s:1.0,t:0.0 },
+            MatSeen { x:pc.dot(from.right),y:pc.dot(from.up),z:pc.dot(from.ahead),s:0.0,t:1.0 }]
+        let kept:[MatSeen;4] = [v[0];4]
+        let count:u64 = 0
+        for k in 0..3 {
+            let p = v[k]
+            let q = v[(k+1)%3]
+            if p.z >= near { kept[count] = p; count += 1 }
+            if (p.z >= near) != (q.z >= near) { kept[count] = mat_cut(p,q,near); count += 1 }
+        }
+        if count < 3 { continue }
+        mat_fill_near(mut n,w,h,kept[0],kept[1],kept[2],i.to_u32(),zoom)
+        if count == 4 { mat_fill_near(mut n,w,h,kept[0],kept[2],kept[3],i.to_u32(),zoom) }
+    }
+    n
+}
+
+fn mat_tone(v:f32,curve:Vec<u8>) -> u32 {
+    let x = be.core.max(v,0.0)
+    let y = x*(1.0+x*0.25)/(1.0+x)+0.0025
+    curve[(be.core.min(y,1.0)*4096.0).to_u64()].to_u32()
+}
+
+fn mat_cut(a:MatSeen,b:MatSeen,z:f32) -> MatSeen {
+    let k = (z-a.z)/(b.z-a.z)
+    MatSeen { x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k,z,s:a.s+(b.s-a.s)*k,t:a.t+(b.t-a.t)*k }
+}

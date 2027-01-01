@@ -1,0 +1,156 @@
+namespace forest.unity
+
+// A Vorbis floor of type 1: the rough shape of the spectrum, drawn as straight lines between points (Vorbis I, 7).
+struct FloorClass { dims:u64 = 0, bits:u64 = 0, master:u64 = 0, books:[u64;8] = [0;8] } // a book is kept one higher; 0 is none
+struct Floor { parts:Vec<u64>, classes:Vec<FloorClass>, scale:u64, xs:Vec<u64>, order:Vec<u64>, below:Vec<u64>, above:Vec<u64> }
+
+fn read_floor(b:[u8],mut r:Bits,books:u64) -> Floor fails { std.Malformed } {
+    let f = Floor { parts:[],classes:[],scale:1,xs:[],order:[],below:[],above:[] }
+    let count = take_bits(b,mut r,5)
+    let most:u64 = 0
+    for _ in 0..count {
+        let c = take_bits(b,mut r,4)
+        most = std.num.max(most,c+1)
+        f.parts.push(c)
+    }
+    for _ in 0..most {
+        let c = FloorClass { dims:take_bits(b,mut r,3)+1,bits:take_bits(b,mut r,2) }
+        if c.bits > 0 { c.master = take_bits(b,mut r,8) }
+        for k in 0..1 << c.bits { c.books[k] = take_bits(b,mut r,8) }
+        if c.master >= books { fail std.Malformed { at:r.at } }
+        for k in 0..8 { if c.books[k] > books { fail std.Malformed { at:r.at } } }
+        f.classes.push(c)
+    }
+    f.scale = take_bits(b,mut r,2)+1
+    let wide = take_bits(b,mut r,4)
+    f.xs = [0,1 << wide]
+    for p in f.parts { for _ in 0..f.classes[p].dims { f.xs.push(take_bits(b,mut r,wide)) } }
+    if f.xs.len() > 65 { fail std.Malformed { at:r.at } }
+    let order:Vec<u64> = []
+    for i in 0..f.xs.len() { order.push(i) }
+    order.sort_by_key(|i| f.xs[i])
+    f.order = move order
+    for i in 1..f.order.len() { if f.xs[f.order[i]] == f.xs[f.order[i-1]] { fail std.Malformed { at:r.at } } }
+    for i in 0..f.xs.len() {
+        let lo:u64 = 0
+        let hi:u64 = 1
+        for k in 0..i {
+            if f.xs[k] < f.xs[i] && f.xs[k] > f.xs[lo] { lo = k }
+            if f.xs[k] > f.xs[i] && f.xs[k] < f.xs[hi] { hi = k }
+        }
+        f.below.push(lo)
+        f.above.push(hi)
+    }
+    f
+}
+
+/// Height at `x` on the line from (x0,y0) to (x1,y1), as whole numbers (9.2.6).
+@inline
+fn line_at(x0:i64,y0:i64,x1:i64,y1:i64,x:i64) -> i64 {
+    let d = y1-y0
+    let off = (if d < 0 { -d } else { d })*(x-x0)/(x1-x0)
+    if d < 0 { y0-off } else { y0+off }
+}
+
+const FLOOR_TOPS:[u64;4] = [256,128,86,64]
+
+/// The heights of this packet's floor, -1 for a point that lies on the line anyway. None when the channel is silent.
+fn floor_heights(f:Floor,books:[Codebook],b:[u8],mut r:Bits) -> Option<Vec<i32>> {
+    if take_bits(b,mut r,1) == 0 { return .None }
+    let top = FLOOR_TOPS[f.scale-1]
+    let wide = bits_for(top-1)
+    let y:Vec<i64> = [take_bits(b,mut r,wide).to_i64(),take_bits(b,mut r,wide).to_i64()]
+    for p in f.parts {
+        let c:view FloorClass = f.classes[p]
+        let pick = if c.bits > 0 { next_entry(books[c.master],b,mut r) } else { 0 }
+        for _ in 0..c.dims {
+            let book = c.books[pick & ((1 << c.bits)-1)]
+            pick = pick >> c.bits
+            y.push(if book > 0 { next_entry(books[book-1],b,mut r).to_i64() } else { 0 })
+        }
+    }
+    if ran_out(r) { return .None }
+    let out = Vec.filled<i32>(y.len(),-1)
+    let real:Vec<i64> = [y[0],y[1]]
+    out[0] = y[0].to_i32()
+    out[1] = y[1].to_i32()
+    for i in 2..y.len() {
+        let lo = f.below[i]
+        let hi = f.above[i]
+        let guess = line_at(f.xs[lo].to_i64(),real[lo],f.xs[hi].to_i64(),real[hi],f.xs[i].to_i64())
+        let v = y[i]
+        if v == 0 {
+            real.push(guess)
+            continue
+        }
+        let up = top.to_i64()-guess
+        let room = std.num.min(up,guess)*2
+        let h = if v >= room { if up > guess { v } else { top.to_i64()-1-v } } else if v % 2 == 1 { guess-(v+1)/2 } else { guess+v/2 }
+        h = std.num.clamp(h,0,top.to_i64()-1)
+        real.push(h)
+        out[i] = h.to_i32()
+        // A point that is off the line makes both it was guessed from count as well.
+        out[lo] = real[lo].to_i32()
+        out[hi] = real[hi].to_i32()
+    }
+    .Some(out)
+}
+
+/// Loudness steps of 140/256 dB up to 1 (the table of 10.1).
+fn floor_steps() -> Vec<f32> {
+    let out:Vec<f32> = []
+    for i in 0..256 { out.push(std.f64.pow(10.0,(i.to_f64()-255.0)*140.0/256.0/20.0).to_f32()) }
+    out
+}
+
+/// Multiply a spectrum with the floor.
+fn apply_floor(f:Floor,steps:[f32],heights:[i32],mut x:[f32]) {
+    let n = x.len()
+    let lx:u64 = 0
+    let ly = heights[0].to_i64()*f.scale.to_i64()
+    for k in 1..f.order.len() {
+        let i = f.order[k]
+        if heights[i] < 0 { continue }
+        let hx = f.xs[i]
+        let hy = heights[i].to_i64()*f.scale.to_i64()
+        draw_floor(steps,lx,ly,hx,hy,mut x)
+        lx = hx
+        ly = hy
+    }
+    if lx < n {
+        let v = steps[ly.to_u64()]
+        for i in lx..n { x[i] *= v }
+    }
+}
+
+fn draw_floor(steps:[f32],x0:u64,y0:i64,x1:u64,y1:i64,mut x:[f32]) {
+    let n = (x1-x0).to_i64()
+    let d = y1-y0
+    let base = d/n
+    let side:i64 = if d < 0 { base-1 } else { base+1 }
+    let rest = (if d < 0 { -d } else { d })-(if base < 0 { -base } else { base })*n
+    let y = y0
+    let err:i64 = 0
+    for i in x0..std.num.min(x1,x.len()) {
+        if i > x0 {
+            err += rest
+            if err >= n {
+                err -= n
+                y += side
+            } else { y += base }
+        }
+        x[i] *= steps[y.to_u64()]
+    }
+}
+
+test "floor lines, steps and neighbours" {
+    assert line_at(0,10,10,0,5) == 5 && line_at(0,0,3,10,1) == 3 && line_at(0,10,3,0,1) == 7
+    let steps = floor_steps()
+    // First, second and last value of the specification's table.
+    assert std.f32.abs(steps[0]/1.0649863e-07-1.0) < 1e-5 && std.f32.abs(steps[1]/1.1341951e-07-1.0) < 1e-5 && steps[255] == 1.0
+    let one = Vec.filled<f32>(256,0.0)
+    for i in 0..256 { one[i] = i.to_f32() }
+    let x:Vec<f32> = [1.0,1.0,1.0,1.0,1.0]
+    draw_floor(one,0,0,4,10,mut x)
+    assert x[0] == 0.0 && x[1] == 2.0 && x[2] == 5.0 && x[3] == 7.0 && x[4] == 1.0
+}

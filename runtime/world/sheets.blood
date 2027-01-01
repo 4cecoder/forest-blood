@@ -1,0 +1,130 @@
+namespace forest.host
+
+// Textures as the card takes them, and the materials that wear them.
+
+/// A texture as the card takes it: all its sizes, block-compressed or plain, rows from the bottom up.
+pub struct Sheet { pub w:u64, pub h:u64, pub blocks:u64, pub mips:u64, pub bytes:Vec<u8>,
+    /// Six for a cube, whose sides follow one another.
+    pub sides:u64 = 1 }
+
+pub struct Cover {
+    pub albedo:i64, pub bump:i64, pub color:[f32;4], pub tile:[f32;4],
+    pub holed:bool, pub leafy:bool, pub cutoff:f32,
+    /// Its place among the paints of several coats, or -1.
+    pub paint:i64 = -1
+}
+
+/// Paint with coats of soot, burnt metal and scratches over it, which the corners' colours and a map mix. Textures are in the
+/// order of `forest.unity.COATS`, -1 where there is none; `places` are their repeats and offsets.
+pub struct Paint { pub sheets:[i64;9], pub places:[[f32;4];9], pub accent:[f32;4], pub sharpness:f32 }
+
+// ---- Textures
+
+fn mip_bytes(w:u64,h:u64,blocks:u64) -> u64 { if blocks == 0 { w*h*4 } else { std.num.max((w+3)/4,1)*std.num.max((h+3)/4,1)*blocks } }
+
+fn mips_within(w:u64,h:u64,blocks:u64,bytes:u64) -> (u64,u64) {
+    let n:u64 = 0
+    let used:u64 = 0
+    let x = w
+    let y = h
+    while n < 14 {
+        let more = mip_bytes(x,y,blocks)
+        if used+more > bytes { break }
+        used += more
+        n += 1
+        if x == 1 && y == 1 { break }
+        x = std.num.max(x/2,1)
+        y = std.num.max(y/2,1)
+    }
+    (n,used)
+}
+
+fn read_sheet(data:str,c:Crate,path:str) -> Option<Sheet> needs { std.sys.Fs } {
+    let .Some(i) = c.at.lookup(path) else { return .None }
+    let .Ok(t) = (try forest.unity.texture_at(c.bytes,c.dir.entries[i])) else { return .None }
+    let raw:Vec<u8> = []
+    if t.stream.is_empty() {
+        if t.offset > c.bytes.len() || t.size > c.bytes.len()-t.offset { return .None }
+        raw = c.bytes[t.offset..t.offset+t.size].to_vec()
+    } else {
+        if !t.stream.ends_with(".resS") || t.stream.contains("/") || t.stream.contains("\\") || t.size > 268435456 { return .None }
+        let .Ok(fd) = (try std.sys.Fs.open("$data/${t.stream}",.ReadNonBlockNoFollow)) else { return .None }
+        defer { std.sys.Fs.close_quiet(move fd) }
+        let .Ok(part) = (try std.sys.Fs.read_exact_at(fd,t.offset,t.size)) else { return .None }
+        raw = part
+    }
+    let blocks:u64 = match t.format { 10 | 28 => 8, 12 | 29 => 16, _ => 0 }
+    if t.format == 28 || t.format == 29 {
+        let all:Vec<u8> = []
+        for level in 0..std.num.max(t.mips,1) {
+            let .Ok(one) = (try forest.unity.uncrunch(raw,t.format,level)) else { break }
+            for b in one { all.push(b) }
+        }
+        raw = all
+    }
+    if t.format == 5 {
+        // Alpha first in the file, last for the card.
+        for k in 0..raw.len()/4 {
+            let a = raw[k*4]
+            raw[k*4] = raw[k*4+1]
+            raw[k*4+1] = raw[k*4+2]
+            raw[k*4+2] = raw[k*4+3]
+            raw[k*4+3] = a
+        }
+    } else if t.format == 3 {
+        let wide = Vec.with_capacity<u8>(t.width*t.height*4)
+        for k in 0..std.num.min(t.width*t.height,raw.len()/3) { for j in 0..3 { wide.push(raw[k*3+j]) }; wide.push(255) }
+        raw = wide
+    } else if blocks == 0 && t.format != 4 { return .None }
+    let sides:u64 = if c.dir.entries[i].class_id == 89 { 6 } else { 1 }
+    let (mips,used) = mips_within(t.width,t.height,blocks,raw.len()/sides)
+    if mips == 0 || sides > 1 && used*sides != raw.len() { return .None }
+    raw.truncate(used*sides)
+    .Some(Sheet { w:t.width,h:t.height,blocks,mips,bytes:raw,sides })
+}
+
+fn want_sheet(s:Stock,mut w:Work,from:u64,l:forest.unity.Link) -> i64 {
+    let .Some(k) = follow(s,from,l) else { return -1 }
+    let key = "$k/${l.path}"
+    let .Some(have) = w.sheets.lookup(key) else {
+        let n = w.wanted.len().to_i64()
+        w.sheets.insert(key,n)
+        w.wanted.push((k,l.path.clone()))
+        return n
+    }
+    have
+}
+
+fn cover(s:Stock,mut w:Work,from:u64,l:forest.unity.Link) -> Option<u64> {
+    let .Some(k) = follow(s,from,l) else { return .None }
+    let key = "$k/${l.path}"
+    let .Some(have) = w.covers.lookup(key) else {
+        let .Some(i) = s.crates[k].at.lookup(l.path) else { return .None }
+        let .Ok(m) = (try forest.unity.skin(s.crates[k].bytes,s.crates[k].dir.entries[i])) else { return .None }
+        if forest.unity.Skin.sheer(m) { w.covers.insert(key,NO_COVER); return .None }
+        let n = w.out.covers.len()
+        let c = Cover { albedo:want_sheet(s,mut w,k,m.texture),bump:want_sheet(s,mut w,k,m.bump),
+            color:[m.color[0].to_f32(),m.color[1].to_f32(),m.color[2].to_f32(),m.color[3].to_f32()],
+            tile:[m.scale[0].to_f32(),m.scale[1].to_f32(),m.offset[0].to_f32(),m.offset[1].to_f32()],
+            holed:forest.unity.Skin.holed(m),leafy:m.leafy,cutoff:m.cutoff.to_f32() }
+        if !m.coats.is_empty() { c.paint = add_paint(s,mut w,k,m) }
+        w.out.covers.push(c)
+        w.covers.insert(key,n)
+        return .Some(n)
+    }
+    if have == NO_COVER { .None } else { .Some(have) }
+}
+
+fn four(v:[f64]) -> [f32;4] { [v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()] }
+
+fn add_paint(s:Stock,mut w:Work,from:u64,m:forest.unity.Skin) -> i64 {
+    let p = Paint { sheets:[-1;9],places:[[1.0,1.0,0.0,0.0];9],accent:four(m.accent),sharpness:m.sharpness.to_f32() }
+    for i in 0..m.coats.len() {
+        p.sheets[i] = want_sheet(s,mut w,from,m.coats[i].texture)
+        p.places[i] = four(m.coats[i].place)
+    }
+    w.out.paints.push(p)
+    (w.out.paints.len()-1).to_i64()
+}
+
+const NO_COVER:u64 = 0xffffffff

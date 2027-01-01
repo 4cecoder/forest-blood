@@ -1,0 +1,82 @@
+namespace forest.unity
+
+// The scripts and groups by which plants, rocks and the wreck change their models with distance.
+
+/// The three models and the flat picture that a plant, tree or rock changes between (scripts LOD_Trees, LOD_Bush ...).
+/// The links are to Transforms, except the last, which is to a GameObject.
+pub fn stand_ins(b:[u8],entry:Entry) -> Vec<Link> fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 || entry.size < 80 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset+28,end:entry.offset+entry.size,be:b[16] == 1 }
+    aligned_text(b,mut c)?
+    let out:Vec<Link> = []
+    for i in 0..4 { out.push(link(b,mut c)?) }
+    out
+}
+
+/// Renderers by component ID that show between two distances from their owner's group.
+pub struct Span { pub renderer:str, pub from:f64, pub until:f64 }
+
+fn span_links(b:[u8],mut c:Cursor) -> Vec<str> fails { std.Malformed } {
+    let out:Vec<str> = []
+    for i in 0..material_count(b,mut c,12)? { let l = link(b,mut c)?; if l.file == 0 { out.push(l.path) } }
+    out
+}
+
+/// The scripts LOD_GroupToggle (`levels`) and LOD_SimpleToggle (one level).
+pub fn toggles(b:[u8],entry:Entry,levels:bool) -> Vec<Span> fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset+28,end:entry.offset+entry.size,be:b[16] == 1 }
+    aligned_text(b,mut c)?
+    let out:Vec<Span> = []
+    let from:f64 = 0.0
+    for i in 0..(if levels { material_count(b,mut c,12)? } else { 1 }) {
+        let all = span_links(b,mut c)?
+        let _ = span_links(b,mut c)?
+        let until = vector(b,mut c,1)?[0]
+        for renderer in move all { out.push(Span { renderer,from,until }) }
+        from = until
+    }
+    out
+}
+
+/// A LODGroup (class 205): `size` metres tall before its object's scale; each level shows while it fills that share of the
+/// picture's height. Here `from` and `until` are shares, and `from` is the larger. First comes the ID of its GameObject, whose
+/// scale counts: the renderers may have others.
+pub fn shares(b:[u8],entry:Entry) -> (str,f64,Vec<Span>) fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 205 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16] == 1 }
+    let owner = link(b,mut c)?.path
+    advance(mut c,12)?
+    let size = vector(b,mut c,1)?[0]
+    advance(mut c,8)?
+    let out:Vec<Span> = []
+    let from:f64 = 1000000.0
+    for i in 0..material_count(b,mut c,12)? {
+        let until = vector(b,mut c,2)?[0]
+        for renderer in span_links(b,mut c)? { out.push(Span { renderer:renderer.clone(),from,until }) }
+        from = until
+    }
+    (owner,size,out)
+}
+
+fn put32(mut b:[u8],at:u64,v:u64) { for i in 0..4 { b[at+i] = ((v >> (8*i)) & 255).to_u8() } }
+
+test "a group of details gives its own object, size and the shares between which each level shows" {
+    // Head, object, middle, size, fade mode and flag, then one level: share, fade width and one renderer.
+    let b = Vec.filled<u8>(20+36+4+8+4+12,0)
+    put32(mut b,20+4,3481)
+    put32(mut b,20+24,0x40000000)
+    put32(mut b,20+36,1)
+    put32(mut b,20+40,0x3e800000)
+    put32(mut b,20+48,1)
+    put32(mut b,20+56,77)
+    let e = Entry { class_id:205,offset:20,size:64,name:"1",flags:0 }
+    let (owner,size,all) = shares(b,e)?
+    assert owner == "3481" && size == 2.0 && all.len() == 1
+    assert all[0].renderer == "77" && all[0].until == 0.25 && all[0].from > 1000.0
+    e.class_id = 204
+    assert (try shares(b,e)).is_err()
+}

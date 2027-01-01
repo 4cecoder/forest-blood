@@ -1,0 +1,301 @@
+namespace forest.unity
+
+// A .bank file: RIFF chunks within lists (FMOD Studio's format 0x44). The layout follows FModBankParser (Apache-2.0,
+// licenses/FModBankParser-Apache-2.0.txt), and every chunk read here ends exactly where the file says it does.
+
+// Who the chunks inside a list belong to.
+@derive(Copy)
+struct Owner { kind:SoundKind = .Nothing, at:u64 = 0 }
+
+fn fev_word(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } { std.bytes.load_u32_le(b,advance(mut c,4)?).to_u64() }
+fn fev_half(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let p = advance(mut c,2)?
+    b[p].to_u64()+b[p+1].to_u64()*256
+}
+fn fev_real(b:[u8],mut c:Cursor) -> f32 fails { std.Malformed } {
+    let x = std.f32.from_bits(std.bytes.load_u32_le(b,advance(mut c,4)?))
+    if !x.is_finite() { fail std.Malformed { at:c.pos } }
+    x
+}
+fn fev_signed(b:[u8],mut c:Cursor) -> i64 fails { std.Malformed } { std.bytes.load_u32_le(b,advance(mut c,4)?).cast_signed().to_i64() }
+
+/// A number of 15 or 31 bits.
+fn fev_count(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let v = fev_half(b,mut c)?
+    if v < 0x8000 { v } else { (v & 0x7fff) | (fev_half(b,mut c)? << 15) }
+}
+
+/// The length of a list whose elements all have one size, which comes first and isn't needed.
+fn fev_list(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let n = fev_count(b,mut c)? >> 1
+    if n > 0 { advance(mut c,2)? }
+    if n > c.end-c.pos { fail std.Malformed { at:c.pos } }
+    n
+}
+
+fn fev_text(b:[u8],mut c:Cursor) -> str fails { std.Malformed } {
+    let n = fev_count(b,mut c)?
+    let p = advance(mut c,n)?
+    std.text.from_utf8_slice(b[p..p+n])?
+}
+
+fn fev_guid(b:[u8],mut c:Cursor) -> SoundGuid fails { std.Malformed } {
+    let p = advance(mut c,16)?
+    SoundGuid { a:std.bytes.load_u64_le(b,p),b:std.bytes.load_u64_le(b,p+8) }
+}
+
+fn fev_ref(b:[u8],mut c:Cursor,mut k:SoundBook) -> u64 fails { std.Malformed } { number_of(mut k,fev_guid(b,mut c)?) }
+
+fn fev_refs(b:[u8],mut c:Cursor,mut k:SoundBook) -> Vec<u64> fails { std.Malformed } {
+    let out:Vec<u64> = []
+    for _ in 0..fev_list(b,mut c)? { out.push(fev_ref(b,mut c,mut k)?) }
+    out
+}
+
+/// A new thing's GUID comes first in its chunk. The same thing twice, as in two banks that share it, keeps the first.
+fn seat(b:[u8],mut c:Cursor,mut k:SoundBook,kind:SoundKind,at:u64) -> Owner fails { std.Malformed } {
+    let n = fev_ref(b,mut c,mut k)?
+    if n != 0 {
+        if k.seats[n].0 == .Nothing { k.seats[n] = (kind,at) } else if k.seats[n].0 != kind && !k.twins.contains(n) { k.twins.insert(n,(kind,at)) }
+    }
+    Owner { kind,at }
+}
+
+/// Add a bank's descriptions to the book. Says where its samples start, or 0 when it has none.
+pub fn read_bank(b:[u8],bank:u64,mut k:SoundBook) -> u64 fails { std.Malformed } {
+    if b.len() < 12 || std.bytes.load_u32_le(b,0) != 0x46464952 || std.bytes.load_u32_le(b,8) != 0x20564546 { fail std.Malformed { at:0 } }
+    let w = Walk { bank }
+    let whole = Owner {}
+    read_chunks(b,12,b.len(),mut k,mut w,mut whole,0)?
+    w.samples
+}
+
+// `line`: the timeline read last, which the jumps after it belong to.
+struct Walk { bank:u64, samples:u64 = 0, line:u64 = 0 }
+
+fn read_chunks(b:[u8],from:u64,to:u64,mut k:SoundBook,mut w:Walk,mut owner:Owner,deep:u64) fails { std.Malformed } {
+    if deep > 24 { fail std.Malformed { at:from } }
+    let p = from
+    while p+8 <= to {
+        let tag = b[p..p+4]
+        let size = std.bytes.load_u32_le(b,p+4).to_u64()
+        let c = Cursor { pos:p+8,end:p+8+size,be:false }
+        // The samples come last, and the caller may have left them out.
+        if tag == b"SND " {
+            let q = c.pos
+            while q+4 <= b.len() && q < c.pos+64 && w.samples == 0 {
+                if b[q..q+4] == b"FSB5" { w.samples = q }
+                q += 1
+            }
+            return
+        }
+        if c.end > to { fail std.Malformed { at:p } }
+        if tag == b"LIST" {
+            if size < 4 { fail std.Malformed { at:p } }
+            // A list of properties belongs to what came before it; every other list starts afresh.
+            if b[p+8..p+12] == b"PRPS" { read_chunks(b,p+12,c.end,mut k,mut w,mut owner,deep+1)? } else {
+                let none = Owner {}
+                read_chunks(b,p+12,c.end,mut k,mut w,mut none,deep+1)?
+            }
+            c.pos = c.end
+        } else if !read_thing(b,tag,mut c,mut k,mut w,mut owner)? && !read_setting(b,tag,mut c,mut k,owner)? { c.pos = c.end }
+        if c.pos != c.end { fail std.Malformed { at:p } }
+        p = c.end+size%2
+    }
+}
+
+/// Chunks that are something of their own. False for a chunk of another sort.
+fn read_thing(b:[u8],tag:[u8],mut c:Cursor,mut k:SoundBook,mut w:Walk,mut owner:Owner) -> bool fails { std.Malformed } {
+    if tag == b"EVTB" {
+        owner = seat(b,mut c,mut k,.Event,k.events.len())?
+        advance(mut c,16)? // snapshot
+        let e = SoundEvent { line:fev_ref(b,mut c,mut k)?,input:fev_ref(b,mut c,mut k)?,master:fev_ref(b,mut c,mut k)?,sheets:[] }
+        advance(mut c,13)? // most at once, priority, a flag, scheduling
+        e.sheets = fev_refs(b,mut c,mut k)?
+        k.events.push(move e)
+        c.pos = c.end // the project's own notes
+    } else if tag == b"TLNB" {
+        owner = seat(b,mut c,mut k,.Line,k.lines.len())?
+        w.line = k.lines.len()
+        k.lines.push(read_line(b,mut c,mut k)?)
+    } else if tag == b"TRNB" {
+        advance(mut c,16)?
+        owner = Owner {}
+        let j = LineJump { mark:fev_ref(b,mut c,mut k)?,from:fev_word(b,mut c)?,to:fev_word(b,mut c)?,when:[],chance:100.0 }
+        for _ in 0..fev_list(b,mut c)? { j.when.push((fev_ref(b,mut c,mut k)?,fev_real(b,mut c)?,fev_real(b,mut c)?)) }
+        if fev_word(b,mut c)? <= 2 { advance(mut c,4)? }
+        j.chance = fev_real(b,mut c)?
+        advance(mut c,5)?
+        if w.line >= k.lines.len() { fail std.Malformed { at:c.pos } }
+        k.lines[w.line].jumps.push(move j)
+    } else if tag == b"WAIB" || tag == b"MUIB" || tag == b"EVIB" || tag == b"SPIB" || tag == b"PRIB" {
+        owner = seat(b,mut c,mut k,.Player,k.players.len())?
+        k.players.push(read_player(b,tag,mut c,mut k)?)
+    } else if tag == b"WAV " {
+        seat(b,mut c,mut k,.Wave,k.waves.len())?
+        advance(mut c,6)?
+        k.waves.push(SoundWave { bank:w.bank,sample:fev_word(b,mut c)? })
+    } else if tag == b"CURV" {
+        seat(b,mut c,mut k,.Curve,k.curves.len())?
+        advance(mut c,16)?
+        let all:Vec<CurvePoint> = []
+        for _ in 0..fev_list(b,mut c)? { all.push(CurvePoint { x:fev_real(b,mut c)?,y:fev_real(b,mut c)?,bend:fev_real(b,mut c)?,kind:fev_word(b,mut c)? }) }
+        k.curves.push(move all)
+    } else if tag == b"CTRL" {
+        seat(b,mut c,mut k,.Control,k.controls.len())?
+        advance(mut c,16)?
+        k.controls.push(SoundControl { input:fev_ref(b,mut c,mut k)?,curve:fev_ref(b,mut c,mut k)? })
+        advance(mut c,4)?
+    } else if tag == b"PRMB" {
+        seat(b,mut c,mut k,.Param,k.params.len())?
+        advance(mut c,1)?
+        let kinds:[ParamKind;6] = [.Game,.Distance,.Cone,.Facing,.Bearing,.Height]
+        let kind = fev_word(b,mut c)?
+        k.params.push(SoundParam { kind:if kind < 6 { kinds[kind] } else { .Other },name:fev_text(b,mut c)?,least:fev_real(b,mut c)?,most:fev_real(b,mut c)?,
+            start:fev_real(b,mut c)?,drift:fev_real(b,mut c)?,chase:fev_real(b,mut c)? })
+        advance(mut c,1)?
+        fev_refs(b,mut c,mut k)?
+    } else if tag == b"PMLB" {
+        owner = seat(b,mut c,mut k,.Sheet,k.sheets.len())?
+        let s = SoundSheet { param:fev_ref(b,mut c,mut k)?,boxes:[] }
+        advance(mut c,16)?
+        for _ in 0..fev_list(b,mut c)? { s.boxes.push((fev_ref(b,mut c,mut k)?,fev_real(b,mut c)?,fev_real(b,mut c)?)) }
+        k.sheets.push(move s)
+    } else if tag == b"MAP " {
+        seat(b,mut c,mut k,.Map,k.maps.len())?
+        let all:Vec<(f32,f32)> = []
+        for _ in 0..fev_list(b,mut c)? { all.push((fev_real(b,mut c)?,fev_real(b,mut c)?)) }
+        k.maps.push(move all)
+    } else if tag == b"MODU" {
+        owner = seat(b,mut c,mut k,.Mod,k.mods.len())?
+        advance(mut c,20)?
+        let m = SoundMod { kind:fev_word(b,mut c)?,values:[] }
+        advance(mut c,2)?
+        while c.end-c.pos >= 4 { m.values.push(fev_real(b,mut c)?) }
+        c.pos = c.end
+        k.mods.push(move m)
+    } else { return read_mixer(b,tag,mut c,mut k,mut owner)? }
+    true
+}
+
+fn read_line(b:[u8],mut c:Cursor,mut k:SoundBook) -> SoundLine fails { std.Malformed } {
+    advance(mut c,16)?
+    let l = SoundLine { boxes:[],holds:[],marks:[] }
+    for tied in [false,true] {
+        for _ in 0..fev_list(b,mut c)? { l.boxes.push(LineBox { player:fev_ref(b,mut c,mut k)?,from:fev_word(b,mut c)?,size:fev_word(b,mut c)?,tied }) }
+    }
+    for _ in 0..fev_list(b,mut c)? { l.holds.push(fev_word(b,mut c)?) }
+    for _ in 0..fev_count(b,mut c)? >> 1 {
+        advance(mut c,2)?
+        l.marks.push((fev_ref(b,mut c,mut k)?,fev_word(b,mut c)?))
+        fev_text(b,mut c)?
+    }
+    for _ in 0..fev_list(b,mut c)? { advance(mut c,32)? } // tempo, which only jumps on the beat would need
+    l
+}
+
+fn read_player(b:[u8],tag:[u8],mut c:Cursor,mut k:SoundBook) -> SoundPlayer fails { std.Malformed } {
+    if tag == b"WAIB" {
+        advance(mut c,4)?
+        return SoundPlayer { kind:.Wave,target:fev_ref(b,mut c,mut k)? }
+    }
+    if tag == b"EVIB" {
+        let p = SoundPlayer { kind:.Event,target:fev_ref(b,mut c,mut k)? }
+        advance(mut c,4)?
+        for _ in 0..fev_list(b,mut c)? { p.starts.push((fev_word(b,mut c)?,fev_ref(b,mut c,mut k)?,fev_real(b,mut c)?)) }
+        return p
+    }
+    if tag == b"SPIB" {
+        let p = SoundPlayer { kind:.Scatter,most:fev_word(b,mut c)? }
+        advance(mut c,4)?
+        p.wait = [fev_real(b,mut c)?,fev_real(b,mut c)?]
+        advance(mut c,12)?
+        return p
+    }
+    if tag == b"PRIB" {
+        c.pos = c.end
+        return SoundPlayer { kind:.Code }
+    }
+    SoundPlayer { kind:.Many }
+}
+
+fn read_mixer(b:[u8],tag:[u8],mut c:Cursor,mut k:SoundBook,mut owner:Owner) -> bool fails { std.Malformed } {
+    if tag == b"IBSB" || tag == b"GBSB" || tag == b"RBSB" || tag == b"MBSB" {
+        owner = seat(b,mut c,mut k,.Bus,k.buses.len())?
+        k.buses.push(SoundBus { out:if tag == b"MBSB" { 0 } else { read_route(b,mut c,mut k)? } })
+    } else if tag == b"BEFB" {
+        owner = seat(b,mut c,mut k,.Effect,k.effects.len())?
+        advance(mut c,4)?
+        k.effects.push(SoundEffect { dsp:fev_word(b,mut c)?,off:b[advance(mut c,1)?] != 0 })
+    } else if tag == b"SEFB" || tag == b"PEFB" {
+        owner = seat(b,mut c,mut k,.Effect,k.effects.len())?
+        k.effects.push(SoundEffect { dsp:0,off:true })
+        c.pos = c.end
+    } else { return false }
+    true
+}
+
+fn read_route(b:[u8],mut c:Cursor,mut k:SoundBook) -> u64 fails { std.Malformed } {
+    advance(mut c,2)?
+    let to = fev_ref(b,mut c,mut k)?
+    advance(mut c,8)?
+    to
+}
+
+/// Chunks that say more about the thing before them. False for a chunk of another sort.
+fn read_setting(b:[u8],tag:[u8],mut c:Cursor,mut k:SoundBook,owner:Owner) -> bool fails { std.Malformed } {
+    let at = owner.at
+    if tag == b"PROP" {
+        let id = fev_word(b,mut c)?
+        let adds = fev_half(b,mut c)? != 4
+        advance(mut c,2)?
+        let p = SoundProp { id,adds,map:fev_ref(b,mut c,mut k)?,controls:fev_refs(b,mut c,mut k)?,mods:fev_refs(b,mut c,mut k)? }
+        match owner.kind {
+            .Event => k.events[at].props.push(move p)
+            .Player => k.players[at].props.push(move p)
+            .Bus => k.buses[at].props.push(move p)
+            .Effect => k.effects[at].props.push(move p)
+            _ => {}
+        }
+    } else if tag == b"PLST" && owner.kind == .Player {
+        k.players[at].choice = fev_word(b,mut c)?
+        advance(mut c,4)?
+        for _ in 0..fev_list(b,mut c)? { k.players[at].parts.push((fev_ref(b,mut c,mut k)?,fev_real(b,mut c)?)) }
+    } else if tag == b"INST" && owner.kind == .Player {
+        advance(mut c,16)?
+        k.players[at].volume = fev_real(b,mut c)?
+        k.players[at].pitch = fev_real(b,mut c)?
+        k.players[at].loops = fev_signed(b,mut c)?
+        advance(mut c,1)?
+        k.players[at].apart = fev_real(b,mut c)?
+        k.players[at].chance = fev_real(b,mut c)?
+        k.players[at].delay = [fev_real(b,mut c)?,fev_real(b,mut c)?]
+        if fev_word(b,mut c)? <= 2 { advance(mut c,4)? }
+        advance(mut c,20)? // a parameter and a number whose use isn't known
+        k.players[at].skip = fev_real(b,mut c)?
+        advance(mut c,4)? // how many at once
+        k.players[at].bus = read_route(b,mut c,mut k)?
+        advance(mut c,4)?
+    } else if tag == b"BUS " && owner.kind == .Bus {
+        advance(mut c,5)?
+        let all = fev_refs(b,mut c,mut k)?
+        all.append_move(fev_refs(b,mut c,mut k)?)
+        k.buses[at].effects = move all
+        advance(mut c,2)?
+        k.buses[at].volume = fev_real(b,mut c)?
+        k.buses[at].pitch = fev_real(b,mut c)?
+        advance(mut c,8)?
+    } else if tag == b"PMEF" && owner.kind == .Effect {
+        for _ in 0..fev_word(b,mut c)? {
+            let v:f32 = 0.0
+            match fev_word(b,mut c)? {
+                0 => { v = fev_real(b,mut c)? }
+                1 => { v = fev_signed(b,mut c)?.to_f32() }
+                2 => { v = b[advance(mut c,1)?].to_f32() }
+                _ => { advance(mut c,fev_count(b,mut c)?)? }
+            }
+            k.effects[at].values.push(v)
+        }
+    } else { return false }
+    true
+}

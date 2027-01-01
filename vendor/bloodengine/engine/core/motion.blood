@@ -1,0 +1,38 @@
+/// Moving a point toward another, damping it, and the sRGB curves on a colour: the f32 vector forms
+/// of scalar.blood's movetowards, damp, tolinear and todisplay.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h (MIT).
+namespace be.core
+
+/// `current` a step of at most `step` closer to `target` along the straight line, never past it.
+pub fn Float2.movetowards(current: Float2, target: Float2, step: f32) -> Float2 {
+    let delta = Float2 { x: target.x - current.x, y: target.y - current.y }
+    let distance = std.f32.sqrt(delta.x * delta.x + delta.y * delta.y)
+    if !(distance > step) || !(distance > 0.0) { return target }
+    let share = step / distance
+    Float2 { x: current.x + delta.x * share, y: current.y + delta.y * share }
+}
+
+pub fn Vec3.movetowards(current: Vec3, target: Vec3, step: f32) -> Vec3 {
+    let delta = Vec3 { x: target.x - current.x, y: target.y - current.y, z: target.z - current.z }
+    let distance = std.f32.sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z)
+    if !(distance > step) || !(distance > 0.0) { return target }
+    let share = step / distance
+    Vec3 { x: current.x + delta.x * share, y: current.y + delta.y * share, z: current.z + delta.z * share }
+}
+
+pub fn Float2.damp(current: Float2, target: Float2, rate: f32, dt: f32) -> Float2 {
+    let share = damp_share(rate, dt)
+    Float2 { x: current.x + (target.x - current.x) * share, y: current.y + (target.y - current.y) * share }
+}
+
+pub fn Vec3.damp(current: Vec3, target: Vec3, rate: f32, dt: f32) -> Vec3 {
+    let share = damp_share(rate, dt)
+    Vec3 {
+        x: current.x + (target.x - current.x) * share
+        y: current.y + (target.y - current.y) * share
+        z: current.z + (target.z - current.z) * share
+    }
+}
+
+pub fn Vec3.tolinear(v: Vec3) -> Vec3 { Vec3 { x: tolinear(v.x), y: tolinear(v.y), z: tolinear(v.z) } }
+pub fn Vec3.todisplay(v: Vec3) -> Vec3 { Vec3 { x: todisplay(v.x), y: todisplay(v.y), z: todisplay(v.z) } }

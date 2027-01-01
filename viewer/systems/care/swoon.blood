@@ -1,0 +1,76 @@
+namespace viewer
+
+// When the picture goes dark: the first knock-out, after which the player wakes in a cave, and sleep. The original drags
+// the player there in a scene and hangs them from a rope, which needs bodies with bones; here the dark stands for it.
+
+@derive(Copy, Eq)
+enum Swoon { None, Struck, Coming, Dozing, Waking }
+
+/// From the fall to the dark being over, as the original waits before the scene and before waking. Sleep's are guesses.
+const STRUCK:f32 = 4.0
+const COMING:f32 = 3.0
+const DOZING:f32 = 1.0
+const WAKING:f32 = 1.5
+/// How long the key for resting has to be held, as the original's shelters have it.
+const REST_HELD:f32 = 0.5
+
+fn swoon_length(s:Swoon) -> f32 { match s { .None => 0.0, .Struck => STRUCK, .Coming => COMING, .Dozing => DOZING, .Waking => WAKING } }
+
+/// How dark it is, 0 to 1. A struck player's eyes close in the first half.
+fn swoon_dark(s:Swoon,t:f32) -> f32 {
+    let part = be.core.saturate(t/std.num.max(swoon_length(s),0.001))
+    match s { .None => 0.0, .Struck => be.core.saturate(part*2.0), .Dozing => part, .Coming | .Waking => 1.0-part }
+}
+
+/// Nothing but the pause menu opens meanwhile, and the gauges are hidden.
+fn care_dozes(g:Game) -> bool { g.care.swoon != .None }
+
+/// The cave to wake in, when there is a world.
+fn bed_of(ui:Ui) -> Option<be.core.Vec3> { if ui.cards.is_empty() || ui.cards[0].out.beds.is_empty() { .None } else { .Some(ui.cards[0].out.beds[0]) } }
+
+/// Dead for good. The first death on land isn't, as long as there is somewhere to wake.
+fn care_over(g:Game,bed:Option<be.core.Vec3>) -> bool { forest.rules.is_dead(g.vitals) && !(forest.rules.knocked_out(g.vitals) && bed.is_some()) }
+
+fn step_swoon(mut ui:Ui,mut g:Game,around:forest.rules.Around,dt:f32) -> bool needs { Display,std.sys.Clock } {
+    if g.care.swoon == .None {
+        if forest.rules.is_dead(g.vitals) { play_cue(mut ui,.Die); if !care_over(g,bed_of(ui)) { swoon(mut g,.Struck); return true }; return false }
+        g.care.resting = if g.hands.held & bit(ACT_REST) != 0 { g.care.resting+dt } else { 0.0 }
+        if g.care.resting < REST_HELD || g.care.resting-dt >= REST_HELD { return false }
+        if forest.rules.can_sleep(g.vitals,g.care.sheltered,g.care.enemies).is_none() { swoon(mut g,.Dozing); return true }
+        return false
+    }
+    // The body lies still whatever is pressed.
+    let_go(mut g.hands)
+    g.care.swooned += dt
+    if g.care.swooned < swoon_length(g.care.swoon) { return true }
+    match g.care.swoon {
+        .Struck => { come_to(mut g,bed_of(ui)); swoon(mut g,.Coming) }
+        .Dozing => { g.run.time = forest.rules.sleep(mut g.vitals,around); swoon(mut g,.Waking) }
+        .Coming | .Waking | .None => { swoon(mut g,.None) }
+    }
+    true
+}
+
+fn swoon(mut g:Game,s:Swoon) { g.care.swoon = s; g.care.swooned = 0.0; g.care.resting = 0.0 }
+
+fn come_to(mut g:Game,bed:Option<be.core.Vec3>) {
+    forest.rules.come_round(mut g.vitals)
+    share_body(mut g)
+    g.run.time = forest.host.FIRST_TIME
+    if bed is .Some(at) { forest.host.move_to(mut g.session,at,0.0,.None) }
+}
+
+test "the dark closes in, is whole when the player is moved, and opens" {
+    assert swoon_dark(.Struck,0.0) == 0.0 && swoon_dark(.Struck,STRUCK) == 1.0 && swoon_dark(.Struck,STRUCK*0.5) == 1.0
+    assert swoon_dark(.Coming,0.0) == 1.0 && swoon_dark(.Coming,COMING) == 0.0 && swoon_dark(.Dozing,DOZING) == 1.0 && swoon_dark(.Waking,0.0) == 1.0 && swoon_dark(.None,9.0) == 0.0
+}
+
+test "a knocked-out player comes to weak but alive, in the morning" {
+    let g = Game { session:forest.host.gallery_fixture(),run:Run { time:100.0 },data:"" }
+    forest.rules.hurt(mut g.vitals,900.0,.Fall)
+    let bed = be.core.Vec3.new(5.0,-40.0,9.0)
+    forest.host.start_walking(mut g.session,.Some(0.0))
+    assert care_over(g,.None) && !care_over(g,.Some(bed))
+    come_to(mut g,.Some(bed))
+    assert !care_over(g,.None) && forest.host.feet(g.session) == bed && g.vitals.stamina <= 11.0 && g.vitals.health == 28.0 && g.vitals.harm.deaths == 1 && g.run.time == forest.host.FIRST_TIME
+}

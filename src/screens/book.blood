@@ -1,0 +1,215 @@
+namespace forest.unity
+
+// What the survival book needs besides the decoders in satchel.blood: text in the world, its words in the language
+// file, what can be clicked, and the page of numbers. Each takes one object's bytes behind LEAD zeros.
+
+/// Text that stands in the world. `anchor` counts from the upper left, row by row; `align` is left, middle, right.
+pub struct Writing { pub owner:u64, pub text:str, pub size:f64, pub spacing:f64, pub anchor:u64, pub align:u64, pub points:u64, pub bold:bool, pub rich:bool, pub font:Ref, pub color:u32 }
+pub fn writing(b:[u8]) -> Writing fails { std.Malformed } {
+    let c = whole(b)
+    let owner = refer(b,mut c)?
+    let text = aligned_text(b,mut c)?
+    let v = vector(b,mut c,3)?
+    let anchor = number(b,mut c,2)?
+    let align = number(b,mut c,2)?
+    advance(mut c,4)?
+    let points = number(b,mut c,4)?
+    let style = number(b,mut c,4)?
+    let rich = number(b,mut c,4)? & 255
+    let font = refer(b,mut c)?
+    let color = number(b,mut c,4)?.to_u32()
+    if anchor > 8 || align > 2 || style > 3 { fail std.Malformed { at:c.pos } }
+    Writing { owner:owner.id,text,size:v[1],spacing:v[2],anchor,align,points,bold:style & 1 == 1,rich:rich != 0,font,color }
+}
+
+/// The language file's name for what a text says.
+pub struct Wording { pub text:u64, pub key:str, pub caps:bool }
+pub fn wording(b:[u8]) -> Wording fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let translated = number(b,mut c,4)? & 255
+    let caps = number(b,mut c,4)? & 255
+    let text = refer(b,mut c)?
+    let key = aligned_text(b,mut c)?
+    Wording { text:text.id,key:if translated == 0 { "" } else { key },caps:caps != 0 }
+}
+
+/// A bookmark, a line of the contents or a link at a page's foot. `mark` is the picture that lights up, if it isn't its own.
+pub struct Turning { pub mark:u64, pub page:u64, pub index:bool, pub tab:bool }
+pub fn turning(b:[u8]) -> Turning fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,12)?
+    let mark = refer(b,mut c)?
+    let page = refer(b,mut c)?
+    let index = number(b,mut c,4)? & 255
+    Turning { mark:mark.id,page:page.id,index:index != 0,tab:number(b,mut c,4)? & 255 != 0 }
+}
+
+/// The first number that a script keeps: a blueprint's kind of building, a piece of armour's place in the row.
+pub fn script_number(b:[u8]) -> u64 fails { std.Malformed } { let c = whole(b); script_head(b,mut c)?; number(b,mut c,4)? }
+
+/// A box that the mouse can hit.
+pub struct Crate { pub on:bool, pub size:Vec<f64>, pub middle:Vec<f64> }
+pub fn box_of(b:[u8]) -> Crate fails { std.Malformed } {
+    let c = whole(b)
+    advance(mut c,25)?
+    let on = number(b,mut c,1)? != 0
+    advance(mut c,2)?
+    let size = vector(b,mut c,3)?
+    Crate { on,size,middle:vector(b,mut c,3)? }
+}
+
+/// One number on the page about the player: what it switches on, its bar, and its text.
+pub struct Gauge { pub thing:u64, pub bar:u64, pub text:u64, pub feeling:str }
+pub const GAUGES:u64 = 27
+pub fn gauges(b:[u8]) -> Vec<Gauge> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,12)?
+    let out:Vec<Gauge> = []
+    for i in 0..GAUGES {
+        let thing = refer(b,mut c)?
+        let bar = refer(b,mut c)?
+        advance(mut c,12)?
+        let text = refer(b,mut c)?
+        advance(mut c,20)?
+        out.push(Gauge { thing:thing.id,bar:bar.id,text:text.id,feeling:aligned_text(b,mut c)? })
+    }
+    out
+}
+
+/// A font's own measures, in pixels at `points`, and its TrueType file.
+pub struct Typeface { pub points:f64, pub line:f64, pub ascent:f64, pub file:Vec<u8> }
+pub fn typeface(b:[u8]) -> Typeface fails { std.Malformed } {
+    let c = whole(b)
+    let name = aligned_text(b,mut c)?
+    let line = vector(b,mut c,1)?[0]
+    advance(mut c,12)?
+    let points = vector(b,mut c,1)?[0]
+    let .Some(file) = piece_font(Piece { b:b.to_vec(),entry:entry_for(b,128)? },name)? else { fail std.Malformed { at:c.pos } }
+    // The ascent follows the file, so count on from the place where its length stands.
+    while c.pos+4 <= c.end {
+        let q = c.pos
+        if number(b,mut c,4)? != file.len() || q+5 > c.end || b[q+5] != 1 || b[q+4] != 0 { continue }
+        advance(mut c,file.len()+(4-file.len()%4)%4)?
+        return Typeface { points,line,ascent:vector(b,mut c,1)?[0],file }
+    }
+    fail std.Malformed { at:c.pos }
+}
+
+/// The player's language file: a flat list of quoted names and texts.
+pub fn phrases(file:str) -> Map<str,str> {
+    let out = Map.new<str,str>()
+    for line in file.split("\n") {
+        // Blank, name, colon, text, comma. A text with quotes in it has more parts and is joined again.
+        let parts = line.split("\"")
+        if parts.len() < 5 || parts[2].trim() != ":" { continue }
+        let text = parts[3].clone()
+        for i in 4..parts.len()-1 { text = "$text\"${parts[i]}" }
+        out.insert(parts[1].clone(),spelled(text).replace("\\\"","\"").replace("\\n","\n").replace("\\r","").replace("\\t"," "))
+    }
+    out
+}
+
+// Turn \u and four hex digits into the letter they stand for. Halves of a pair are left as they are.
+fn spelled(text:str) -> str {
+    let out = ""
+    let first = true
+    for part in text.split("\\u") {
+        if first { out = part.clone(); first = false; continue }
+        let code:u64 = 0
+        let digits:u64 = 0
+        for c in part.chars() {
+            let d:u64 = if c >= 48 && c <= 57 { (c-48).to_u64() } else if c >= 65 && c <= 70 { (c-55).to_u64() } else if c >= 97 && c <= 102 { (c-87).to_u64() } else { break }
+            code = code*16+d
+            digits += 1
+            if digits == 4 { break }
+        }
+        let bytes:Vec<u8> = []
+        if code < 128 { bytes.push(code.to_u8()) }
+        else if code < 2048 { bytes.push((192+code/64).to_u8()); bytes.push((128+code%64).to_u8()) }
+        else { bytes.push((224+code/4096).to_u8()); bytes.push((128+code/64%64).to_u8()); bytes.push((128+code%64).to_u8()) }
+        let letter = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+        if digits == 4 && (code < 0xd800 || code > 0xdfff) && letter != "" { out = "$out$letter${part[4..part.len()]}" } else { out = "$out\\u$part" }
+    }
+    out
+}
+
+test "letters written as numbers are spelled out" {
+    assert spelled("you\\u2019re \\u00e9\\u0041") == "you’re éA"
+    assert spelled("\\u20") == "\\u20" && spelled("\\ud83d!") == "\\ud83d!" && spelled("") == ""
+}
+
+test "text in the world keeps its words, place and colour" {
+    let b = Vec.filled<u8>(LEAD,0)
+    link_to(mut b,0,5)
+    say(mut b,"STATS")
+    for v in [0u64,0x3f000000,0x3f800000,0x00010004,0x40800000,0,1,1] { word(mut b,v) }
+    link_to(mut b,0,9)
+    word(mut b,0xcc636363)
+    let w = writing(b)?
+    assert w.owner == 5 && w.text == "STATS" && w.size == 0.5 && w.spacing == 1.0 && w.anchor == 4 && w.align == 1
+    assert w.bold && w.rich && w.font.id == 9 && w.color == 0xcc636363
+    for n in 0..b.len() { if (try writing(b[0..n])) is .Ok(_) { assert false } }
+}
+
+test "a bookmark keeps its mark and page, and a label its key" {
+    let b = script_start()
+    for id in [1u64,2,3] { link_to(mut b,0,id) }
+    for v in [1u64,0,0] { word(mut b,v) }
+    let t = turning(b)?
+    assert t.mark == 2 && t.page == 3 && t.index && !t.tab
+    let l = script_start()
+    word(mut l,1)
+    word(mut l,1)
+    link_to(mut l,0,7)
+    say(mut l,"BOOK_X")
+    let w = wording(l)?
+    assert w.text == 7 && w.key == "BOOK_X" && w.caps
+    l[LEAD+32] = 0
+    assert wording(l)?.key == "" && script_number(l)? == 0
+    if (try turning(b[0..b.len()-9])) is .Ok(_) { assert false }
+}
+
+test "a box is read whole or not at all" {
+    let b = Vec.filled<u8>(LEAD,0)
+    link_to(mut b,0,5)
+    link_to(mut b,0,0)
+    for v in [0x0101u64,0x41200000,0,0x41200000,0,0x3f800000,0] { word(mut b,v) }
+    let k = box_of(b)?
+    assert k.on && k.size[0] == 10.0 && k.size[2] == 10.0 && k.middle[1] == 1.0
+    if (try box_of(b[0..b.len()-1])) is .Ok(_) { assert false }
+}
+
+test "the page of numbers has every gauge" {
+    let b = script_start()
+    link_to(mut b,0,1)
+    for i in 0..GAUGES {
+        for id in [100+i,0u64,0,200+i] { link_to(mut b,0,id) }
+        for k in 0..5 { word(mut b,0) }
+        say(mut b,if i == 3 { "COLD" } else { "" })
+    }
+    let g = gauges(b)?
+    assert g.len() == GAUGES && g[26].thing == 126 && g[26].text == 226 && g[3].feeling == "COLD" && g[4].feeling == ""
+    if (try gauges(b[0..b.len()-4])) is .Ok(_) { assert false }
+}
+
+test "phrases keep quotes and line ends, and skip what isn't one" {
+    let p = phrases("{\n  \"A\": \"say \\\"hi\\\"\\nthere\",\n \"B\" : \"x\"\n}\n\"C\", \"no\"\n")
+    assert p.lookup("A") == .Some("say \"hi\"\nthere") && p.lookup("B") == .Some("x") && !p.contains("C") && p.len() == 2
+}
+
+test "a font's measures stand round its file" {
+    let b = Vec.filled<u8>(LEAD,0)
+    say(mut b,"Face")
+    word(mut b,0x41a00000)
+    link_to(mut b,0,1)
+    word(mut b,0x41800000)
+    for v in [0u64,1024,0x100,0x900] { word(mut b,v) }
+    for k in 0..254 { word(mut b,0) }
+    word(mut b,0x41700000)
+    let t = typeface(b)?
+    assert t.points == 16.0 && t.line == 20.0 && t.ascent == 15.0 && t.file.len() == 1024
+    if (try typeface(b[0..b.len()-4])) is .Ok(_) { assert false }
+}

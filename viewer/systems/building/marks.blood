@@ -1,0 +1,105 @@
+namespace viewer
+
+// What can be done here: a row of ingredient pictures with their counts at a plan, and keys with their work at what is
+// finished. The original hangs the same pictures in the world; where this row stands is a guess.
+
+const MARK_SIDE:f32 = 56.0
+const MARK_GAP:f32 = 26.0
+const MARKS_UP:f32 = -210.0
+
+fn key_of(ui:Ui,action:u64) -> str { let k = key_name(ui.set.keys[action]); if k == "" { "?" } else { k } }
+
+/// The pictures that the thing at hand needs, read while the game steps.
+fn load_icons(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
+    let want:Vec<u64> = []
+    match g.building.near {
+        .Nothing => { return }
+        .Plan { at } => { for n in g.building.all[at].up.needs { want.push(n.item) } }
+        .Spot { .. } => { for f in forest.rules.RAW_FOOD { want.push(f) }; want.push(forest.rules.LEAF) }
+    }
+    let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+    for item in want {
+        if g.building.icons.contains(item) { continue }
+        let p = forest.host.item_patch(mut mat.scene,item)
+        g.building.icons.insert(item,Art { w:p.w,h:p.h,px:p.px })
+    }
+    ui.mat = .Some(mat)
+}
+
+fn icon(mut ui:Ui,g:Game,item:u64,x:f32,y:f32,alpha:f32) {
+    let .Some(a) = g.building.icons.get_view(item) else { return }
+    let k = ui_scale(ui)
+    let side = (MARK_SIDE*k+0.5).to_u64()
+    paste(mut ui.t,fit(a,side,side),(x*k+0.5).to_i32(),(ui.h.to_f32()*0.5-y*k+0.5).to_i32(),.None,alpha)
+}
+
+fn hint(mut ui:Ui,text:str,y:f32,rgb:u32) {
+    let wide = text_width(ui.look.medium,text,18.0)
+    let x = (ui_wide(ui)-wide)*0.5
+    block(mut ui,x-12.0,y+14.0,wide+24.0,28.0,0,0.45)
+    words(mut ui,1,text,x,y,18.0,rgb,1.0)
+}
+
+fn draw_marks(mut ui:Ui,mut g:Game) {
+    if g.building.placing is .Some(p) { placing_hint(mut ui,p); return }
+    match g.building.near {
+        .Nothing => { if near_shelter(ui,g) { hint(mut ui,"SHELTER     ${key_of(ui,ACT_SAVE)}  SAVE",MARKS_UP,WHITE) } }
+        .Plan { at } => { draw_needs(mut ui,g,at) }
+        .Spot { at,use } => { let text = use_hint(ui,g,at,use); if text != "" { hint(mut ui,text,MARKS_UP,WHITE) } }
+    }
+}
+
+fn placing_hint(mut ui:Ui,p:Placing) {
+    let build = key_of(ui,ACT_BUILD)
+    let turn = key_of(ui,ACT_ROTATE)
+    let text = if forest.rules.fence_of(p.kind).is_none() && p.kind != 85 { "$build  PLACE     $turn  ROTATE     ESC  CANCEL" }
+        else if p.points.is_empty() { "CLICK  FIRST POINT     ESC  CANCEL" }
+        else if p.closes { "CLICK  CLOSE     RIGHT CLICK  TAKE BACK" }
+        else { "CLICK  NEXT POINT     $build  LAST POINT     RIGHT CLICK  TAKE BACK${if p.points.len() > 2 { "     $turn  CLOSE" } else { "" }}" }
+    hint(mut ui,text,MARKS_UP,if p.clear { WHITE } else { 0xe07060 })
+}
+
+fn draw_needs(mut ui:Ui,g:Game,at:u64) {
+    let needs = g.building.all[at].up.needs
+    let wide = needs.len().to_f32()*(MARK_SIDE+MARK_GAP)-MARK_GAP
+    let x = (ui_wide(ui)-wide)*0.5
+    block(mut ui,x-16.0,MARKS_UP+MARK_SIDE+38.0,wide+32.0,MARK_SIDE+38.0,0,0.45)
+    for k in 0..needs.len() {
+        let n = needs[k]
+        let given = g.building.all[at].lot.given[k]
+        let full = given >= n.amount
+        let left = x+k.to_f32()*(MARK_SIDE+MARK_GAP)
+        icon(mut ui,g,n.item,left,MARKS_UP+MARK_SIDE+32.0,if full { 0.35 } else if has_item(g,n.item) { 1.0 } else { 0.6 })
+        let text = forest.rules.need_label(n.count,given,n.amount)
+        words(mut ui,1,text,left+(MARK_SIDE-text_width(ui.look.medium,text,17.0))*0.5,MARKS_UP+17.0,17.0,if full { GREY } else if has_item(g,n.item) { WHITE } else { 0xe07060 },1.0)
+    }
+    hint(mut ui,if stands_clear(ui,g,at) { "${key_of(ui,ACT_BUILD)}  ADD     HOLD ${key_of(ui,ACT_CRAFT)}  BREAK UP" } else { "STEP OUT TO FINISH" },MARKS_UP-28.0,WHITE)
+}
+
+fn use_hint(ui:Ui,g:Game,at:u64,u:u64) -> str {
+    let l = g.building.all[at].lot
+    let take = key_of(ui,ACT_TAKE)
+    let craft = key_of(ui,ACT_CRAFT)
+    let uses = ui.cards[0].out.plans.all[plan_at(ui,l.kind)].uses[u]
+    match uses.what {
+        .Fire => {
+            if ready_meal(l,false).is_some() { return "HOLD $take  EAT" }
+            if !l.flame.lit { return "HOLD $take  LIGHT" }
+            let n = l.meals.len()
+            "$craft  ${if g.building.food == 0 { "ADD A LEAF" } else { "COOK ${item_name(ui,g.building.food)}" }}${if forest.rules.hearth_of(l.kind) is .Some(h) && h.cooks { "     ${key_of(ui,ACT_ROTATE)}  CHANGE" } else { "" }}${if n > 0 { "     $n COOKING" } else { "" }}"
+        }
+        .Holder { .. } => "${l.store}/${uses.shown.len()}     $take  TAKE     $craft  PUT IN",
+        .Water => if l.water > forest.rules.WATER_LEAST { "HOLD $take  DRINK" } else { "NO RAIN WATER YET" },
+        .Rack => {
+            let n = l.meals.len()
+            if ready_meal(l,true).is_some() { "HOLD $take  EAT" } else if g.building.food != 0 { "$craft  HANG UP ${item_name(ui,g.building.food)}     $n DRYING" } else { "$n DRYING" }
+        }
+        .Rest => "SHELTER"
+    }
+}
+
+/// The name that the bag's tips give an item.
+fn item_name(ui:Ui,item:u64) -> str {
+    if ui.mat is .Some(m) && forest.host.tip_of(m.scene,item) is .Some(i) { return m.scene.catalog.tips[i].title.upper() }
+    "FOOD"
+}

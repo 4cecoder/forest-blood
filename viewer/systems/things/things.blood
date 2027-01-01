@@ -1,0 +1,131 @@
+namespace viewer
+
+// What lies about and can be taken. Which one is in reach is decided in rules/things; how it's shown is in markers.blood.
+
+struct Things {
+    balls:Vec<forest.rules.Ball> = [], gone:Vec<bool> = [], focus:Option<u64> = .None,
+    /// Seconds that the key has been down on what has to be held, and seconds of play.
+    held:f32 = 0.0, clock:f64 = 0.0, notes:Vec<forest.rules.Note> = []
+}
+
+/// How long the key is held for food, from PickUp.Update.
+const HOLD_FOR:f32 = 0.5
+
+@derive(std.Json)
+struct ThingsFile { version:u64, taken:Vec<u64> }
+
+fn begin_things(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return }
+    for s in ui.cards[0].out.props.spots { g.things.balls.push(forest.rules.Ball { at:s.at,reach:s.reach }); g.things.gone.push(false) }
+    if base == "" { return }
+    let path = "$base.things.json"
+    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,131072)) else { return }
+    let text = (try raw.into_vec().to_str()).ok() ?? ""
+    let .Some(taken) = read_taken(text,g.things.gone.len()) else { std.sys.Stdio.eprintln("$path is damaged: everything lies where it was"); return }
+    for i in taken { remove_spot(mut ui,mut g,i) }
+}
+
+fn read_taken(text:str,spots:u64) -> Option<Vec<u64>> {
+    let .Ok(f) = (try std.json.decode<ThingsFile>(text)) else { return .None }
+    if f.version != 1 || f.taken.len() > spots { return .None }
+    for i in f.taken { if i >= spots { return .None } }
+    .Some(f.taken)
+}
+
+fn remove_spot(mut ui:Ui,mut g:Game,i:u64) {
+    g.things.gone[i] = true
+    forest.host.hide_spot(mut ui.cards[0].out,i)
+}
+
+fn gaze_of(e:forest.host.Eye) -> forest.rules.Gaze {
+    let s = sight(e.pos,e.yaw,e.pitch,60.0,1.0)
+    forest.rules.Gaze { at:e.pos,right:s.right,up:s.up,ahead:s.ahead }
+}
+
+fn step_things(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return false }
+    g.things.clock += dt.to_f64()
+    let changed = forest.rules.end_notes(mut g.things.notes,g.things.clock)
+    let focus = forest.rules.in_reach(gaze_of(g.session.eye),g.things.balls,g.things.gone)
+    if focus != g.things.focus { g.things.focus = focus; g.things.held = 0.0; changed = true }
+    let .Some(i) = focus else { return changed }
+    if care_dozes(g) { return changed }
+    let presses = ui.cards[0].out.props.spots[i].what.presses
+    let fresh = g.hands.fresh & bit(ACT_TAKE) != 0
+    let down = g.hands.held & bit(ACT_TAKE) != 0
+    if presses == 1 {
+        // The key must go down on this thing: holding it while looking round eats nothing.
+        if !down { if g.things.held > 0.0 { g.things.held = 0.0; changed = true }; return changed }
+        if !fresh && g.things.held == 0.0 { return changed }
+        g.things.held += dt
+        if g.things.held < HOLD_FOR { return true }
+        g.things.held = 0.0
+    } else if !fresh && !(presses == 3 && down) { return changed }
+    take_spot(mut ui,mut g,i)
+    g.things.focus = forest.rules.in_reach(gaze_of(g.session.eye),g.things.balls,g.things.gone)
+    true
+}
+
+// Take it, or eat it where it stands, as the original does.
+fn take_spot(mut ui:Ui,mut g:Game,i:u64) needs { std.sys.Fs } {
+    let .Some(mat) = ui.mat else { return }
+    let c = mat.scene.catalog
+    let what = ui.cards[0].out.props.spots[i].what
+    if what.edible && forest.rules.wants(g.vitals,what) && forest.rules.use_found(c,mut g.vitals,what.item) {
+        remove_spot(mut ui,mut g,i)
+        play_cue(mut ui,.Eat)
+        return
+    }
+    let many = forest.rules.amount_of(g.run.site,i,what.least,what.most)
+    let got = forest.rules.gain_item(c,mut g.bag,what.item,many)
+    if got > 0 { forest.rules.add_note(mut g.things.notes,what.item,got,false,g.things.clock) }
+    if got < many { forest.rules.add_note(mut g.things.notes,what.item,0,true,g.things.clock) }
+    if got == 0 && !what.gone_if_full { return }
+    for (least,most,item) in what.extra { let _ = forest.rules.gain_item(c,mut g.bag,item,forest.rules.amount_of(g.run.site+item,i,least,most)) }
+    story_took(mut ui,mut g,what,got)
+    // What can be held goes into an empty hand.
+    if got > 0 && !what.stays_in_bag { let _ = forest.rules.take_up(c,mut g.bag,what.item) }
+    if !what.endless { remove_spot(mut ui,mut g,i) }
+    play_cue(mut ui,.Take)
+}
+
+fn save_things(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    let taken:Vec<u64> = []
+    for i in 0..g.things.gone.len() { if g.things.gone[i] { taken.push(i) } }
+    if (try std.sys.Fs.write_atomic("$base.things.json",std.json.encode(ThingsFile { version:1,taken }))).is_err() { std.sys.Stdio.eprintln("Could not save what was taken") }
+}
+
+// The nearest spot of each kind, for whoever plays by script: item, then where it is.
+fn near_spots(ui:Ui,g:Game) -> str {
+    let used:Vec<u64> = []
+    let out = ""
+    while used.len() < 12 {
+        let best:Option<u64> = .None
+        let least:f32 = 60.0
+        for i in 0..g.things.balls.len() {
+            let away = g.things.balls[i].at.sub(g.session.eye.pos).length()
+            if !g.things.gone[i] && away < least && !used.contains(ui.cards[0].out.props.spots[i].what.item) { best = .Some(i); least = away }
+        }
+        let .Some(i) = best else { break }
+        let p = g.things.balls[i].at
+        out = "$out${if used.is_empty() { "" } else { "," }}[${ui.cards[0].out.props.spots[i].what.item},${p.x},${p.y},${p.z}]"
+        used.push(ui.cards[0].out.props.spots[i].what.item)
+    }
+    out
+}
+
+fn trace_things(ui:Ui,g:Game) -> str {
+    if ui.cards.is_empty() { return "" }
+    let taken:u64 = 0
+    for x in g.things.gone { if x { taken += 1 } }
+    let item = if g.things.focus is .Some(i) { ui.cards[0].out.props.spots[i].what.item } else { 0 }
+    let carried:u64 = 0
+    for s in g.bag.owned { carried += s.quantity }
+    ",\"things\":{\"spots\":${g.things.gone.len()},\"taken\":$taken,\"focus\":$item,\"carried\":$carried,\"near\":[${near_spots(ui,g)}]}"
+}
+
+test "a kept list of what was taken comes back, and one that doesn't fit this island is refused" {
+    let text = std.json.encode(ThingsFile { version:1,taken:[2,0] })
+    assert read_taken(text,3) == .Some([2,0])
+    assert read_taken(text,2).is_none() && read_taken("",3).is_none() && read_taken(r#"{"version":2,"taken":[]}"#,3).is_none()
+}

@@ -1,0 +1,31 @@
+namespace viewer
+
+// The two shadow maps: a sharp one near the eye and a wide one.
+
+const SHADOW_SIDE:i32 = 2048
+/// Half the width of the land under each shadow map.
+const SHADOW_HALF:[f32;2] = [40.0,190.0]
+const SHADOW_DEEP:f32 = 0.00125
+
+fn shadow_map(id:u32,target:u32) needs { Gl } {
+    Gl.bind_texture(TEX,id)
+    Gl.image(TEX,0,0x8cac,SHADOW_SIDE,SHADOW_SIDE,0,0x1902,FLOAT,.None)
+    for (name,value) in [(0x2801u32,0x2601i32),(0x2800u32,0x2601i32),(0x2802u32,0x812fi32),(0x2803u32,0x812fi32),(0x884cu32,0x884ei32),(0x884du32,0x0206i32)] { Gl.option(TEX,name,value) }
+    Gl.bind_target(TARGET,target)
+    Gl.attach_texture(TARGET,0x8d00,TEX,id,0)
+    Gl.no_color(0)
+}
+
+// Where a shadow map lies: over the land ahead of the eye, moved by whole texels so that its edges don't crawl.
+fn shadow_sight(s:Sight,to:be.core.Vec3,half:f32) -> Sight {
+    let ahead = to.scale(-1.0)
+    let flat = be.core.Vec3.new(0.0,0.0,1.0)
+    let right = flat.cross(ahead)
+    right = right.scale(1.0/right.length())
+    let up = ahead.cross(right)
+    let middle = s.eye.add(s.ahead.scale(half*0.6))
+    let step = 2.0*half/SHADOW_SIDE.cast_unsigned().to_f32()
+    let x = be.core.floor(middle.dot(right)/step)*step
+    let y = be.core.floor(middle.dot(up)/step)*step
+    Sight { eye:right.scale(x).add(up.scale(y)).add(ahead.scale(middle.dot(ahead))),right,up,ahead,across:1.0/half,along:1.0/half,half }
+}

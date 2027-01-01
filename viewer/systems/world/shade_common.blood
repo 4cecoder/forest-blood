@@ -1,0 +1,107 @@
+namespace viewer
+
+// What every shader of the world shares: the frame's numbers, the sky's colour and light. All is linear light.
+// Pictures come out upside down on purpose: the card's rows then run from the top, as the window's do.
+
+const SHARED:str = """
+#version 430 core
+// 0 eye and time, 1 right, 2 up, 3 ahead and its near distance (all scaled for the picture), 4 to the sun, 5 sun colour,
+// 4w whether that is the sun (1) or the moon (-1), 6 light from above, 7 from below and how much shadows darken the air, 8 haze and its thickness, 9 sea level, map side, cell, height, 10 map origin and tiles,
+// 11 whether this is a shadow map, 12 light from the sides, 13 light thrown back, 14 to 16 the sun's own right, up and ahead,
+// 17 and 18 the two shadow maps' middles and scales, 19 the sky: see forest.host.Daylight
+uniform vec4 f[20];
+vec4 project(vec3 p) {
+    vec3 d = p-f[0].xyz;
+    if (f[11].x > 0.5) return vec4(dot(d,f[1].xyz),-dot(d,f[2].xyz),0.5-dot(d,f[3].xyz)*f[11].y,1.0);
+    return vec4(dot(d,f[1].xyz),-dot(d,f[2].xyz),f[3].w,dot(d,f[3].xyz));
+}
+// uSky, which the original uses: how air scatters light, for a look along d. Constants are from its settings: wavelengths of
+// 537, 537 and 457 nm, twice the scattering, dust 0.16 with a lean of 0.224, and a brown ground.
+const vec3 AIR = vec3(0.02989,0.02989,0.05701), DUST = vec3(0.006521,0.006521,0.007865), DUST_MUCH = 0.00064*vec3(1.0,1.0,0.5243);
+vec3 air_night(vec3 d) {
+    vec3 g = vec3(10.705,10.705,20.416)*max(-d.y,0.0)+max(d.y+0.06,0.06);
+    vec3 z = vec3(0.00094,0.00102,0.00125)*(8.0/g);
+    return z*(2.0-z);
+}
+vec3 sky_root(vec3 d,float disc) {
+    vec3 sun = f[4].xyz*f[4].w;
+    vec3 g = vec3(10.705,10.705,20.416)*max(-d.y,0.0)+max(d.y+0.06,0.06);
+    vec3 dust = clamp(1.2/g,0.0,1.0), night = air_night(d);
+    vec3 through = exp(-(AIR*(8.0/g)+DUST*dust));
+    vec3 c = mix(through*night,1.0-through,f[19].x);
+    vec3 mie = dust*c/max(c.x,1e-6)*DUST_MUCH;
+    float at = dot(d,sun);
+    vec3 all = (c*0.75+mie*0.46328*pow(1.050176-0.448*at,-1.5))*(at*at+1.0)*f[19].y;
+    return all+disc*min(pow(max(1.0-at,1e-6)*24.06,-1.5),1000.0)*min(mie,vec3(max(d.y,0.0)))*through+vec3(0.11386,0.12241,0.13235)*f[19].z*night;
+}
+vec3 sky(vec3 d) { vec3 c = sky_root(d,0.0); return c*c; }
+// What a surface gets from one far light as Unity's second-order harmonics keep it; c is the cosine between them.
+float soft(float c) { return 0.941176*(0.09375+0.5*c+0.46875*c*c); }
+vec3 around(vec3 n) {
+    vec3 c = f[6].xyz*soft(n.y)+f[7].xyz*soft(-n.y)+f[12].xyz*(soft(n.x)+soft(-n.x)+soft(n.z)+soft(-n.z))+f[13].xyz*soft(-dot(n,f[4].xyz));
+    return max(c,vec3(0.0));
+}
+vec3 lit(vec3 albedo,vec3 n,float shade) { return albedo*(f[5].xyz*max(dot(n,f[4].xyz),0.0)*shade+around(n)); }
+"""
+
+const SUNLIT:str = """
+uniform sampler2DShadow near_sun; uniform sampler2DShadow far_sun;
+float through(sampler2DShadow map,vec3 p,float texel) {
+    // Sixteen looks on a spiral, turned by the pixel's place.
+    float turn = fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(0.06711056,0.00583715))))*6.2831853;
+    float sum = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float r = sqrt((float(i)+0.5)/16.0)*texel; float a = float(i)*2.39996323+turn;
+        sum += texture(map,vec3(p.xy+vec2(cos(a),sin(a))*r,p.z));
+    }
+    return sum/16.0;
+}
+// The share of the sun that reaches a place: from the sharp map near the eye, the wide one further off, all beyond.
+float sunlit(vec3 world,vec3 n) {
+    float fade = 1.0;
+    for (int k = 0; k < 2; k++) {
+        vec4 m = f[17+k];
+        vec3 d = world+n*(1.0/m.w)*0.0025-m.xyz;
+        vec2 xy = vec2(dot(d,f[14].xyz),-dot(d,f[15].xyz))*m.w;
+        float edge = max(abs(xy.x),abs(xy.y));
+        if (edge > 0.98) continue;
+        vec3 p = vec3(xy*0.5+0.5,0.5-dot(d,f[16].xyz)*f[11].z+0.0003);
+        if (k == 0) return through(near_sun,p,1.6/2048.0);
+        return mix(through(far_sun,p,1.3/2048.0),1.0,smoothstep(0.8,0.98,edge));
+    }
+    return fade;
+}
+"""
+
+const SHADOW_PIXEL:str = """
+in vec2 uv; uniform sampler2D albedo; uniform vec4 kind;
+void main() { if (kind.x >= 0.0 && kind.w > 0.5 && texture(albedo,uv).a < kind.x) discard; }
+"""
+
+const NO_PIXEL:str = """
+void main() {}
+"""
+
+// How the original lights what shines: Disney's diffuse light and GGX, as Lux's deferred shader has them, and what a surface
+// mirrors, by Lazarov's fit for phones. The mirrored scene is the sky over a dark wood: the original draws one from the player.
+const SHINE:str = """
+vec3 mirrored(vec3 d,float rough) {
+    vec3 wood = around(vec3(d.x,0.0,d.z))*0.12;
+    return mix(wood,sky(vec3(d.x,max(d.y,0.0),d.z)),smoothstep(0.1-0.3*rough,0.6+0.4*rough,d.y));
+}
+vec3 shone(vec3 albedo,vec3 spec,float smoothness,vec3 n,vec3 v,float shade) {
+    vec3 l = f[4].xyz; vec3 h = normalize(l+v+vec3(1e-5));
+    float nl = max(dot(n,l),0.0), nv = abs(dot(n,v)), nh = clamp(dot(n,h),0.0,1.0), lh = clamp(dot(l,h),0.0,1.0);
+    float r = 1.0-0.99*smoothness; r *= r;
+    float see = 0.5/(nl*(nv*(1.0-r)+r)+nv*(nl*(1.0-r)+r)+1e-5);
+    float d = nh*nh*(r*r-1.0)+1.0; d = r*r*0.31830989/(d*d+1e-7);
+    float grazing = 2.0*lh*lh*r-0.5;
+    float diffuse = (1.0+grazing*pow(1.0-nl,5.0))*(1.0+grazing*pow(1.0-nv,5.0))*nl;
+    vec3 fresnel = spec+(1.0-spec)*pow(1.0-lh,5.0);
+    vec3 sun = f[5].xyz*shade*(albedo*diffuse+fresnel*(see*d*3.14159265*nl));
+    vec4 g = smoothness*vec4(-1.0,-0.0275,-0.572,0.022)+vec4(1.0,0.0425,1.04,-0.04);
+    float e = min(g.x*g.x,exp2(-9.28*nv))*g.x+g.y;
+    vec2 ab = vec2(-1.04,1.04)*e+g.zw;
+    return sun+albedo*around(n)*(1.0-max(spec.r,max(spec.g,spec.b)))+(spec*ab.x+ab.y)*mirrored(reflect(-v,n),1.0-smoothness);
+}
+"""

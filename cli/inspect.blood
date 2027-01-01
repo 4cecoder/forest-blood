@@ -1,0 +1,120 @@
+namespace inspector
+
+fn emit(dir: forest.unity.Directory, b: [u8], args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if args[0] == "extract" { extract(dir, b, args[2])? } else if args.len() == 2 {
+        let listing = std.json.encode(dir)
+        std.sys.Stdio.write_out("$listing\n")?
+    } else {
+        let index = std.num.parse_u64(args[2])?
+        if index >= dir.entries.len() { fail std.Malformed { at: index } }
+        let item = dir.entries[index]
+        std.sys.Stdio.write_out(b[item.offset..item.offset+item.size])?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, forest.host.NoVisibleGeometry, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "triggers" { std.sys.Stdio.write_out(forest.host.trigger_owners(std.sys.Fs.read(args[1])?)?)?; return }
+        if args.len() == 2 && args[0] == "manifest" { std.sys.Stdio.write_out(manifest(args[1])?)?; return }
+        if args.len() == 3 && args[0] == "verify" {
+            if !verify_manifest(args[1],std.sys.Fs.read_text(args[2])?)? {
+                std.sys.Stdio.eprintln("Installation differs from manifest")
+                fail std.Malformed { at:0 }
+            }
+            std.sys.Stdio.write_out("Verified\n")?
+            return
+        }
+        if args.len() == 3 && args[0] == "bindings" {
+            std.sys.Stdio.write_out(forest.host.bindings(args[1],std.num.parse_u64(args[2])?)?)?
+            return
+        }
+        if args.len() == 3 && args[0] == "obj" {
+            let mesh = forest.unity.mesh(std.sys.Fs.read(args[1])?,std.num.parse_u64(args[2])?)?
+            std.sys.Stdio.write_out(obj(mesh)?)?
+            return
+        }
+        if args.len() == 3 && args[0] == "view-suite" {
+            let p = forest.host.preflight(args[1],std.os.env("HOME") ?? "")
+            forest.host.view_suite(p,std.num.parse_u64(args[2])?)?
+            return
+        }
+        if (args.len() == 1 || args.len() == 2) && args[0] == "preflight" {
+            let root = if args.len() == 2 { args[1].clone() } else { "" }
+            let p = forest.host.preflight(root,std.os.env("HOME") ?? "")
+            std.sys.Stdio.write_out(std.json.encode(p))?
+            return
+        }
+        if args.len() == 4 && args[0] == "view-benchmark" {
+            std.sys.Stdio.write_out(forest.host.view_benchmark(args[1],std.num.parse_u64(args[2])?,std.num.parse_u64(args[3])?)?)?
+            return
+        }
+        if args.len() == 2 && args[0] == "audio-info" {
+            std.sys.Stdio.write_out(forest.unity.audio_info(std.sys.Fs.read(args[1])?)?)?
+            return
+        }
+        if args.len() >= 4 && (args[0] == "navigate" || args[0] == "checkpoint" || args[0] == "resume") {
+            let index:u64 = if args[0] == "resume" { 4 } else { 3 }
+            if args.len() <= index || args.len() > index+2 { fail std.Malformed { at:index } }
+            let file = if index == 4 { args[3].clone() } else { "" }
+            if index == 4 && file.is_empty() { fail std.Malformed { at:3 } }
+            let mod = if args.len() == index+2 { args[index+1].clone() } else { "" }
+            let out = forest.host.navigate(args[1],std.num.parse_u64(args[2])?,args[index],mod,file,args[0] == "checkpoint")?
+            std.sys.Stdio.write_out(out)?
+            return
+        }
+        if args.len() == 2 && args[0] == "coverage" { std.sys.Stdio.write_out(coverage(std.sys.Fs.read(args[1])?)?)?; return }
+        if args.len() == 2 && args[0] == "physics" { std.sys.Stdio.write_out(forest.host.physics_check(std.sys.Fs.read(args[1])?)?)?; return }
+        if args.len() == 3 && args[0] == "render" { forest.host.render_level(args[1],std.num.parse_u64(args[2])?,0)?; return }
+        if args.len() == 4 && args[0] == "benchmark" {
+            let frames = std.num.parse_u64(args[3])?
+            if frames == 0 { fail std.Malformed { at:0 } }
+            forest.host.render_level(args[1],std.num.parse_u64(args[2])?,frames)?
+            return
+        }
+        if args.len() == 3 && args[0] == "boot" {
+            let level = std.num.parse_u64(args[2])?
+            let data = forest.host.data_path(args[1])?
+            let file = "$data/level$level"
+            let report = forest.host.boot(std.sys.Fs.read(file)?)?
+            std.sys.Stdio.write_out(std.json.encode(report))?
+            return
+        }
+        if args.len() == 2 && args[0] == "inventory-replay" {
+            let result = forest.unity.replay_inventory(std.sys.Fs.read_text(args[1])?)?
+            std.sys.Stdio.write_out(std.json.encode(result))?
+            return
+        }
+        if (args.len() == 3 && args[0] == "texture") || ((args.len() == 3 || args.len() == 4) && args[0] == "rgba") { texture_command(args)?; return }
+        if args.len() == 3 && args[0] == "forest-extract" { forest_extract(args[1], args[2])?; return }
+        if args.len() == 2 && args[0] == "forest" { scan(args[1])?; return }
+        if !((args.len() == 2 && (args[0] == "inspect" || args[0] == "scene" || args[0] == "world" || args[0] == "components" || args[0] == "deps" || args[0] == "mesh-report")) || (args.len() == 3 && (args[0] == "unpack" || args[0] == "extract" || args[0] == "mesh"))) {
+            std.sys.Stdio.eprintln("usage: unity audio-info FILE | unity checkpoint ROOT LEVEL KEYS [MOD.json] | unity resume ROOT LEVEL SAVE.json KEYS [MOD.json] | unity manifest ROOT | unity verify ROOT MANIFEST | unity triggers FILE | unity bindings ROOT LEVEL | unity obj FILE INDEX | unity view-suite ROOT FRAMES | unity preflight [ROOT] | unity view-benchmark INSTALL_ROOT LEVEL FRAMES | unity navigate INSTALL_ROOT LEVEL KEYS [EVENTS.json] | unity coverage FILE | unity physics FILE | unity render INSTALL_ROOT LEVEL | unity benchmark INSTALL_ROOT LEVEL FRAMES | unity boot INSTALL_ROOT LEVEL | unity inventory-replay SCENARIO.json | unity components FILE | unity mesh-report FILE | unity deps FILE | unity mesh FILE INDEX | unity texture FILE INDEX | unity rgba FILE INDEX [STREAM] | unity inspect FILE | unity scene FILE | unity world FILE | unity unpack FILE INDEX | unity extract FILE NEW_DIR | unity forest INSTALL_ROOT | unity forest-extract INSTALL_ROOT NEW_DIR")
+            fail std.Malformed { at: 0 }
+        }
+        let b = std.sys.Fs.read(args[1])?
+        if args[0] == "mesh-report" { std.sys.Stdio.write_out(std.json.encode(forest.unity.mesh_report(b)?))?; return }
+        if args[0] == "components" { std.sys.Stdio.write_out(std.json.encode(forest.unity.components(b)?))?; return }
+        if args[0] == "deps" { std.sys.Stdio.write_out(std.json.encode(forest.unity.dependencies(b)?))?; return }
+        if args[0] == "mesh" { std.sys.Stdio.write_out(std.json.encode(forest.unity.mesh(b, std.num.parse_u64(args[2])?)?))?; return }
+        if args[0] == "world" {
+            let scene = forest.unity.scene(b)?
+            let listing = std.json.encode(forest.host.world(scene.transforms)?)
+            std.sys.Stdio.write_out("$listing\n")?
+            return
+        }
+        if args[0] == "scene" {
+            let scene = forest.unity.scene(b)?
+            let listing = std.json.encode(scene)
+            std.sys.Stdio.write_out("$listing\n")?
+            return
+        }
+        if b.len() >= 8 && std.bytes.load_u64_be(b, 0) == 0x556e697479465300 {
+            let bundle = forest.unity.unityfs(b)?
+            emit(bundle.directory, bundle.data, args)?
+        } else {
+            let dir = forest.unity.serialized(b)?
+            emit(dir, b, args)?
+        }
+    }
+}

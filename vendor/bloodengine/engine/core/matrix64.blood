@@ -1,0 +1,241 @@
+/// Double2x2, Double3x3 and Double4x4: the f64 twins of matrix.blood, in the same operation order.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the double matrices (MIT).
+namespace be.core
+
+/// Columns, so `c0` is the first column.
+@derive(Copy, Eq)
+pub struct Double2x2 {
+    pub c0: Double2
+    pub c1: Double2
+}
+
+@derive(Eq)
+pub struct Double3x3 {
+    pub c0: Double3
+    pub c1: Double3
+    pub c2: Double3
+}
+
+@derive(Eq)
+pub struct Double4x4 {
+    pub c0: Double4
+    pub c1: Double4
+    pub c2: Double4
+    pub c3: Double4
+}
+
+pub const Double2x2.IDENTITY: Double2x2 = Double2x2 {
+    c0: Double2 { x: 1.0, y: 0.0 }
+    c1: Double2 { x: 0.0, y: 1.0 }
+}
+
+pub const Double3x3.IDENTITY: Double3x3 = Double3x3 {
+    c0: Double3 { x: 1.0, y: 0.0, z: 0.0 }
+    c1: Double3 { x: 0.0, y: 1.0, z: 0.0 }
+    c2: Double3 { x: 0.0, y: 0.0, z: 1.0 }
+}
+
+pub const Double4x4.IDENTITY: Double4x4 = Double4x4 {
+    c0: Double4 { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }
+    c1: Double4 { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
+    c2: Double4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }
+    c3: Double4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+pub fn Double2x2.add(a: Double2x2, b: Double2x2) -> Double2x2 { Double2x2 { c0: a.c0.add(b.c0), c1: a.c1.add(b.c1) } }
+pub fn Double2x2.sub(a: Double2x2, b: Double2x2) -> Double2x2 { Double2x2 { c0: a.c0.sub(b.c0), c1: a.c1.sub(b.c1) } }
+pub fn Double2x2.neg(a: Double2x2) -> Double2x2 { Double2x2 { c0: a.c0.neg(), c1: a.c1.neg() } }
+pub fn Double2x2.scale(a: Double2x2, s: f64) -> Double2x2 { Double2x2 { c0: a.c0.mul(Double2.splat(s)), c1: a.c1.mul(Double2.splat(s)) } }
+pub fn Double2x2.divs(a: Double2x2, s: f64) -> Double2x2 { Double2x2 { c0: a.c0.div(Double2.splat(s)), c1: a.c1.div(Double2.splat(s)) } }
+/// The columns weighted by the vector's components.
+pub fn Double2x2.mul_vec(m: Double2x2, v: Double2) -> Double2 { m.c0.mul(Double2.splat(v.x)).add(m.c1.mul(Double2.splat(v.y))) }
+pub fn Double2x2.mul(a: Double2x2, b: Double2x2) -> Double2x2 { Double2x2 { c0: a.mul_vec(b.c0), c1: a.mul_vec(b.c1) } }
+pub fn Double2x2.transpose(m: Double2x2) -> Double2x2 { Double2x2 { c0: Double2 { x: m.c0.x, y: m.c1.x }, c1: Double2 { x: m.c0.y, y: m.c1.y } } }
+
+pub fn Double3x3.add(a: Double3x3, b: Double3x3) -> Double3x3 { Double3x3 { c0: a.c0.add(b.c0), c1: a.c1.add(b.c1), c2: a.c2.add(b.c2) } }
+pub fn Double3x3.sub(a: Double3x3, b: Double3x3) -> Double3x3 { Double3x3 { c0: a.c0.sub(b.c0), c1: a.c1.sub(b.c1), c2: a.c2.sub(b.c2) } }
+pub fn Double3x3.neg(a: Double3x3) -> Double3x3 { Double3x3 { c0: a.c0.neg(), c1: a.c1.neg(), c2: a.c2.neg() } }
+pub fn Double3x3.scale(a: Double3x3, s: f64) -> Double3x3 { Double3x3 { c0: a.c0.mul(Double3.splat(s)), c1: a.c1.mul(Double3.splat(s)), c2: a.c2.mul(Double3.splat(s)) } }
+pub fn Double3x3.divs(a: Double3x3, s: f64) -> Double3x3 { Double3x3 { c0: a.c0.div(Double3.splat(s)), c1: a.c1.div(Double3.splat(s)), c2: a.c2.div(Double3.splat(s)) } }
+/// The columns weighted by the vector's components.
+pub fn Double3x3.mul_vec(m: Double3x3, v: Double3) -> Double3 { m.c0.mul(Double3.splat(v.x)).add(m.c1.mul(Double3.splat(v.y))).add(m.c2.mul(Double3.splat(v.z))) }
+pub fn Double3x3.mul(a: Double3x3, b: Double3x3) -> Double3x3 { Double3x3 { c0: a.mul_vec(b.c0), c1: a.mul_vec(b.c1), c2: a.mul_vec(b.c2) } }
+pub fn Double3x3.transpose(m: Double3x3) -> Double3x3 { Double3x3 { c0: Double3 { x: m.c0.x, y: m.c1.x, z: m.c2.x }, c1: Double3 { x: m.c0.y, y: m.c1.y, z: m.c2.y }, c2: Double3 { x: m.c0.z, y: m.c1.z, z: m.c2.z } } }
+
+pub fn Double4x4.add(a: Double4x4, b: Double4x4) -> Double4x4 { Double4x4 { c0: a.c0.add(b.c0), c1: a.c1.add(b.c1), c2: a.c2.add(b.c2), c3: a.c3.add(b.c3) } }
+pub fn Double4x4.sub(a: Double4x4, b: Double4x4) -> Double4x4 { Double4x4 { c0: a.c0.sub(b.c0), c1: a.c1.sub(b.c1), c2: a.c2.sub(b.c2), c3: a.c3.sub(b.c3) } }
+pub fn Double4x4.neg(a: Double4x4) -> Double4x4 { Double4x4 { c0: a.c0.neg(), c1: a.c1.neg(), c2: a.c2.neg(), c3: a.c3.neg() } }
+pub fn Double4x4.scale(a: Double4x4, s: f64) -> Double4x4 { Double4x4 { c0: a.c0.mul(Double4.splat(s)), c1: a.c1.mul(Double4.splat(s)), c2: a.c2.mul(Double4.splat(s)), c3: a.c3.mul(Double4.splat(s)) } }
+pub fn Double4x4.divs(a: Double4x4, s: f64) -> Double4x4 { Double4x4 { c0: a.c0.div(Double4.splat(s)), c1: a.c1.div(Double4.splat(s)), c2: a.c2.div(Double4.splat(s)), c3: a.c3.div(Double4.splat(s)) } }
+/// The columns weighted by the vector's components.
+pub fn Double4x4.mul_vec(m: Double4x4, v: Double4) -> Double4 { m.c0.mul(Double4.splat(v.x)).add(m.c1.mul(Double4.splat(v.y))).add(m.c2.mul(Double4.splat(v.z)).add(m.c3.mul(Double4.splat(v.w)))) }
+pub fn Double4x4.mul(a: Double4x4, b: Double4x4) -> Double4x4 { Double4x4 { c0: a.mul_vec(b.c0), c1: a.mul_vec(b.c1), c2: a.mul_vec(b.c2), c3: a.mul_vec(b.c3) } }
+pub fn Double4x4.transpose(m: Double4x4) -> Double4x4 { Double4x4 { c0: Double4 { x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }, c1: Double4 { x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }, c2: Double4 { x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }, c3: Double4 { x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w } } }
+
+pub fn Double2x2.determinant(m: Double2x2) -> f64 { m.c0.x * m.c1.y - m.c1.x * m.c0.y }
+pub fn Double3x3.determinant(m: Double3x3) -> f64 { m.c0.dot(m.c1.cross(m.c2)) }
+
+pub fn Double2x2.inverse(m: Double2x2) -> Double2x2 {
+    let s = 1.0 / m.determinant()
+    Double2x2 { c0: Double2 { x: m.c1.y * s, y: -m.c0.y * s }, c1: Double2 { x: -m.c1.x * s, y: m.c0.x * s } }
+}
+
+/// The inverse's rows are the cross products of pairs of columns, over the determinant.
+pub fn Double3x3.inverse(m: Double3x3) -> Double3x3 {
+    let r0 = m.c1.cross(m.c2)
+    let r1 = m.c2.cross(m.c0)
+    let r2 = m.c0.cross(m.c1)
+    let s = 1.0 / m.c0.dot(r0)
+    Double3x3 { c0: r0, c1: r1, c2: r2 }.transpose().scale(s)
+}
+
+/// By Laplace expansion over the 2x2 sub-determinants. a<row><col> names the mathematical matrix, not the storage.
+pub fn Double4x4.determinant(m: Double4x4) -> f64 {
+    let a00 = m.c0.x
+    let a01 = m.c1.x
+    let a02 = m.c2.x
+    let a03 = m.c3.x
+    let a10 = m.c0.y
+    let a11 = m.c1.y
+    let a12 = m.c2.y
+    let a13 = m.c3.y
+    let a20 = m.c0.z
+    let a21 = m.c1.z
+    let a22 = m.c2.z
+    let a23 = m.c3.z
+    let a30 = m.c0.w
+    let a31 = m.c1.w
+    let a32 = m.c2.w
+    let a33 = m.c3.w
+    let s0 = a00 * a11 - a10 * a01
+    let s1 = a00 * a12 - a10 * a02
+    let s2 = a00 * a13 - a10 * a03
+    let s3 = a01 * a12 - a11 * a02
+    let s4 = a01 * a13 - a11 * a03
+    let s5 = a02 * a13 - a12 * a03
+    let k5 = a22 * a33 - a32 * a23
+    let k4 = a21 * a33 - a31 * a23
+    let k3 = a21 * a32 - a31 * a22
+    let k2 = a20 * a33 - a30 * a23
+    let k1 = a20 * a32 - a30 * a22
+    let k0 = a20 * a31 - a30 * a21
+    s0 * k5 - s1 * k4 + s2 * k3 + s3 * k2 - s4 * k1 + s5 * k0
+}
+
+pub fn Double4x4.inverse(m: Double4x4) -> Double4x4 {
+    let a00 = m.c0.x
+    let a01 = m.c1.x
+    let a02 = m.c2.x
+    let a03 = m.c3.x
+    let a10 = m.c0.y
+    let a11 = m.c1.y
+    let a12 = m.c2.y
+    let a13 = m.c3.y
+    let a20 = m.c0.z
+    let a21 = m.c1.z
+    let a22 = m.c2.z
+    let a23 = m.c3.z
+    let a30 = m.c0.w
+    let a31 = m.c1.w
+    let a32 = m.c2.w
+    let a33 = m.c3.w
+    let s0 = a00 * a11 - a10 * a01
+    let s1 = a00 * a12 - a10 * a02
+    let s2 = a00 * a13 - a10 * a03
+    let s3 = a01 * a12 - a11 * a02
+    let s4 = a01 * a13 - a11 * a03
+    let s5 = a02 * a13 - a12 * a03
+    let k5 = a22 * a33 - a32 * a23
+    let k4 = a21 * a33 - a31 * a23
+    let k3 = a21 * a32 - a31 * a22
+    let k2 = a20 * a33 - a30 * a23
+    let k1 = a20 * a32 - a30 * a22
+    let k0 = a20 * a31 - a30 * a21
+    let d = 1.0 / (s0 * k5 - s1 * k4 + s2 * k3 + s3 * k2 - s4 * k1 + s5 * k0)
+    // b<row><col> of the inverse, stored column by column.
+    let b00 = (a11 * k5 - a12 * k4 + a13 * k3) * d
+    let b01 = (-a01 * k5 + a02 * k4 - a03 * k3) * d
+    let b02 = (a31 * s5 - a32 * s4 + a33 * s3) * d
+    let b03 = (-a21 * s5 + a22 * s4 - a23 * s3) * d
+    let b10 = (-a10 * k5 + a12 * k2 - a13 * k1) * d
+    let b11 = (a00 * k5 - a02 * k2 + a03 * k1) * d
+    let b12 = (-a30 * s5 + a32 * s2 - a33 * s1) * d
+    let b13 = (a20 * s5 - a22 * s2 + a23 * s1) * d
+    let b20 = (a10 * k4 - a11 * k2 + a13 * k0) * d
+    let b21 = (-a00 * k4 + a01 * k2 - a03 * k0) * d
+    let b22 = (a30 * s4 - a31 * s2 + a33 * s0) * d
+    let b23 = (-a20 * s4 + a21 * s2 - a23 * s0) * d
+    let b30 = (-a10 * k3 + a11 * k1 - a12 * k0) * d
+    let b31 = (a00 * k3 - a01 * k1 + a02 * k0) * d
+    let b32 = (-a30 * s3 + a31 * s1 - a32 * s0) * d
+    let b33 = (a20 * s3 - a21 * s1 + a22 * s0) * d
+    Double4x4 {
+        c0: Double4 { x: b00, y: b10, z: b20, w: b30 }
+        c1: Double4 { x: b01, y: b11, z: b21, w: b31 }
+        c2: Double4 { x: b02, y: b12, z: b22, w: b32 }
+        c3: Double4 { x: b03, y: b13, z: b23, w: b33 }
+    }
+}
+
+/// The rotation and the translation as one matrix.
+pub fn Double4x4.from_rotation(rotation: Double3x3, translation: Double3) -> Double4x4 {
+    Double4x4 {
+        c0: Double4 { x: rotation.c0.x, y: rotation.c0.y, z: rotation.c0.z, w: 0.0 }
+        c1: Double4 { x: rotation.c1.x, y: rotation.c1.y, z: rotation.c1.z, w: 0.0 }
+        c2: Double4 { x: rotation.c2.x, y: rotation.c2.y, z: rotation.c2.z, w: 0.0 }
+        c3: Double4 { x: translation.x, y: translation.y, z: translation.z, w: 1.0 }
+    }
+}
+
+pub fn Double4x4.translate(t: Double3) -> Double4x4 { Double4x4.from_rotation(Double3x3.IDENTITY, t) }
+
+pub fn Double4x4.scaling(s: Double3) -> Double4x4 {
+    Double4x4 {
+        c0: Double4 { x: s.x, y: 0.0, z: 0.0, w: 0.0 }
+        c1: Double4 { x: 0.0, y: s.y, z: 0.0, w: 0.0 }
+        c2: Double4 { x: 0.0, y: 0.0, z: s.z, w: 0.0 }
+        c3: Double4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    }
+}
+
+/// Translation, rotation and scale combined: scales, then rotates, then translates.
+pub fn Double4x4.trs(t: Double3, r: Double3x3, s: Double3) -> Double4x4 {
+    Double4x4.from_rotation(Double3x3 { c0: r.c0.mul(Double3.splat(s.x)), c1: r.c1.mul(Double3.splat(s.y)), c2: r.c2.mul(Double3.splat(s.z)) }, t)
+}
+
+/// A point (w = 1) through the matrix: rotation, scale and translation.
+pub fn Double4x4.transform(m: Double4x4, p: Double3) -> Double3 {
+    let r = m.mul_vec(Double4 { x: p.x, y: p.y, z: p.z, w: 1.0 })
+    Double3 { x: r.x, y: r.y, z: r.z }
+}
+
+/// A direction (w = 0) through the matrix: rotation and scale, no translation.
+pub fn Double4x4.rotate(m: Double4x4, v: Double3) -> Double3 {
+    let r = m.mul_vec(Double4 { x: v.x, y: v.y, z: v.z, w: 0.0 })
+    Double3 { x: r.x, y: r.y, z: r.z }
+}
+
+/// As Unity.Mathematics' float4x4.PerspectiveFov: from a camera's view, which looks down -z, to clip
+/// space, where z goes from -1 at `near_z` to 1 at `far_z`. The field of view is vertical, in
+/// radians, and `aspect` is width over height.
+pub fn Double4x4.perspectivefov(vertical_fov: f64, aspect: f64, near_z: f64, far_z: f64) -> Double4x4 {
+    let cotangent = 1.0 / tan_f64(vertical_fov * 0.5)
+    let rcpdz = 1.0 / (near_z - far_z)
+    Double4x4 {
+        c0: Double4 { x: cotangent / aspect, y: 0.0, z: 0.0, w: 0.0 }
+        c1: Double4 { x: 0.0, y: cotangent, z: 0.0, w: 0.0 }
+        c2: Double4 { x: 0.0, y: 0.0, z: (far_z + near_z) * rcpdz, w: -1.0 }
+        c3: Double4 { x: 0.0, y: 0.0, z: 2.0 * near_z * far_z * rcpdz, w: 0.0 }
+    }
+}
+
+/// A box `width` by `height` around the camera's axis.
+pub fn Double4x4.ortho(width: f64, height: f64, near_z: f64, far_z: f64) -> Double4x4 {
+    let rcpdz = 1.0 / (far_z - near_z)
+    Double4x4 {
+        c0: Double4 { x: 2.0 / width, y: 0.0, z: 0.0, w: 0.0 }
+        c1: Double4 { x: 0.0, y: 2.0 / height, z: 0.0, w: 0.0 }
+        c2: Double4 { x: 0.0, y: 0.0, z: -2.0 * rcpdz, w: 0.0 }
+        c3: Double4 { x: 0.0, y: 0.0, z: -(far_z + near_z) * rcpdz, w: 1.0 }
+    }
+}

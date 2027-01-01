@@ -1,0 +1,175 @@
+namespace forest.rules
+
+// The story: what has happened in this game, and what comes of it. Other systems only say what happens, through `happen`;
+// what that changes is decided here and in todo.blood, passengers.blood, clues.blood and cavemap.blood.
+
+/// Something the story listens to. Numbers are the original's own: of items, buildings, animals and story elements.
+@derive(Copy, Eq)
+pub enum Happening {
+    /// An item went into the bag, wherever it came from.
+    Gained { item:u64 },
+    /// One of Timmy's drawings, which all are the same item.
+    Drawing { id:u64 },
+    Built { kind:u64 },
+    Cooked,
+    /// An enemy noticed the player or struck them.
+    EnemyMet,
+    EnemyKilled,
+    TreeFelled,
+    /// One of the STORY_ numbers below.
+    Reached { element:u64 },
+    /// A passenger's body within reach, by the seat's number in the original, 1 to 43.
+    Body { id:u64 },
+    /// One of the ten areas under the ground, 0 to 9, is as good as seen.
+    Explored { area:u64 },
+    /// An animal (0 to 25) or a plant (26 to 43) was looked at for long enough.
+    Inspected { kind:u64 }
+}
+
+// The original's StoryElements, which add up in one number.
+pub const STORY_HANGING:u64 = 1
+pub const STORY_REDMAN:u64 = 32
+pub const STORY_CLIMB_WALL:u64 = 256
+pub const STORY_TIMMY:u64 = 512
+pub const STORY_MEGAN:u64 = 1024
+const STORY_ALL:u64 = 1+32+256+512+1024
+
+/// What the player is told about it, each once.
+@derive(Copy, Eq)
+pub enum News { ToDo, Done, Passenger { number:u64 }, Plant, Animal, Clue }
+
+/// How often things happened, as the original's GameStats counts.
+@derive(Copy, Eq, std.Json)
+pub struct Tally { pub trees:u64 = 0, pub kills:u64 = 0, pub built:u64 = 0, pub cooked:u64 = 0 }
+
+/// Everything about the story that a save keeps.
+@derive(Eq, std.Json)
+pub struct Tale {
+    /// Seconds of play until the list is pointed out; only a new game has any.
+    pub wait:f32 = 0.0,
+    pub elements:u64 = 0,
+    pub jobs:Vec<Job>,
+    /// Passengers, by number from 0, in the order they were found.
+    pub passengers:Vec<u64> = [],
+    /// Clues and pages ever gained: they stay in the book.
+    pub clues:Vec<u64> = [],
+    pub drawings:Vec<u64> = [],
+    pub inspected:Vec<u64> = [],
+    /// Squares of the two maps that were walked through, a number for each row.
+    pub caves:Vec<u64>, pub woods:Vec<u64>,
+    pub areas:u64 = 0,
+    pub tally:Tally = Tally {},
+    pub redman:Redman
+}
+
+/// Seconds until a new game points out the list (SurvivalBookTodo.DelayedAwake).
+const LIST_AFTER:f32 = 10.0
+
+/// `day` is the day on which the game starts.
+pub fn new_tale(day:u64) -> Tale {
+    Tale { wait:LIST_AFTER,jobs:new_jobs(),caves:Vec.filled<u64>(MAP_ROWS,0),woods:Vec.filled<u64>(MAP_ROWS,0),redman:Redman { day } }
+}
+
+/// Tell the story what happened. `shared` is a game with others. Gives what the player should be told.
+pub fn happen(mut t:Tale,what:Happening,shared:bool) -> Vec<News> {
+    let out:Vec<News> = []
+    match what {
+        .Gained { item } => { if keep_clue(mut t,item) { out.push(.Clue) } }
+        .Drawing { id } => { if !t.drawings.contains(id) { t.drawings.push(id) } }
+        .Built { kind } => { let _ = kind; t.tally.built += 1 }
+        .Cooked => { t.tally.cooked += 1 }
+        .EnemyKilled => { t.tally.kills += 1 }
+        .TreeFelled => { t.tally.trees += 1 }
+        .EnemyMet => {}
+        .Reached { element } => { t.elements = t.elements | (element & STORY_ALL) }
+        .Body { id } => {
+            let .Some(number) = cross_out(mut t,id) else { return out }
+            out.push(.Passenger { number })
+        }
+        .Explored { area } => { if area >= AREAS || t.areas & (1 << area) != 0 { return out }; t.areas = t.areas | (1 << area) }
+        .Inspected { kind } => {
+            if kind > LAST_PLANT || t.inspected.contains(kind) { return out }
+            t.inspected.push(kind)
+            out.push(if kind >= FIRST_PLANT { .Plant } else { .Animal })
+        }
+    }
+    tell_jobs(mut t,what,shared,mut out)
+    out
+}
+
+/// Seconds of play go by. A new game's list is there from the start with its first task, and grows after ten seconds.
+pub fn tale_passes(mut t:Tale,seconds:f32,shared:bool) -> Vec<News> {
+    if t.wait <= 0.0 { return [] }
+    t.wait -= seconds
+    if t.wait > 0.0 { return [] }
+    t.wait = 0.0
+    if !shared { t.jobs[JOB_CAMP].seen = true }
+    [.ToDo]
+}
+
+pub fn reached(t:Tale,element:u64) -> bool { t.elements & element == element }
+
+@derive(std.Json)
+struct TaleFile { version:u64, tale:Tale }
+
+pub fn tale_text(t:Tale) -> str { std.json.encode(TaleFile { version:1,tale:t.clone() }) }
+
+fn few(list:Vec<u64>,most:u64) -> bool {
+    for i in 0..list.len() { if list[i] > most { return false }; for k in 0..i { if list[k] == list[i] { return false } } }
+    true
+}
+
+/// None for anything that no game could have written.
+pub fn read_tale(text:str) -> Option<Tale> {
+    let .Ok(f) = (try std.json.decode<TaleFile>(text)) else { return .None }
+    if f.version != 1 { return .None }
+    let t = f.tale
+    if t.jobs.len() != JOBS || t.caves.len() != MAP_ROWS || t.woods.len() != MAP_ROWS { return .None }
+    if !(t.wait >= 0.0 && t.wait <= LIST_AFTER) || t.elements & ~STORY_ALL != 0 || t.areas >= 1 << AREAS { return .None }
+    for j in t.jobs { if j.done && !j.seen { return .None } }
+    for k in 0..MAP_ROWS { if t.caves[k] >= 1 << MAP_ROWS || t.woods[k] >= 1 << MAP_ROWS { return .None } }
+    if !few(t.passengers,PASSENGERS-1) || !few(t.clues,100000) || !few(t.drawings,1000) || !few(t.inspected,LAST_PLANT) { return .None }
+    .Some(t)
+}
+
+test "a new list starts with one task and is pointed out after ten seconds" {
+    let t = new_tale(1)
+    assert t.jobs[JOB_SON].seen && !t.jobs[JOB_CAMP].seen
+    assert tale_passes(mut t,9.9,false).is_empty() && !t.jobs[JOB_CAMP].seen
+    assert tale_passes(mut t,0.2,false) == [News.ToDo] && t.jobs[JOB_CAMP].seen
+    assert tale_passes(mut t,60.0,false).is_empty()
+    // Nobody sets up camp on a list in a game with others.
+    let many = new_tale(1)
+    assert tale_passes(mut many,11.0,true) == [News.ToDo] && !many.jobs[JOB_CAMP].seen
+}
+
+test "what happens is counted, and an animal is news once" {
+    let t = new_tale(1)
+    for _ in 0..3 { assert happen(mut t,.TreeFelled,false).is_empty() }
+    let _ = happen(mut t,.EnemyKilled,false)
+    let _ = happen(mut t,.Built { kind:999 },false)
+    assert t.tally.trees == 3 && t.tally.kills == 1 && t.tally.built == 1 && t.tally.cooked == 0
+    assert happen(mut t,.Inspected { kind:4 },false) == [News.Animal] && happen(mut t,.Inspected { kind:4 },false).is_empty()
+    assert happen(mut t,.Inspected { kind:30 },false) == [News.Plant] && happen(mut t,.Inspected { kind:44 },false).is_empty()
+}
+
+test "a story comes back from its text as it was, and nonsense doesn't" {
+    let t = new_tale(3)
+    let _ = tale_passes(mut t,11.0,false)
+    for e in [Happening.Gained { item:197 },Happening.Gained { item:153 },Happening.Body { id:13 },Happening.Explored { area:2 },Happening.Reached { element:STORY_TIMMY },Happening.Drawing { id:7 },Happening.Inspected { kind:9 }] { let _ = happen(mut t,e,false) }
+    visit(mut t,be.core.Vec3.new(10.0,0.0,10.0),true)
+    let text = tale_text(t)
+    let .Some(back) = read_tale(text) else { assert false; return }
+    assert back == t
+    assert read_tale("").is_none() && read_tale("{}").is_none() && read_tale(text.replace("\"version\":1","\"version\":2")).is_none()
+    for (from,to) in [("\"passengers\":[12]","\"passengers\":[43]"),("\"passengers\":[12]","\"passengers\":[3,3]"),("\"areas\":4","\"areas\":1024"),("\"elements\":512","\"elements\":2"),("\"inspected\":[9]","\"inspected\":[44]")] {
+        assert text.contains(from) && read_tale(text.replace(from,to)).is_none()
+    }
+    // Nothing is crossed out that was never on the list.
+    t.jobs[JOB_AXE] = Job { done:true }
+    assert read_tale(tale_text(t)).is_none()
+    t.jobs[JOB_AXE] = Job { seen:true,done:true }
+    assert read_tale(tale_text(t)).is_some()
+    t.jobs.truncate(5)
+    assert read_tale(tale_text(t)).is_none()
+}

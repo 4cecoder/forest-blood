@@ -1,0 +1,35 @@
+namespace forest.unity
+
+// UnityPy SerializedFile.py, adapted for v17–22. See licenses/UnityReaders-MIT.txt.
+@derive(std.Json)
+pub struct External { pub file: u64, pub guid: Vec<u8>, pub kind: u64, pub path: str }
+@derive(std.Json)
+pub struct Tables { scripts: Vec<Link>, pub externals: Vec<External> }
+
+fn read_tables(b: [u8], mut c: Cursor, mut tables: Tables) fails { std.Malformed } {
+    let count = number(b, mut c, 4)?
+    if count > 250000 { fail std.Malformed { at: c.pos } }
+    for i in 0..count {
+        let file = number(b, mut c, 4)?
+        advance(mut c, (4 - c.pos % 4) % 4)?
+        let path = path_name(number(b, mut c, 8)?)
+        tables.scripts.push(Link { file, path })
+    }
+    let files = number(b, mut c, 4)?
+    if files > 250000 { fail std.Malformed { at: c.pos } }
+    for i in 0..files {
+        terminated(b, mut c)?
+        let guid = Vec.new<u8>()
+        let start = advance(mut c, 16)?
+        for byte in b[start..c.pos] { guid.push(byte) }
+        let kind = number(b, mut c, 4)?
+        let path = terminated(b, mut c)?
+        tables.externals.push(External { file: i+1, guid, kind, path })
+    }
+}
+
+pub fn dependencies(b: [u8]) -> Tables fails { std.Malformed } {
+    let tables = Tables { scripts: [], externals: [] }
+    parse_file(b, true, mut tables)?
+    tables
+}

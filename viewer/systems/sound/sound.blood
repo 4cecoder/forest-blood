@@ -1,0 +1,117 @@
+namespace viewer
+
+// What is heard. Any screen or system asks for a cue by name; nothing else may depend on sound being there. The mixing
+// itself is done in runtime/sound, on a thread of its own (mixing.blood); this side only sends it orders.
+
+struct Sound {
+    /// The way to the mixer, or 0 without one, and what it hasn't been told yet.
+    post:u64 = 0, waiting:Vec<forest.host.SoundOrder> = [],
+    /// The sliders as the mixer last heard of them.
+    level:[u64;2] = [0,0], tuned:bool = false,
+    /// How far the world's events are heard, once the mixer has read them.
+    reach:Vec<(str,f32)> = [],
+    last:Option<Cue> = .None, cues:u64 = 0,
+    /// What is heard of the world, while a game is played.
+    world:Option<Noises> = .None
+}
+
+// Sounds that go on have a number each. The places of the world have those from PLACE_TAG on, its trees from TREE_TAG.
+const TITLE_TAG:u64 = 1
+const DRIPS_TAG:u64 = 2
+const PAUSE_TAG:u64 = 3
+const BREATH_TAG:u64 = 4
+const TREE_TAG:u64 = 100
+const PLACE_TAG:u64 = 1000
+
+/// Make ready for a mixer: whoever starts `run_mixer` with `ui.sound.post` beside the game gives it a voice.
+fn start_sound(mut ui:Ui) { ui.sound.post = forest.host.open_post() }
+
+/// Let the mixer fade out and end.
+/// How long the mixer gets to fade out: its thread can be held up in a sound server that takes nothing any more.
+const LAST_WORDS:u64 = SECOND
+
+/// False when the mixer hangs, so that nobody must wait for its thread.
+fn stop_sound(ui:Ui) -> bool needs { std.sys.Clock } {
+    forest.host.end_post(ui.sound.post)
+    let end = std.sys.Clock.now()+LAST_WORDS
+    while !forest.host.post_left(ui.sound.post) {
+        if std.sys.Clock.now() > end { return false }
+        std.sys.Clock.sleep(std.time.nanos(SECOND/200))
+    }
+    true
+}
+
+fn order(mut ui:Ui,move what:forest.host.SoundOrder) {
+    let level:[u64;2] = [ui.set.sound,ui.set.music]
+    if !ui.sound.tuned || level != ui.sound.level {
+        ui.sound.tuned = true
+        ui.sound.level = level
+        ui.sound.waiting.push(.Volumes { effects:level[0].to_f32()/100.0,music:level[1].to_f32()/100.0 })
+    }
+    ui.sound.waiting.push(what)
+    forest.host.send_orders(ui.sound.post,mut ui.sound.waiting)
+}
+
+/// The sliders may have moved: nothing else is asked.
+fn tune_sound(mut ui:Ui) { if [ui.set.sound,ui.set.music] != ui.sound.level { order(mut ui,.Set { tag:0,name:"",value:0.0 }) } }
+
+/// Something heard once, where the player is.
+fn play_once(mut ui:Ui,path:str,values:Vec<(str,f32)>,over:bool) { order(mut ui,.Play { tag:0,path:path.clone(),place:.None,values:values.clone(),over }) }
+
+fn play_cue(mut ui:Ui,cue:Cue) {
+    ui.sound.last = .Some(cue)
+    ui.sound.cues += 1
+    let s = cue_sound(cue)
+    play_once(mut ui,s.path,[],s.over)
+}
+
+// The title's camera (`BG Cam`) and the blood that drips in its cave, from level 1.
+const TITLE_EAR:be.core.Vec3 = be.core.Vec3.new(-7.61,4.56,-60.04)
+const TITLE_DRIPS:be.core.Vec3 = be.core.Vec3.new(10.8,21.4,-16.1)
+
+/// The title's music and its cave, or silence when it ends.
+fn title_noises(mut ui:Ui,on:bool) {
+    if !on {
+        for tag in [TITLE_TAG,DRIPS_TAG] { order(mut ui,.Stop { tag,fade:true }) }
+        // The game comes up out of silence once it's loaded.
+        order(mut ui,.Hush { on:true })
+        return
+    }
+    ui.sound.world = .None
+    order(mut ui,.Clear)
+    order(mut ui,.Stop { tag:PAUSE_TAG,fade:true })
+    order(mut ui,.Hush { on:false })
+    order(mut ui,.Listen { ear:forest.host.Ear { at:TITLE_EAR } })
+    order(mut ui,.Play { tag:TITLE_TAG,path:"event:/music/main_menu",place:.None,values:[],over:true })
+    order(mut ui,.Play { tag:DRIPS_TAG,path:"event:/ambient/caves/cave_drips_blood",place:.Some(TITLE_DRIPS),values:[],over:true })
+}
+
+/// Everything in a game goes quiet under a menu.
+fn hush_game(mut ui:Ui,quiet:bool) {
+    order(mut ui,.Hush { on:quiet })
+    if !quiet { order(mut ui,.Stop { tag:PAUSE_TAG,fade:true }) }
+}
+
+/// The pause menu has music of its own.
+fn pause_music(mut ui:Ui) { order(mut ui,.Play { tag:PAUSE_TAG,path:"event:/music/menu",place:.None,values:[],over:true }) }
+
+/// What a screen does when a line on it is chosen.
+fn answer_noise(mut ui:Ui,act:forest.host.Act) {
+    match act {
+        .Back => { play_cue(mut ui,.Back) }
+        .Quit | .Nothing => {}
+        .Play { .. } | .Load { .. } => {
+            play_cue(mut ui,.Choose)
+            play_once(mut ui,"event:/ui/menu/enter_game",[],true)
+        }
+        _ => { play_cue(mut ui,.Choose) }
+    }
+}
+
+/// For tools/play: how much is playing, and what was asked for last.
+fn trace_sound(ui:Ui) -> str {
+    let n = forest.host.read_news(ui.sound.post) ?? forest.host.SoundNews {}
+    let (steps,ground,places) = if ui.sound.world is .Some(w) { (w.steps,if w.under == "" { "null" } else { "\"${w.under}\"" },w.heard) } else { (0u64,"null",0u64) }
+    let cue = if ui.sound.last is .Some(c) { cue_name(c) } else { "" }
+    ",\"sound\":{\"ready\":${n.ready},\"voices\":${n.voices},\"playing\":${n.playing},\"peak\":${n.peak},\"cue\":\"$cue\",\"cues\":${ui.sound.cues},\"steps\":$steps,\"ground\":$ground,\"places\":$places}"
+}

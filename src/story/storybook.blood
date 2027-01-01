@@ -1,0 +1,194 @@
+namespace forest.unity
+
+// What the player's own prefab says about the story: which papers and ticks of the survival book appear with what, the
+// list of passengers, what the hand holds of a paper, and the areas of the cave map. One object's bytes behind LEAD zeros.
+
+/// An item, and what it switches on in the book. Or a page, and the item that opens it.
+pub struct Paper { pub item:u64, pub things:Vec<u64> }
+
+fn link_ids(b:[u8],mut c:Cursor) -> Vec<u64> fails { std.Malformed } {
+    let out:Vec<u64> = []
+    for r in refs(b,mut c)? { if r.file == 0 && r.id != 0 { out.push(r.id) } }
+    out
+}
+
+/// StoryCluesFolder: the papers of the notes.
+pub fn clue_papers(b:[u8]) -> Vec<Paper> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let out:Vec<Paper> = []
+    for i in 0..long_list(b,mut c,8)? { let item = number(b,mut c,4)?; out.push(Paper { item,things:link_ids(b,mut c)? }) }
+    out
+}
+
+/// DynamicBookPages: pages that are there only for who has found them, and their bookmarks, which are handed out in order.
+pub struct FoundPages { pub pages:Vec<Paper>, pub tabs:Vec<u64> }
+pub fn found_pages(b:[u8]) -> FoundPages fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let out = FoundPages { pages:[],tabs:[] }
+    for i in 0..long_list(b,mut c,96)? {
+        let anchor = number(b,mut c,4)? & 255
+        advance(mut c,4)?
+        let page = refer(b,mut c)?
+        let item = number(b,mut c,4)?
+        advance(mut c,72)?
+        // The page before them is always there.
+        if anchor == 0 { out.pages.push(Paper { item,things:[page.id] }) }
+    }
+    out.tabs = link_ids(b,mut c)?
+    out
+}
+
+/// TickOffSystem: the animal or plant, and its tick in the book.
+pub fn ticks(b:[u8]) -> Vec<(u64,u64)> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,12)?
+    for i in 0..3 { aligned_text(b,mut c)? }
+    let out:Vec<(u64,u64)> = []
+    for i in 0..long_list(b,mut c,32)? {
+        let way = number(b,mut c,4)?
+        advance(mut c,8)?
+        let kind = number(b,mut c,4)?
+        let mark = refer(b,mut c)?
+        advance(mut c,4)?
+        // 0 would be ticked by picking an item up; none is.
+        if way != 0 { out.push((kind,mark.id)) }
+    }
+    out
+}
+
+/// PassengerManifest: the line through each name, the seats, and the text that counts them.
+pub struct SeatList { pub lines:Vec<u64>, pub seats:Vec<str>, pub count:u64, pub item:u64 }
+pub fn seat_list(b:[u8]) -> SeatList fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    advance(mut c,12)?
+    let out = SeatList { lines:link_ids(b,mut c)?,seats:[],count:0,item:0 }
+    for i in 0..long_list(b,mut c,4)? { out.seats.push(aligned_text(b,mut c)?) }
+    out.count = refer(b,mut c)?.id
+    out.item = number(b,mut c,4)?
+    out
+}
+
+/// InventoryItemView: the item, and the thing in the hand when it's held.
+pub fn held_thing(b:[u8]) -> (u64,u64) fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    let item = number(b,mut c,4)?
+    advance(mut c,24)?
+    skip_list(b,mut c,48)?
+    let held = refer(b,mut c)?
+    (item,if held.file == 0 { held.id } else { 0 })
+}
+
+/// CaveMapDrawer: each area's places on the map, across and up.
+pub fn map_areas(b:[u8]) -> Vec<Vec<(u64,u64)>> fails { std.Malformed } {
+    let c = whole(b)
+    script_head(b,mut c)?
+    // Two colours, eight links, the grid and the map's sides, and the landmarks.
+    advance(mut c,32+96+28+12)?
+    let out:Vec<Vec<(u64,u64)>> = []
+    for i in 0..long_list(b,mut c,56)? {
+        aligned_text(b,mut c)?
+        advance(mut c,16)?
+        let area:Vec<(u64,u64)> = []
+        for k in 0..long_list(b,mut c,8)? { let x = number(b,mut c,4)?; area.push((x,number(b,mut c,4)?)) }
+        advance(mut c,8+16+12)?
+        out.push(area)
+    }
+    out
+}
+
+test "papers name their item and everything they show" {
+    let b = script_start()
+    word(mut b,2)
+    word(mut b,153)
+    word(mut b,2)
+    link_to(mut b,0,11)
+    link_to(mut b,0,12)
+    word(mut b,152)
+    word(mut b,1)
+    link_to(mut b,0,0)
+    let p = clue_papers(b)?
+    assert p.len() == 2 && p[0].item == 153 && p[0].things == [11,12] && p[1].item == 152 && p[1].things.is_empty()
+    for n in 0..b.len() { if (try clue_papers(b[0..n])) is .Ok(_) { assert false } }
+}
+
+test "found pages leave the one before them out, and keep their bookmarks" {
+    let b = script_start()
+    word(mut b,2)
+    for k in 0..2u64 {
+        word(mut b,1-k)
+        word(mut b,1)
+        link_to(mut b,0,40+k)
+        word(mut b,308*k)
+        for i in 0..6 { link_to(mut b,0,9) }
+    }
+    word(mut b,2)
+    link_to(mut b,0,71)
+    link_to(mut b,0,72)
+    let p = found_pages(b)?
+    assert p.pages.len() == 1 && p.pages[0].item == 308 && p.pages[0].things == [41] && p.tabs == [71,72]
+    if (try found_pages(b[0..b.len()-4])) is .Ok(_) { assert false }
+}
+
+test "ticks are for what is looked at" {
+    let b = script_start()
+    link_to(mut b,0,8)
+    for s in ["A","LONGER",""] { say(mut b,s) }
+    word(mut b,2)
+    for v in [2u64,1,99,30] { word(mut b,v) }
+    link_to(mut b,0,77)
+    word(mut b,0)
+    for v in [0u64,2,99,31] { word(mut b,v) }
+    link_to(mut b,0,78)
+    word(mut b,0)
+    let t = ticks(b)?
+    assert t.len() == 1 && t[0] == (30,77)
+    if (try ticks(b[0..b.len()-4])) is .Ok(_) { assert false }
+}
+
+test "the list of seats has a line for each, and a count" {
+    let b = script_start()
+    link_to(mut b,0,1)
+    word(mut b,2)
+    link_to(mut b,0,31)
+    link_to(mut b,0,32)
+    word(mut b,2)
+    say(mut b,"8C")
+    say(mut b,"11E")
+    link_to(mut b,0,55)
+    word(mut b,197)
+    let s = seat_list(b)?
+    assert s.lines == [31,32] && s.seats[1] == "11E" && s.count == 55 && s.item == 197
+    if (try seat_list(b[0..b.len()-1])) is .Ok(_) { assert false }
+}
+
+test "a paper in the bag knows itself in the hand" {
+    let b = script_start()
+    for v in [209u64,0,1,0,0,0,0,1] { word(mut b,v) }
+    for i in 0..4 { link_to(mut b,0,1) }
+    link_to(mut b,0,88)
+    assert held_thing(b)? == (209,88)
+    b[b.len()-12] = 2
+    assert held_thing(b)? == (209,0)
+    if (try held_thing(b[0..b.len()-1])) is .Ok(_) { assert false }
+}
+
+test "the map's areas list their places" {
+    let b = script_start()
+    for k in 0..42 { word(mut b,0) }
+    word(mut b,2)
+    for area in 1..3u64 {
+        say(mut b,"Cave$area")
+        for k in 0..4 { word(mut b,0) }
+        word(mut b,area)
+        for k in 0..area { word(mut b,7+k); word(mut b,12) }
+        for k in 0..9 { word(mut b,0) }
+    }
+    let m = map_areas(b)?
+    assert m.len() == 2 && m[0] == [(7,12)] && m[1] == [(7,12),(8,12)]
+    if (try map_areas(b[0..b.len()-4])) is .Ok(_) { assert false }
+}

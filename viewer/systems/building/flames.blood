@@ -1,0 +1,71 @@
+namespace viewer
+
+// The flames of a lit fire, as a card that turns to the eye. The original uses particles and a light, which this engine
+// doesn't have yet; this is its own picture of a fire.
+
+const FLAME_VERTEX:str = """
+uniform vec4 spot; uniform vec4 size; out vec2 uv;
+void main() {
+    vec2 c = vec2(gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4 ? 1.0 : 0.0,gl_VertexID > 1 && gl_VertexID != 3 ? 1.0 : 0.0);
+    if (gl_VertexID == 3) c = vec2(0.0,0.0);
+    vec3 to = vec3(f[0].x-spot.x,0.0,f[0].z-spot.z);
+    vec3 side = normalize(vec3(-to.z,0.0,to.x)+vec3(1e-5,0.0,0.0));
+    uv = vec2(c.x*2.0-1.0,c.y);
+    gl_Position = project(spot.xyz+side*uv.x*size.x*0.5+vec3(0.0,c.y*size.y,0.0));
+}
+"""
+
+const FLAME_PIXEL:str = """
+in vec2 uv; out vec4 result; uniform vec4 size; uniform vec4 glow;
+float grain(vec2 p) { return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+float smoke(vec2 p) {
+    vec2 i = floor(p); vec2 u = fract(p); u = u*u*(3.0-2.0*u);
+    return mix(mix(grain(i),grain(i+vec2(1.0,0.0)),u.x),mix(grain(i+vec2(0.0,1.0)),grain(i+vec2(1.0,1.0)),u.x),u.y);
+}
+void main() {
+    float time = mod(f[0].w,1000.0)+size.z*17.0;
+    vec2 p = vec2(uv.x*1.6,uv.y*2.2-time*1.7);
+    float n = smoke(p*2.0)*0.6+smoke(p*4.3+3.1)*0.3+smoke(p*9.0)*0.1;
+    float lean = (smoke(vec2(time*0.9,uv.y*1.5))-0.5)*uv.y*0.7;
+    float body = 1.0-abs(uv.x+lean)/(0.16+0.62*pow(1.0-uv.y,0.7));
+    float heat = clamp(body*1.3+n*1.1-0.75-uv.y*0.55,0.0,1.0)*smoothstep(0.0,0.06,uv.y);
+    vec3 c = mix(vec3(1.0,0.13,0.01),vec3(1.0,0.62,0.16),heat);
+    result = vec4(c*heat*2.2*glow.x,heat*0.35);
+}
+"""
+
+fn show_blazes(mut c:Card,frame:[f32;80],white:f32) needs { Gl } {
+    if c.ghosts.flames.is_empty() { return }
+    Gl.use_program(c.ghosts.fire.id)
+    Gl.set_four(c.ghosts.fire.frame,20,frame)
+    let glow:[f32;4] = [white,0.0,0.0,0.0]
+    Gl.set_four(c.ghosts.fire_glow,1,glow)
+    Gl.bind_array(c.empty)
+    Gl.off(0x0b44)
+    for b in c.ghosts.flames {
+        let at:[f32;4] = [b.at.x,b.at.y,b.at.z,0.0]
+        let size:[f32;4] = [b.wide,b.tall,b.seed,0.0]
+        Gl.set_four(c.ghosts.spot,1,at)
+        Gl.set_four(c.ghosts.size,1,size)
+        Gl.draw(TRIANGLES,0,6)
+        c.calls += 1
+    }
+}
+
+/// Hand the card the flames of every fire that burns. Their size is a guess from the building's own.
+fn show_flames(mut ui:Ui,g:Game) {
+    let out:Vec<Blaze> = []
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        let .Some(h) = forest.rules.hearth_of(s.lot.kind) else { continue }
+        if !s.lot.flame.lit { continue }
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)]
+        let size = 0.45+0.55*forest.rules.flame_size(s.lot.flame,h)
+        let wide = be.core.min(plan.high.x-plan.low.x,plan.high.z-plan.low.z)*0.5
+        let tall = be.core.clamp(wide*1.7,1.2,6.0)*size
+        // A standing torch burns at its top, the others from just over the ground.
+        let foot = if s.lot.kind == 80 { plan.high.y-0.35 } else { plan.low.y+(plan.high.y-plan.low.y)*0.3 }
+        out.push(Blaze { at:s.up.at.transform(be.core.Vec3.new(0.0,foot,0.0)),wide:wide*(0.6+0.4*size),tall,seed:i.to_f32() })
+    }
+    ui.cards[0].ghosts.flames = out
+}

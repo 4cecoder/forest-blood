@@ -1,0 +1,157 @@
+namespace forest.rules
+
+// The player's body, in the units of the original's `PlayerStats`, and the step that lets time pass over it. Each part has
+// its own file: needs, harm, armour, warmth, air, fitness and sleep. Numbers come from the serialized fields of the
+// original's player prefab, which override its code's.
+
+/// `fullness` is 1 for a full stomach and `thirst` 1 for a parched one; the rest count to 100.
+@derive(Copy, Eq, std.Json)
+pub struct Vitals {
+    mode:Hardship = .Normal,
+    fullness:f32 = 1.0, thirst:f32 = 0.0, energy:f32 = 100.0, stamina:f32 = 100.0, health:f32 = 100.0,
+    /// Health creeps up to here. Medicine and food raise it; harm lowers it along with the health.
+    goal:f32 = 100.0,
+    battery:f32 = 100.0, fuel:f32 = FUEL_MOST, spray:f32 = SPRAY_MOST,
+    needs:Needs = Needs {}, harm:Harm = Harm {}, worn:Worn = Worn {}, chill:Chill = Chill {}, air:Air = Air {}, fit:Fitness = Fitness {}, rest:Rest = Rest {},
+    /// Chance that is the same on every machine: see `roll`.
+    luck:u64 = 1,
+    /// What happened since anybody last looked: see `take_news`.
+    news:u64 = 0,
+    /// Time since the last whole second, and how many of those there have been.
+    beat:f32 = 0.0, beats:u64 = 0
+}
+
+pub const FUEL_MOST:f32 = 120.0
+pub const SPRAY_MOST:f32 = 30.0
+/// Energy never falls below this, nor stays so long as the player lives.
+pub const ENERGY_LEAST:f32 = 10.0
+
+/// What is round the player during a step and what they are doing. Water and heat aren't here: see `get_wet` and `warm_by`.
+@derive(Copy)
+pub struct Around {
+    /// Degrees: 0 noon, 90 dusk, 180 midnight, 270 dawn.
+    time:f32 = 0.0,
+    rain:bool = false, cave:bool = false, snow:bool = false,
+    still:bool = true, running:bool = false, sitting:bool = false, asleep:bool = false,
+    /// Logs on the shoulder.
+    logs:u64 = 0,
+    /// Share of a day that a second takes; `day_share` of the time of day.
+    days:f32 = 0.00036111111
+}
+
+/// The original calls it dark between these two, which is a little more than the night.
+pub fn is_dark(time:f32) -> bool { time > 88.0 && time < 270.0 }
+
+pub const NEWS_HURT:u64 = 1
+pub const NEWS_POISON:u64 = 2
+pub const NEWS_ATE:u64 = 4
+pub const NEWS_DRANK:u64 = 8
+pub const NEWS_GASP:u64 = 16
+pub const NEWS_COLD:u64 = 32
+pub const NEWS_BROKE:u64 = 64
+
+fn tell(mut v:Vitals,news:u64) { v.news = v.news | news }
+
+/// What happened to the body since the last call, for sounds and pictures.
+pub fn take_news(mut v:Vitals) -> u64 { let out = v.news; v.news = 0; out }
+
+// A number from 0 up to, but not, `most`.
+fn roll(mut v:Vitals,most:f32) -> f32 {
+    v.luck = be.core.hash_word(v.luck,0x9e3779b9)
+    ((v.luck >> 20)%65536).to_f32()/65536.0*most
+}
+
+/// A new game's player, who has just lived through a plane crash.
+pub fn first_day(mode:Hardship,luck:u64) -> Vitals {
+    let v = Vitals { mode,luck }
+    v.harm.bloody = true
+    if mode is .Creative { return v }
+    weaken(mut v)
+    v.fullness = 0.0
+    v
+}
+
+// How the original leaves the player both after the crash and after the first knock-out.
+fn weaken(mut v:Vitals) {
+    v.health = 28.0
+    v.goal = 28.0
+    v.energy = 11.0
+    v.stamina = std.num.min(v.stamina,11.0)
+    v.thirst = 0.35
+    v.needs = Needs { starving:true,spell:STARVE_DAYS*2.0 }
+}
+
+pub fn is_dead(v:Vitals) -> bool { v.health <= 0.0 }
+
+/// How full the stomach looks, 0 to 1: at a fifth it already counts as empty.
+pub fn stomach(v:Vitals) -> f32 { be.core.saturate((v.fullness-HUNGRY)/(1.0-HUNGRY)) }
+
+/// Let `dt` seconds pass.
+pub fn live(mut v:Vitals,a:Around,dt:f32) {
+    if is_dead(v) || !(dt > 0.0) { return }
+    count_days(mut v,a,dt)
+    feel_needs(mut v,a,dt)
+    breathe(mut v,dt)
+    feel_cold(mut v,a,dt)
+    feel_harm(mut v,a,dt)
+    get_fit(mut v,a,dt)
+    if a.sitting { v.energy += 3.0*dt }
+    v.beat += dt
+    while v.beat >= 1.0 {
+        v.beat -= 1.0
+        v.beats += 1
+        feel_weather(mut v,a)
+        if v.beats%2 == 0 { tire_out(mut v,a) }
+    }
+    v.energy = be.core.clamp(v.energy,ENERGY_LEAST,100.0)
+    if is_dead(v) { return }
+    if v.health < v.goal { v.health = std.num.min(v.health+toll(v.mode).mend*dt,v.goal) }
+    if v.mode is .Creative { v.health = 100.0; v.goal = 100.0; v.energy = 100.0; v.fullness = 1.0; v.thirst = 0.0 }
+}
+
+// Seconds of steady life, a sixtieth at a time, as the tests need them.
+fn time_passes(mut v:Vitals,a:Around,seconds:u64) { for _ in 0..seconds*60 { live(mut v,a,1.0/60.0) } }
+fn about_same(a:f32,b:f32,by:f32) -> bool { be.core.abs(a-b) <= by }
+
+test "a new game begins hurt, hungry and tired, and Creative's doesn't" {
+    let v = first_day(.Normal,7)
+    assert v.health == 28.0 && v.goal == 28.0 && v.energy == 11.0 && v.fullness == 0.0 && v.thirst == 0.35 && v.harm.bloody
+    live(mut v,Around {},1.0/60.0)
+    // The stomach never counts below this.
+    assert about_same(v.fullness,0.19,0.0001) && stomach(v) == 0.0
+    // Nothing mends by itself above the goal.
+    time_passes(mut v,Around {},30)
+    assert v.health == 28.0
+    let c = first_day(.Creative,7)
+    hurt(mut c,500.0,.Blow)
+    time_passes(mut c,Around {},10)
+    assert c.health == 100.0 && c.fullness == 1.0 && c.thirst == 0.0 && c.energy == 100.0
+}
+
+test "health climbs to its goal at two a second, and a fourth as fast in the hard modes" {
+    let v = Vitals { health:40.0,goal:60.0 }
+    time_passes(mut v,Around {},5)
+    assert about_same(v.health,50.0,0.01)
+    time_passes(mut v,Around {},10)
+    assert about_same(v.health,60.0,0.0001)
+    let h = Vitals { mode:.Hard,health:40.0,goal:60.0 }
+    time_passes(mut h,Around {},10)
+    assert about_same(h.health,45.0,0.01)
+}
+
+test "the same luck and the same steps give the same body" {
+    let a = first_day(.HardSurvival,99)
+    let b = a
+    for i in 0..4000 {
+        if i%500 == 0 { hurt(mut a,3.0,.Blow); hurt(mut b,3.0,.Blow) }
+        live(mut a,Around { time:200.0 },0.05)
+        live(mut b,Around { time:200.0 },0.05)
+    }
+    assert a == b && a.luck != 99
+}
+
+test "a day is read in the time of day's own share" {
+    assert is_dark(89.0) && is_dark(180.0) && !is_dark(302.0) && !is_dark(20.0)
+    let v = Vitals { news:5 }
+    assert take_news(mut v) == 5 && v.news == 0
+}

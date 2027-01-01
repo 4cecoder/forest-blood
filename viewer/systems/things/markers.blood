@@ -1,0 +1,87 @@
+namespace viewer
+
+// The pictures over what can be taken, the key beside the one in reach, and the notes on what went into the bag.
+
+// From the level's SheenBillboardSettings and the billboards' shader: half the picture's height as a share of half the
+// screen's, metres it shrinks within, metres it shows from, and how far over the thing it stands.
+const MARK_SIZE:f32 = 0.22
+const MARK_NEAR:f32 = 1.4142
+const MARK_FAR:f32 = 10.0
+const MARK_OVER:f32 = 0.8
+/// The shader's grey as the screen shows it; the film curve's part in it is left out.
+const MARK_INK:u32 = 0x959595
+
+/// From the HUD's units, 1008 to a screen, to this interface's.
+const HUD_UNIT:f32 = 0.905
+
+/// Where a point shows: right and up from the middle in halves of the screen's height, and its depth. None behind the eye.
+fn on_screen(s:Sight,p:be.core.Vec3) -> Option<(f32,f32,f32)> {
+    let d = p.sub(s.eye)
+    let z = d.dot(s.ahead)
+    if z < 0.1 { return .None }
+    .Some((d.dot(s.right)*s.along/z,d.dot(s.up)*s.along/z,z))
+}
+
+/// How strong a picture is at a distance: none from ten metres on, whole from a bit under four.
+fn mark_strength(away:f32) -> f32 { be.core.clamp(std.f32.ln(MARK_FAR/be.core.max(away,0.01)),0.0,1.0) }
+
+fn draw_things(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return }
+    let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+    let e = g.session.eye
+    let s = sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),ui.w.to_f32()/ui.h.to_f32())
+    let half = TALL*0.5
+    for i in 0..g.things.balls.len() {
+        if g.things.gone[i] || g.things.balls[i].at.sub(e.pos).length() > MARK_FAR+1.0 { continue }
+        let over = g.things.balls[i].at.add(be.core.Vec3.new(0.0,MARK_OVER,0.0))
+        let away = over.sub(e.pos).length()
+        let strong = mark_strength(away)
+        let .Some((x,y,z)) = on_screen(s,over) else { continue }
+        let size = MARK_SIZE*be.core.min(z/MARK_NEAR,1.0)*half
+        if strong <= 0.01 || size < 2.0 { continue }
+        let near = g.things.focus == .Some(i)
+        let cx = ui_wide(ui)*0.5+x*half
+        let cy = y*half
+        bag_stamp(mut ui,mut mat,ITEM_KEYS+ui.cards[0].out.props.spots[i].what.item,cx-size,cy+size,size*2.0,size*2.0,.Some(MARK_INK),strong*(if near { 0.4 } else { 0.2 }))
+        if near { key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),cx,cy,g.things.held/HOLD_FOR) }
+    }
+    draw_notes(mut ui,mut mat,g.things.notes)
+    ui.mat = .Some(mat)
+}
+
+// The original's "LabelAction": a light button with the key's name on it, wider for a long name.
+fn key_mark(mut ui:Ui,mut mat:Mat,name:str,x:f32,y:f32,done:f32) needs { std.sys.Fs } {
+    let size = 18.0*HUD_UNIT
+    let high = 26.0*HUD_UNIT
+    let text = text_width(ui.look.medium,name,size)
+    let wide = be.core.max(high,text*1.2)
+    bag_stamp(mut ui,mut mat,KEY_C,x-wide*0.5,y+high*0.5,wide,high,.None,0.59)
+    words(mut ui,1,name,x-text*0.5,y,size,0x0d0b0b,0.9)
+    // Filling while the key is held.
+    if done > 0.0 { block(mut ui,x-wide*0.5,y-high*0.5-4.0,wide*be.core.min(done,1.0),3.0,WHITE,0.9) }
+}
+
+fn note_text(mat:Mat,n:forest.rules.Note) -> str {
+    let name = if forest.host.tip_of(mat.scene,n.item) is .Some(i) { mat.scene.catalog.tips[i].title.upper() } else { "ITEM" }
+    if n.full { return "CAN'T CARRY ANY MORE $name" }
+    if n.count > 1 { "${n.count} $name ADDED TO BACKPACK" } else { "$name ADDED TO BACKPACK" }
+}
+
+// One under the other from the HUD grid's first row, 28 apart.
+fn draw_notes(mut ui:Ui,mut mat:Mat,notes:Vec<forest.rules.Note>) needs { std.sys.Fs } {
+    let x = 18.0*HUD_UNIT
+    for i in 0..notes.len() {
+        let y = (-434.0+28.0*i.to_f32())*HUD_UNIT
+        let size = 30.0*HUD_UNIT
+        bag_stamp(mut ui,mut mat,ITEM_KEYS+notes[i].item,x-size*0.5,y+size*0.5,size,size,.None,1.0)
+        words(mut ui,1,note_text(mat,notes[i]),x+33.0*HUD_UNIT,y,16.0*HUD_UNIT,WHITE,1.0)
+    }
+}
+
+test "a picture over a thing fades in with nearness and stands where the thing is" {
+    assert mark_strength(10.0) == 0.0 && mark_strength(3.0) == 1.0 && mark_strength(6.0) > 0.4 && mark_strength(6.0) < 0.6
+    let s = sight(be.core.Vec3.ZERO,0.0,0.0,90.0,1.5)
+    let .Some((x,y,z)) = on_screen(s,be.core.Vec3.new(2.0,1.0,4.0)) else { assert false; return }
+    assert be.core.abs(x-0.5) < 0.001 && be.core.abs(y-0.25) < 0.001 && z == 4.0
+    assert on_screen(s,be.core.Vec3.new(0.0,0.0,-1.0)).is_none()
+}

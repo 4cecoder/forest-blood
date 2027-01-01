@@ -1,0 +1,54 @@
+namespace viewer
+
+// Draws the sky behind everything.
+
+struct SkyCard { shade:Shade, star:Shade, have:i32, stars:u32, count:i32 }
+
+fn make_sky_card(mut made:Made,mut out:forest.host.Outdoors) -> Option<SkyCard> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = noted_shade(mut made,SKY_VERTEX,SKY_PIXEL) else { return .None }
+    let .Some(star) = noted_shade(mut made,STAR_VERTEX,STAR_PIXEL) else { return .None }
+    Gl.use_program(shade.id)
+    Gl.set_int(Gl.uniform(shade.id,c"clouds"),0)
+    Gl.set_int(Gl.uniform(shade.id,c"moon"),1)
+    let b:[u32;1] = [0]
+    Gl.buffers(1,mut b)
+    note(mut made.buffers,b)
+    let a:[u32;1] = [0]
+    Gl.arrays(1,mut a)
+    note(mut made.arrays,a)
+    Gl.bind_array(a[0])
+    Gl.bind_buffer(ARRAY,b[0])
+    let stars = std.mem.take(mut out.scenery.stars)
+    Gl.floats(ARRAY,(stars.len()*4).to_i64(),stars,0x88e4)
+    for k in 0..2 {
+        Gl.enable_input(k.to_u32())
+        Gl.input(k.to_u32(),3,FLOAT,0,24,k*12)
+        Gl.each(k.to_u32(),1)
+    }
+    .Some(SkyCard { shade,star,have:Gl.uniform(shade.id,c"have"),stars:a[0],count:(stars.len()/6).to_u32().cast_signed() })
+}
+
+fn show_sky(mut c:Card,frame:[f32;80]) needs { Gl } {
+    // It lies exactly at "far away", where nothing was drawn.
+    Gl.depth_test(0x0202)
+    Gl.bind_array(c.empty)
+    Gl.use_program(c.sky.shade.id)
+    Gl.set_four(c.sky.shade.frame,20,frame)
+    let (clouds,moon) = (c.out.scenery.clouds,c.out.scenery.moon)
+    if clouds >= 0 { show_picture(0,c.pictures[clouds.cast_unsigned()]) }
+    if moon >= 0 { show_picture(1,c.pictures[moon.cast_unsigned()]) }
+    Gl.set_two(c.sky.have,if clouds >= 0 { 1.0 } else { 0.0 },if moon >= 0 { 1.0 } else { 0.0 })
+    Gl.draw(TRIANGLES,0,3)
+    // f[19].z: how much of the night shows.
+    if frame[78] > 0.01 && c.sky.count > 0 {
+        Gl.on(0x0be2)
+        Gl.blend(1,1)
+        Gl.use_program(c.sky.star.id)
+        Gl.set_four(c.sky.star.frame,20,frame)
+        Gl.bind_array(c.sky.stars)
+        Gl.draw_many(5,0,4,c.sky.count)
+        Gl.off(0x0be2)
+        c.calls += 1
+    }
+    Gl.depth_test(0x0206)
+}

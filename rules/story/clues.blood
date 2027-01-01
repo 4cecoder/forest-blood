@@ -1,0 +1,44 @@
+namespace forest.rules
+
+// What the book keeps of the papers that are found: photographs, sketches, magazines and pages. Which picture of the book
+// belongs to which item is read from the player's own prefab; these are only the items.
+
+/// The items of the original's StoryCluesFolder, which fill the pages of notes.
+const CLUES:[u64;26] = [147,148,149,152,153,154,155,202,209,217,218,229,243,244,245,246,247,249,250,251,252,253,254,255,256,259]
+/// Each opens a page of its own with blueprints (DynamicBookPages): church, glider, roller coaster, tower.
+const PAGES:[u64;4] = [308,309,310,311]
+
+pub fn is_clue(item:u64) -> bool { for c in CLUES { if c == item { return true } }; for p in PAGES { if p == item { return true } }; false }
+
+fn keep_clue(mut t:Tale,item:u64) -> bool {
+    if !is_clue(item) || t.clues.contains(item) { return false }
+    t.clues.push(item)
+    true
+}
+
+pub fn has_clue(t:Tale,item:u64) -> bool { t.clues.contains(item) }
+
+/// Animals come first in the original's AnimalType, then plants.
+const FIRST_PLANT:u64 = 26
+const LAST_PLANT:u64 = 43
+
+/// An animal or a plant is ticked off in the book after this long in view, this near (TickOffSystem's trigger). It's
+/// looked at once a second.
+pub const LOOK_FOR:f32 = 2.5
+const LOOK_WITHIN:f32 = 350.0
+
+/// Seconds that something has been looked at, one look later. `seen` is whether it's in view.
+pub fn stare(so_far:f32,seen:bool,away:f32,since:f32) -> f32 { if seen && away*away < LOOK_WITHIN { so_far+since } else { 0.0 } }
+
+test "a paper stays in the book once it was found, and other things don't go in" {
+    let t = new_tale(1)
+    assert happen(mut t,.Gained { item:153 },false) == [News.Clue] && happen(mut t,.Gained { item:153 },false).is_empty()
+    assert happen(mut t,.Gained { item:308 },false) == [News.Clue] && happen(mut t,.Gained { item:80 },false).is_empty()
+    assert has_clue(t,153) && has_clue(t,308) && !has_clue(t,80) && !has_clue(t,309)
+}
+
+test "an animal has to stay in view, and near" {
+    let s = stare(0.0,true,18.0,1.0)
+    s = stare(s,true,18.0,1.0)
+    assert s == 2.0 && stare(s,true,18.8,1.0) == 0.0 && stare(s,false,1.0,1.0) == 0.0 && stare(s,true,18.7,1.0) >= LOOK_FOR
+}

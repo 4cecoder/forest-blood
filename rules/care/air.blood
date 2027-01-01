@@ -1,0 +1,108 @@
+namespace forest.rules
+
+// Breath under water and the torch's battery. From AirBreathingSettings, `PlayerStats.AirBreathing` and BatteryBasedLight.
+
+@derive(Copy, Eq, std.Json)
+pub struct Air {
+    /// Seconds of breath held, and of air in the rebreather.
+    lungs:f32 = 20.0, tank:f32 = TANK_MOST, masked:bool = false,
+    /// Harm that hasn't made a whole point yet.
+    choke:f32 = 0.0,
+    under:bool = false,
+    /// Seconds until a dead battery flares up again.
+    surge:f32 = 0.0
+}
+
+const LUNGS_MOST:f32 = 20.0
+pub const TANK_MOST:f32 = 300.0
+/// With less than this in the tank its gauge warns.
+const TANK_LOW:f32 = 30.0
+const DROWN_HARM:f32 = 5.0
+const DRAIN:f32 = 0.15
+
+fn lungs_most(v:Vitals) -> f32 { LUNGS_MOST*toll(v.mode).lungs }
+
+fn breathe(mut v:Vitals,dt:f32) {
+    v.air.surge = std.num.max(v.air.surge-dt,0.0)
+    if v.chill.dive <= 0.0 {
+        if v.air.under { tell(mut v,NEWS_GASP) }
+        v.air.under = false
+        v.air.choke = 0.0
+        v.air.lungs = lungs_most(v)
+        return
+    }
+    v.air.under = true
+    if v.air.masked && v.air.tank > 0.0 {
+        v.air.tank = std.num.max(v.air.tank-dt,0.0)
+        // The tank gives out between two breaths.
+        v.air.lungs = if v.air.tank <= 0.0 { 0.0 } else { lungs_most(v) }
+        return
+    }
+    v.fit.dived += dt
+    v.air.lungs = std.num.max(std.num.min(v.air.lungs,lungs_most(v))-dt*effort(v),0.0)
+    if v.air.lungs > 0.0 { return }
+    v.air.choke += DROWN_HARM*dt
+    if v.air.choke >= 1.0 { let whole = be.core.floor(v.air.choke); v.air.choke -= whole; hurt(mut v,whole,.Drowning) }
+}
+
+/// What the gauge of breath shows, and whether it warns. None above water.
+pub fn breath_left(v:Vitals) -> Option<(f32,bool)> {
+    if !v.air.under { return .None }
+    if v.air.masked && v.air.tank > 0.0 { .Some((v.air.tank/TANK_MOST,v.air.tank < TANK_LOW)) } else { .Some((v.air.lungs/LUNGS_MOST,true)) }
+}
+
+/// Burn the torch for a while. False when its battery is empty.
+pub fn burn_torch(mut v:Vitals,dt:f32) -> bool {
+    v.battery = std.num.max(v.battery-DRAIN*dt,0.0)
+    v.battery > 0.0
+}
+
+/// Switch the torch on. An empty one has half a point left in it, but only once in ten seconds.
+pub fn start_torch(mut v:Vitals) -> bool {
+    if v.battery > 0.0 { return true }
+    if v.air.surge > 0.0 { return false }
+    v.air.surge = 10.0
+    v.battery = 0.5
+    true
+}
+
+/// How bright the torch is, in the original's units: it dims and flickers as the battery empties.
+pub fn torch_light(battery:f32) -> f32 {
+    if battery <= 0.0 { 0.0 } else if battery < 5.0 { 0.165 } else if battery < 10.0 { 0.275 } else if battery < 20.0 { 0.35 } else { 0.45 }
+}
+
+test "breath lasts twenty seconds, then drowning takes five points a second, and the surface gives it back" {
+    let v = Vitals {}
+    for _ in 0..1180 { get_wet(mut v,.Under); breathe(mut v,1.0/60.0) }
+    assert v.health == 100.0 && about_same((breath_left(v) ?? (1.0,false)).0,0.0167,0.002)
+    for _ in 0..140 { get_wet(mut v,.Under); breathe(mut v,1.0/60.0) }
+    assert v.health <= 91.0 && v.health >= 89.0
+    v.chill.dive = 0.0
+    breathe(mut v,0.01)
+    assert v.air.lungs == 20.0 && breath_left(v).is_none() && take_news(mut v) & NEWS_GASP != 0
+}
+
+test "the rebreather lasts five minutes, warns at thirty seconds and leaves empty lungs" {
+    let v = Vitals { air:Air { masked:true,tank:31.0 } }
+    get_wet(mut v,.Under)
+    breathe(mut v,0.5)
+    assert !(breath_left(v) ?? (0.0,true)).1 && v.fit.dived == 0.0
+    breathe(mut v,1.0)
+    assert (breath_left(v) ?? (0.0,false)).1
+    breathe(mut v,40.0)
+    assert v.air.lungs == 0.0 && v.air.tank == 0.0 && v.health == 100.0
+    breathe(mut v,0.2)
+    assert v.health == 99.0
+}
+
+test "a battery lasts eleven minutes, dims, and flares up once it's dead" {
+    let v = Vitals {}
+    for _ in 0..600 { assert burn_torch(mut v,1.0) }
+    assert about_same(v.battery,10.0,0.01) && torch_light(v.battery) < torch_light(60.0)
+    for _ in 0..80 { let _ = burn_torch(mut v,1.0) }
+    assert v.battery == 0.0 && start_torch(mut v) && v.battery == 0.5
+    v.battery = 0.0
+    assert !start_torch(mut v)
+    breathe(mut v,10.0)
+    assert start_torch(mut v)
+}

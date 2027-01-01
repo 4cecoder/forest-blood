@@ -1,0 +1,11 @@
+namespace viewer
+
+// The one way from the host in live/ into an image: only what its entry reaches is built into it. An image has no `main`,
+// so it brings its own services. `what`: 0 play, 1 say whether the parked game fits, 2 save it and give all of it back.
+
+@export("forest_live")
+pub fn image(numbers:u64,what:u64) -> u64 {
+    provide { std.Unsafe,std.sys.SystemFs,std.sys.Clock.Live,std.sys.SystemEnv,std.sys.SystemStdio,std.sys.SystemProcess,Display,Gl,XAsk,Sys,Call,SoundCall,Late,std.tasks.PoolTasks } {
+        match what { 0 => live_run(numbers), 1 => live_fits(numbers), _ => live_pack(numbers) }
+    }
+}

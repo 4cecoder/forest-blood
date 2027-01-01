@@ -1,0 +1,79 @@
+namespace viewer
+
+// Draws the open world on the graphics card, off-screen, and brings the picture back for the interface to paint on.
+// OpenGL 4.3 through GLX. Everything here runs on the thread that made the context.
+
+/// Draw the world at a time of day, in degrees. `seconds` moves the sea and lets the eye get used to the light.
+fn draw_outdoors(mut c:Card,s:Sight,time:f32,seconds:f32,mut t:be.raster.Target) needs { Gl } {
+    size_card(mut c,t.w.to_u32().to_u64(),t.h.to_u32().to_u64())
+    let d = forest.host.daylight(time)
+    let f:[f32;80] = [0.0;80]
+    put_four(mut f,4,d.to,if d.day { 1.0 } else { -1.0 })
+    put_four(mut f,5,d.sun,0.0)
+    put_four(mut f,6,d.above,0.0)
+    put_four(mut f,7,d.below,d.beams)
+    put_four(mut f,8,d.haze,1.0/1294.0)
+    put_four(mut f,19,d.sky,0.0)
+    put_four(mut f,9,be.core.Vec3.new(forest.host.SEA_LEVEL,c.out.land.side.to_f32(),c.out.land.cell),c.out.land.tall)
+    put_four(mut f,10,c.out.land.origin,c.out.land.tiles)
+    put_four(mut f,12,d.around,0.0)
+    put_four(mut f,13,d.bounce,0.0)
+    let suns = [shadow_sight(s,d.to,SHADOW_HALF[0]),shadow_sight(s,d.to,SHADOW_HALF[1])]
+    put_four(mut f,14,suns[0].right,0.0)
+    put_four(mut f,15,suns[0].up,0.0)
+    put_four(mut f,16,suns[0].ahead,0.0)
+    for k in 0..2 { put_four(mut f,17+k,suns[k].eye,suns[k].across) }
+    c.drawn = 0
+    c.calls = 0
+    // Nearest is 1 and far away 0, which keeps distant cliffs from flickering.
+    Gl.clip(0x8ca1,0x935f)
+    Gl.on(0x0b71)
+    Gl.depth_test(0x0206)
+    Gl.off(0x0be2)
+    Gl.clear_depth(0.0)
+    Gl.on(0x8037)
+    Gl.lean(-1.5,-2.0)
+    for k in 0..2 {
+        let sun = suns[k]
+        put_four(mut f,0,sun.eye,seconds)
+        put_four(mut f,1,sun.right.scale(sun.across),0.0)
+        put_four(mut f,2,sun.up.scale(sun.along),0.0)
+        put_four(mut f,3,sun.ahead,0.0)
+        put_four(mut f,11,be.core.Vec3.new(1.0,SHADOW_DEEP,SHADOW_DEEP),0.0)
+        Gl.bind_target(TARGET,c.end_targets[2+k])
+        Gl.view(0,0,SHADOW_SIDE,SHADOW_SIDE)
+        Gl.clear(0x100)
+        if c.slow { continue } // an empty map: all in the sun
+        show_land(mut c,s.eye,sun,c.dark_land,f)
+        show_things(mut c,s.eye,sun,c.dark_thing,c.dark_at,f)
+        show_figures(mut c,sun,f)
+    }
+    Gl.off(0x8037)
+
+    put_four(mut f,0,s.eye,seconds)
+    put_four(mut f,1,s.right.scale(s.across),0.0)
+    put_four(mut f,2,s.up.scale(s.along),0.0)
+    put_four(mut f,3,s.ahead,0.08)
+    put_four(mut f,11,be.core.Vec3.new(0.0,0.0,SHADOW_DEEP),0.0)
+    Gl.bind_target(TARGET,c.target)
+    Gl.view(0,0,t.w,t.h)
+    Gl.clear(0x4100)
+    show_picture(12,c.ends[2])
+    show_picture(13,c.ends[3])
+    show_things(mut c,s.eye,s,c.thing,c.at,f)
+    show_figures(mut c,s,f)
+    show_land(mut c,s.eye,s,c.land,f)
+    show_grass(mut c,s,f)
+    show_sky(mut c,f)
+    let dry = !show_water(mut c,s,f)
+    Gl.off(0x0b71)
+    if dry { show_air(mut c,f) }
+    keep_world(mut c,s,f)
+    Gl.on(0x0b71)
+    Gl.on(0x0be2)
+    show_unreal(mut c,s,f)
+    Gl.off(0x0be2)
+    Gl.off(0x0b71)
+    Gl.bind_array(c.empty)
+    develop(mut c,seconds,mut t)
+}

@@ -1,0 +1,42 @@
+namespace forest.unity
+
+// Bits of a Vorbis packet, the lowest of each byte first. Reading past the end gives zeros and sets `past`, which Vorbis
+// takes for the end of the packet, not for damage.
+@derive(Copy)
+struct Bits { at:u64, end:u64, held:u64 = 0, have:u64 = 0, past:bool = false }
+
+@inline
+@overflow(wrap)
+fn fill_bits(b:[u8],mut r:Bits) {
+    while r.have <= 56 {
+        if r.at < r.end { r.held = r.held | (b[r.at].to_u64() << r.have) }
+        else if r.at > r.end+8 { r.past = true }
+        r.at += 1
+        r.have += 8
+    }
+}
+
+/// The next `n` bits, 32 at most.
+@inline
+fn take_bits(b:[u8],mut r:Bits,n:u64) -> u64 {
+    if r.have < n { fill_bits(b,mut r) }
+    let out = r.held & ((1 << n)-1)
+    r.held = r.held >> n
+    r.have -= n
+    out
+}
+
+/// Whether more bits were taken than the packet holds.
+@inline
+fn ran_out(r:Bits) -> bool { r.at*8 > r.end*8+r.have }
+
+test "bits come lowest first and run out softly" {
+    let b:[u8;2] = [0b10110100,0b00000011]
+    let r = Bits { at:0,end:2 }
+    assert take_bits(b,mut r,3) == 0b100
+    assert take_bits(b,mut r,7) == 0b1110110
+    assert take_bits(b,mut r,6) == 0 && !ran_out(r)
+    assert take_bits(b,mut r,1) == 0 && ran_out(r)
+    let z = Bits { at:0,end:2 }
+    assert take_bits(b,mut z,0) == 0 && take_bits(b,mut z,32) == 0x3b4
+}

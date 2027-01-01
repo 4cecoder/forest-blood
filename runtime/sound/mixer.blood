@@ -1,0 +1,112 @@
+namespace forest.host
+
+// All that sounds at once. The game sends orders from its own thread; the mixer takes them between two blocks.
+
+/// What can be asked of the mixer. A `tag` other than 0 names a sound that goes on, to move or stop it later.
+pub enum SoundOrder {
+    Play { tag:u64, path:str, place:Option<be.core.Vec3>, values:Vec<(str,f32)>, over:bool }
+    Move { tag:u64, place:be.core.Vec3 }
+    Set { tag:u64, name:str, value:f32 }
+    Stop { tag:u64, fade:bool }
+    /// Stop everything that isn't over the game.
+    Clear
+    Listen { ear:Ear }
+    /// Shares from 0 to 1 of effects and of music.
+    Volumes { effects:f32, music:f32 }
+    /// Silence all that isn't over the game, as a menu does.
+    Hush { on:bool }
+}
+
+struct Playing { tag:u64, act:SoundAct, into:Flow, music:bool, over:bool }
+
+pub struct SoundMixer { lib:SoundLibrary, pub desk:SoundDesk, all:Vec<Playing> = [], ear:Ear = Ear {}, effects:f32 = 0.5, music:f32 = 1.0, hushed:bool = false, quiet:f32 = 1.0,
+    pub unknown:str = "" }
+
+/// Events playing at once. The oldest goes when one more comes.
+const PLAYING_MOST:u64 = 160
+/// A menu silences the game, and the game comes back, in a third of a second. The original uses a snapshot; its time is a guess.
+const HUSH_SECONDS:f32 = 0.33
+
+pub fn sound_mixer(move lib:SoundLibrary) -> SoundMixer { SoundMixer { lib:move lib,desk:new_desk() } }
+
+pub fn sounds_playing(m:SoundMixer) -> u64 { m.all.len() }
+
+/// Does an event exist, and how far is it heard?
+pub fn sound_reach(m:SoundMixer,path:str) -> f32 { if forest.unity.event_named(m.lib.book,path) is .Some(e) { forest.unity.event_reach(m.lib.book,e) } else { 0.0 } }
+
+pub fn obey_sound(mut m:SoundMixer,order:SoundOrder) {
+    match order {
+        .Play { tag,path,place,values,over } => {
+            let .Some(event) = forest.unity.event_named(m.lib.book,path) else {
+                m.unknown = path.clone()
+                return
+            }
+            if tag != 0 { for i in 0..m.all.len() { if m.all[i].tag == tag { end_playing(mut m,i,true) } } }
+            if m.all.len() >= PLAYING_MOST { let _ = try m.all.remove(0) }
+            let act = new_act(m.lib,mut m.desk,event,place,values)
+            act.once = tag == 0
+            // The mixer's own buses don't change, so what lies beyond the event is added up once.
+            let into = Flow {}
+            let input = m.lib.book.events[event].input
+            let none = forest.rules.Bearing { distance:0.0,side:0.0,degrees:0.0,height:0.0 }
+            through_buses(m.lib,act.state,mut into,input,0,none)
+            m.all.push(Playing { tag,act,into,music:path.starts_with("event:/music/"),over })
+        }
+        .Move { tag,place } => { for i in 0..m.all.len() { if m.all[i].tag == tag { m.all[i].act.place = .Some(place) } } }
+        .Set { tag,name,value } => { for i in 0..m.all.len() { if m.all[i].tag == tag { set_value(m.lib,mut m.all[i].act.state,name,value) } } }
+        .Stop { tag,fade } => { for i in 0..m.all.len() { if m.all[i].tag == tag { end_playing(mut m,i,fade) } } }
+        .Clear => { for i in 0..m.all.len() { if !m.all[i].over { end_playing(mut m,i,true) } } }
+        .Listen { ear } => { m.ear = ear }
+        .Volumes { effects,music } => {
+            m.effects = std.f32.clamp(effects,0.0,1.0)
+            m.music = std.f32.clamp(music,0.0,1.0)
+        }
+        .Hush { on } => { m.hushed = on }
+    }
+}
+
+// A sound on its way out has no name any more, so that a new one may take it.
+fn end_playing(mut m:SoundMixer,i:u64,fade:bool) {
+    end_act(m.lib,mut m.all[i].act,fade)
+    m.all[i].tag = 0
+}
+
+/// Mix the next block into `desk.out`, both ears in turn.
+pub fn mix_sounds(mut m:SoundMixer) needs { std.sys.Fs } {
+    for i in 0..MIX_BLOCK*2 { m.desk.sum[i] = 0.0 }
+    m.desk.voices = 0
+    let step = MIX_BLOCK.to_f32()/MIX_RATE.to_f32()/HUSH_SECONDS
+    // The block in which the last of it fades is still mixed.
+    let gone = m.hushed && m.quiet == 0.0
+    m.quiet = std.f32.clamp(m.quiet+(if m.hushed { -step } else { step }),0.0,1.0)
+    let i:u64 = 0
+    while i < m.all.len() {
+        let f = m.all[i].into
+        let gain = (if m.all[i].music { m.music } else { m.effects })*(if m.all[i].over { 1.0 } else { m.quiet })
+        f.dB += if gain > 0.0001 { 20.0*std.f32.log10(gain) } else { -200.0 }
+        // A hushed event waits where it is; the original stops time itself.
+        if !m.all[i].over && gone && m.all[i].act.state.since < 0.0 {
+            i += 1
+            continue
+        }
+        if play_act(m.lib,mut m.desk,mut m.all[i].act,m.ear,f,0) { i += 1 } else { let _ = try m.all.remove(i) }
+    }
+    move_floor(mut m.desk)
+    for k in 0..MIX_BLOCK {
+        m.desk.out[k*2] = soft_top(m.desk.sum[k])
+        m.desk.out[k*2+1] = soft_top(m.desk.sum[MIX_BLOCK+k])
+    }
+}
+
+/// Loud sums bend under 1 instead of breaking off: straight to 0.8, then ever flatter.
+fn soft_top(x:f32) -> f32 {
+    let a = be.core.abs(x)
+    if a <= 0.8 { return x }
+    let over = (a-0.8)/0.2
+    let y = 0.8+0.2*over/(1.0+over)
+    if x < 0.0 { -y } else { y }
+}
+
+test "the top is soft and never passed" {
+    assert soft_top(0.5) == 0.5 && soft_top(-0.8) == -0.8 && soft_top(1.0) < 1.0 && soft_top(50.0) < 1.0 && soft_top(-50.0) > -1.0 && soft_top(2.0) > soft_top(1.5)
+}

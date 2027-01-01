@@ -1,0 +1,156 @@
+/// f32 helpers for code that must agree on every machine: rounding, clamping, easing, angles, damping.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the float scalars (MIT).
+/// A NaN argument gives NaN, or the other argument where Cheetah says so, never a trap.
+namespace be.core
+
+pub const PI: f32 = 3.1415927
+pub const EULER: f32 = 2.7182817
+pub const DEG2RAD: f32 = 0.017453292
+pub const RAD2DEG: f32 = 57.29578
+/// The smallest f32 that is not subnormal.
+pub const FLT_MIN_NORMAL: f32 = 1.1754944e-38
+
+pub fn abs(x: f32) -> f32 { std.f32.from_bits(x.to_bits() & 0x7fffffff) }
+
+pub fn copysign(magnitude: f32, sign: f32) -> f32 {
+    std.f32.from_bits((magnitude.to_bits() & 0x7fffffff) | (sign.to_bits() & 0x80000000))
+}
+
+/// 1, -1 or 0 (also 0 for NaN).
+pub fn sign(x: f32) -> f32 {
+    let up: f32 = if x > 0.0 { 1.0 } else { 0.0 }
+    let down: f32 = if x < 0.0 { 1.0 } else { 0.0 }
+    up - down
+}
+
+/// Every f32 but NaN and the infinities, read from the bits.
+pub fn is_finite(x: f32) -> bool { (x.to_bits() & 0x7f800000) != 0x7f800000 }
+
+/// With one NaN argument, `min` and `max` return the other one.
+pub fn min(a: f32, b: f32) -> f32 { if a < b || b != b { a } else { b } }
+pub fn max(a: f32, b: f32) -> f32 { if a > b || b != b { a } else { b } }
+
+/// NaN gives `lo`, so a clamped value is always in range.
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if x == x { max(lo, min(hi, x)) } else { lo } }
+
+/// NaN gives 0.
+pub fn saturate(x: f32) -> f32 { clamp(x, 0.0, 1.0) }
+
+/// From 2^23 up every f32 is already a whole number (or infinite or NaN).
+pub fn trunc(x: f32) -> f32 {
+    if !(abs(x) < 8388608.0) { return x }
+    copysign(x.to_i32().to_f32(), x)
+}
+
+pub fn floor(x: f32) -> f32 {
+    let t = trunc(x)
+    if t > x { t - 1.0 } else { t }
+}
+
+pub fn ceil(x: f32) -> f32 {
+    let t = trunc(x)
+    if t < x { t + 1.0 } else { t }
+}
+
+/// The nearest whole number, ties to even: adding and taking away 2^23 rounds in the FPU.
+pub fn round(x: f32) -> f32 {
+    let a = abs(x)
+    if !(a < 8388608.0) { return x }
+    copysign((a + 8388608.0) - 8388608.0, x)
+}
+
+pub fn frac(x: f32) -> f32 { x - floor(x) }
+
+/// 1 / sqrt, exact, not an approximation.
+pub fn rsqrt(x: f32) -> f32 { 1.0 / std.f32.sqrt(x) }
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + t * (b - a) }
+pub fn unlerp(a: f32, b: f32, x: f32) -> f32 { (x - a) / (b - a) }
+pub fn step(edge: f32, x: f32) -> f32 { if x >= edge { 1.0 } else { 0.0 } }
+
+/// The easing curves take `x` from 0 to 1 (NaN as 0, past the ends at them). In, out and in-out are
+/// cubic; the back ones pull back past the start or overshoot the end by about 10%.
+pub fn ease_in(x: f32) -> f32 {
+    let t = saturate(x)
+    t * t * t
+}
+
+pub fn ease_out(x: f32) -> f32 {
+    let u = 1.0 - saturate(x)
+    1.0 - u * u * u
+}
+
+pub fn ease_in_out(x: f32) -> f32 {
+    let t = saturate(x)
+    if t < 0.5 { return 4.0 * t * t * t }
+    let u = 2.0 - 2.0 * t
+    1.0 - u * u * u * 0.5
+}
+
+pub fn ease_in_back(x: f32) -> f32 {
+    let t = saturate(x)
+    2.70158 * t * t * t - 1.70158 * t * t
+}
+
+pub fn ease_out_back(x: f32) -> f32 {
+    let u = saturate(x) - 1.0
+    1.0 + 2.70158 * u * u * u + 1.70158 * u * u
+}
+
+pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = saturate((x - a) / (b - a))
+    t * t * (3.0 - (2.0 * t))
+}
+
+pub fn radians(degrees: f32) -> f32 { degrees * DEG2RAD }
+pub fn degrees(radians: f32) -> f32 { radians * RAD2DEG }
+
+/// sRGB transfer functions. The input is clamped to 0..1 (NaN gives 0); 1 gives exactly 1.
+pub fn tolinear(value: f32) -> f32 {
+    let x = saturate(value)
+    if x >= 1.0 { return 1.0 }
+    if x <= 0.04045 { return x / 12.92 }
+    pow((x + 0.055) / 1.055, 2.4)
+}
+
+pub fn todisplay(value: f32) -> f32 {
+    let x = saturate(value)
+    if x >= 1.0 { return 1.0 }
+    if x <= 0.0031308 { return x * 12.92 }
+    let one: f32 = 1.0
+    1.055 * pow(x, one / 2.4) - 0.055
+}
+
+/// `current` a step of at most `step` closer to `target`, never past it. A step or a `current` that
+/// is not a number gives `target`; a step under 0 moves away.
+pub fn movetowards(current: f32, target: f32, step: f32) -> f32 {
+    let delta = target - current
+    let distance = if delta < 0.0 { -delta } else { delta }
+    if !(distance > step) { return target }
+    current + (if delta < 0.0 { -step } else { step })
+}
+
+/// The shortest turn from one angle to another, in radians, over -PI and up to PI. An angle that is
+/// not a number, or is infinite, gives 0.
+pub fn deltaangle(from: f32, to: f32) -> f32 {
+    let delta = to - from
+    let turn = delta - floor(delta / TAU) * TAU
+    if !(turn >= 0.0 && turn <= TAU) { return 0.0 }
+    if turn > PI { turn - TAU } else { turn }
+}
+
+/// The same angle over -PI and up to PI.
+pub fn wrapangle(angle: f32) -> f32 { deltaangle(0.0, angle) }
+
+/// `movetowards` the short way round. The result is not wrapped.
+pub fn movetowardsangle(current: f32, target: f32, step: f32) -> f32 {
+    movetowards(current, current + deltaangle(current, target), step)
+}
+
+/// The share of the way to go in `dt` seconds at `rate` a second: 1 - exp(-rate * dt), from 0 to 1.
+/// The same wherever a frame's or a tick's seconds fall. A product under 0, or not a number, is 0.
+pub fn damp_share(rate: f32, dt: f32) -> f32 { saturate(1.0 - exp(-(rate * dt))) }
+
+pub fn damp(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    current + (target - current) * damp_share(rate, dt)
+}

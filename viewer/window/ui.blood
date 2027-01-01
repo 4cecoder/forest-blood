@@ -1,0 +1,439 @@
+namespace viewer
+
+// The window's drawing surface and the one loop that every screen runs through: it draws, animates, and sleeps until
+// a key, the mouse or the backdrop needs it.
+
+struct Ui {
+    s:ViewWindow, look:Look, hud:Hud = Hud {}, home:str, keys:Keys = Keys {}, set:forest.host.Settings,
+    w:u64 = 1280, h:u64 = 720, t:be.raster.Target, title:Art = Art {}, arrow:Art = Art {},
+    back:Vec<u32> = [], born:u64 = 0, cave:Vec<u32> = [], cave_w:u64 = 0, thumbs:Vec<Art> = [], mat:Option<Mat> = .None, book:Option<Book> = .None,
+    /// Print each settled screen as a line of JSON, for tools/play.
+    trace:bool = false,
+    /// The open world on the graphics card, while one is loaded, and whether the card can be used at all.
+    cards:Vec<Card> = [], gl:bool = false, sound:Sound = Sound {},
+    /// The saved keys while the key-binding tab holds unsaved ones in `set`; empty otherwise.
+    kept:Vec<u32> = [], drag:bool = false, closing:bool = false,
+    /// Where a live game hears of newer code; empty in the ordinary game. See viewer/live.
+    live:Live = Live {}
+}
+
+fn ui_scale(ui:Ui) -> f32 { ui.h.to_f32()/TALL }
+fn ui_wide(ui:Ui) -> f32 { ui.w.to_f32()/ui_scale(ui) }
+
+fn regrid(px:Vec<u32>,w:u64,h:u64,wide:u64,tall:u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(wide*tall,0)
+    for y in 0..tall { for x in 0..wide { out[y*wide+x] = px[y*h/tall*w+x*w/wide] } }
+    out
+}
+
+// Take a new window size. True when it differs from the old one.
+fn resize(mut ui:Ui,w:i32,h:i32) -> bool {
+    if w < 64 || h < 64 || w > 8192 || h > 8192 || (w.to_u64() == ui.w && h.to_u64() == ui.h && !ui.title.px.is_empty()) { return false }
+    if !ui.back.is_empty() {
+        ui.back = regrid(ui.back,ui.w,ui.h,w.to_u64(),h.to_u64())
+    }
+    ui.w = w.to_u64()
+    ui.h = h.to_u64()
+    ui.t = be.raster.Target.new(w,h,1)
+    let k = ui_scale(ui)
+    ui.title = fit(ui.look.logo,(440.0*k).to_u64(),(220.0*k).to_u64())
+    ui.arrow = fit(ui.look.arrow,(12.0*k).to_u64(),(12.0*k).to_u64())
+    true
+}
+
+struct Answer { act:forest.host.Act = .Nothing, event:str = "", way:i32 = 0, level:f32 = 0.0,
+    /// A key chosen for an action, 0 to take its key away, and where that action's label starts.
+    key:Option<u32> = .None, x:f32 = 0.0 }
+
+/// In place of a logo's left edge: no logo, or none and the backdrop darkened under small text.
+const BARE:f32 = -1.0
+const DIMMED:f32 = -2.0
+
+const PICK_MIDDLE:f32 = 413.0
+const PICK_REACH:f32 = 100.0
+/// From an action's label to the middle of its key.
+const KEY_MIDDLE:f32 = 230.0
+
+// The part of a slider's picture that is painted: its left end from the label, and its width.
+fn bar_span(b:Bar) -> (f32,f32) { (b.start+0.092*b.wide,0.816*b.wide) }
+
+// The part of the screen that belongs to a spot: left, top, width, height in layout units, y down from the middle.
+fn spot_box(ui:Ui,s:Spot) -> [f32;4] {
+    if s.kind == .Card { return [s.x,-s.y,CARD_W*s.level,(CARD_H)*s.level] }
+    if s.kind == .Key { return [s.x-8.0,-s.y-20.0,KEY_MIDDLE+75.0+8.0,40.0] }
+    if s.kind != .Words { return [s.x-8.0,-s.y-21.0,PICK_MIDDLE+PICK_REACH+24.0,42.0] }
+    let wide = text_width(if s.medium { ui.look.medium } else { ui.look.regular },s.label,s.size)
+    [if s.middle { s.x-wide*0.5-8.0 } else { s.x-8.0 },-s.y-s.size*0.62,wide+16.0,s.size*1.24]
+}
+
+fn spot_under(ui:Ui,spots:Vec<Spot>,x:i32,y:i32) -> Option<u64> {
+    let k = ui_scale(ui)
+    let px = x.to_f32()/k
+    let py = (y.to_f32()-ui.h.to_f32()*0.5)/k
+    for i in 0..spots.len() {
+        if !spots[i].live || spots[i].act is .Nothing { continue }
+        let b = spot_box(ui,spots[i])
+        if px >= b[0] && py >= b[1] && px < b[0]+b[2] && py < b[1]+b[3] { return .Some(i) }
+    }
+    .None
+}
+
+fn blend_rgb(a:u32,b:u32,v:f32) -> u32 { mix(a,b,share(v)) & 0xffffff }
+
+fn words(mut ui:Ui,face:u64,text:str,x:f32,y:f32,size:f32,rgb:u32,alpha:f32) {
+    let k = ui_scale(ui)
+    let middle = ui.h.to_f32()*0.5-y*k
+    match face {
+        0 => write_text(mut ui.t,mut ui.look.regular,text,x*k,middle,size*k,ink(rgb),alpha),
+        1 => write_text(mut ui.t,mut ui.look.medium,text,x*k,middle,size*k,ink(rgb),alpha),
+        _ => write_text(mut ui.t,mut ui.look.light,text,x*k,middle,size*k,ink(rgb),alpha)
+    }
+}
+
+fn block(mut ui:Ui,x:f32,y:f32,w:f32,h:f32,rgb:u32,alpha:f32) {
+    let k = ui_scale(ui)
+    let px = (x*k+0.5).to_i32()
+    let py = (ui.h.to_f32()*0.5-y*k+0.5).to_i32()
+    shade_rect(mut ui.t,px,py,(w*k+0.5).to_i32(),(h*k+0.5).to_i32(),ink(rgb),alpha)
+}
+
+fn draw_spot(mut ui:Ui,s:Spot,hot:f32,shift:f32,alpha:f32) {
+    let x = s.x+shift
+    let k = ui_scale(ui)
+    if s.kind == .Panel { block(mut ui,x-250.0,s.y+150.0,500.0,300.0,0,alpha); return }
+    if s.kind == .Tick { block(mut ui,x-53.5,s.y+17.0,35.0,32.0,s.color,alpha) }
+    let rgb = blend_rgb(s.color,HOVER,hot)
+    if s.kind == .Card {
+        let c = s.level
+        block(mut ui,x,s.y,CARD_W*c,CARD_H*c,0,0.59*alpha)
+        if s.slot < ui.thumbs.len() && s.value != "EMPTY" {
+            paste(mut ui.t,ui.thumbs[s.slot],(x*k+0.5).to_i32(),(ui.h.to_f32()*0.5-s.y*k+0.5).to_i32(),.None,alpha)
+        }
+        if hot > 0.0 {
+            for side in 0..4 {
+                let wide = side < 2
+                block(mut ui,if side == 3 { x+CARD_W*c-2.0 } else { x },if side == 1 { s.y-CARD_H*c+2.0 } else { s.y },
+                    if wide { CARD_W*c } else { 2.0 },if wide { 2.0 } else { CARD_H*c },HOVER,hot*alpha)
+            }
+        }
+        words(mut ui,0,s.label,x+2.0,s.y-(CARD_H+14.0)*c,s.size,rgb,alpha)
+        words(mut ui,0,s.value,x+2.0,s.y-(CARD_H+34.0)*c,s.size*0.85,if s.value == "EMPTY" { 0x6a6a6a } else { GREY },alpha)
+        if s.hint != "" {
+            let size = 15.0*c
+            let wide = text_width(ui.look.light,s.hint,size)
+            words(mut ui,2,s.hint,x+CARD_W*c-wide-8.0,s.y-16.0*c,size,WHITE,alpha)
+        }
+        return
+    }
+    let face:u64 = if s.medium { 1 } else { 0 }
+    let wide = if s.middle { text_width(if s.medium { ui.look.medium } else { ui.look.regular },s.label,s.size) } else { 0.0 }
+    words(mut ui,face,s.label,x-wide*0.5,s.y,s.size,rgb,alpha)
+    if s.hint != "" && hot > 0.0 { words(mut ui,0,s.hint,x+280.0,s.y,15.0,WHITE,hot*alpha) }
+    if s.kind == .Pick {
+        let half = text_width(ui.look.regular,s.value,s.size)*0.5
+        words(mut ui,0,s.value,x+PICK_MIDDLE-half,s.y,s.size,rgb,alpha)
+        {
+            let y = (ui.h.to_f32()*0.5-s.y*k).to_i32()-ui.arrow.h.to_i32()/2
+            let left = ((x+PICK_MIDDLE-PICK_REACH)*k).to_i32()
+            let right = ((x+PICK_MIDDLE+PICK_REACH)*k).to_i32()-ui.arrow.w.to_i32()/2
+            paste(mut ui.t,ui.arrow,left-ui.arrow.w.to_i32()/2,y,.Some(ink(rgb)),alpha)
+            paste_flipped(mut ui.t,ui.arrow,right,y,ink(rgb),alpha)
+        }
+    }
+    if s.kind == .Slide {
+        let (from,wide) = bar_span(s.bar)
+        // The picture is 16 of 50 units tall, and is drawn a fifth as tall as a 200-unit slider is wide.
+        let tall:f32 = if s.bar.wide < 200.0 { 10.24 } else { 12.8 }
+        let w = (wide*k+0.5).to_u64()
+        let h = (tall*k+0.5).to_u64()
+        let px = ((x+from)*k+0.5).to_i32()
+        let py = (ui.h.to_f32()*0.5-(s.y+tall*0.5)*k+0.5).to_i32()
+        if s.bar.tell >= 0.0 { words(mut ui,0,s.value,x+s.bar.tell,s.y,s.size,rgb,alpha) }
+        if s.bar.mark >= 0.0 {
+            for side in 0..2 { block(mut ui,x+from+wide*s.bar.mark-1.8,s.y+(if side == 0 { 17.2 } else { -8.8 }),3.6,8.4,if s.live { WHITE } else { DIM },alpha) }
+        }
+        let groove = fit(ui.look.groove,w,h)
+        paste(mut ui.t,groove,px,py,.Some(ink(WHITE)),alpha)
+        let full = fit(ui.look.filling,w,h)
+        let part = crop(full,0,0,(w.to_f32()*be.core.clamp(s.level,0.0,1.0)).to_u64(),full.h)
+        paste(mut ui.t,part,px,py,.Some(ink(if s.live { HOVER } else { DIM })),alpha)
+    }
+    if s.kind == .Key {
+        block(mut ui,x+KEY_MIDDLE-75.0,s.y+20.0,150.0,40.0,WHITE,0.04*hot*alpha)
+        let half = text_width(ui.look.regular,s.value,s.size)*0.5
+        words(mut ui,0,s.value,x+KEY_MIDDLE-half,s.y,s.size,KEY_YELLOW,alpha)
+    }
+}
+
+/// The pulsing frame round an action's key while the next key pressed will be taken for it.
+fn draw_catching(mut ui:Ui,s:Spot,now:u64) {
+    let beat = 0.5+0.5*be.core.sin((now%SECOND).to_f32()/SECOND.to_f32()*6.2831855)
+    let rgb = blend_rgb(0xe4c400,0xc8aa03,beat)
+    let x = s.x+KEY_MIDDLE-75.0
+    for side in 0..2 {
+        block(mut ui,x,s.y+(if side == 0 { 26.0 } else { -21.0 }),150.0,5.0,rgb,0.5+0.5*beat)
+        block(mut ui,if side == 0 { x } else { x+145.0 },s.y+26.0,5.0,52.0,rgb,0.5+0.5*beat)
+    }
+}
+
+fn paste_flipped(mut t:be.raster.Target,a:Art,x:i32,y:i32,tint:u32,alpha:f32) {
+    let b = Art { w:a.w,h:a.h,px:Vec.with_capacity<u32>(a.px.len()) }
+    for j in 0..a.h { for i in 0..a.w { b.px.push(a.px[j*a.w+a.w-1-i]) } }
+    paste(mut t,b,x,y,.Some(tint),alpha)
+}
+
+fn draw_back(mut ui:Ui,now:u64) -> bool {
+    if ui.back.len() != ui.t.color.len() {
+        for k in 0..ui.t.color.len() { ui.t.color[k] = 0xff000000 }
+        return false
+    }
+    let age = now-std.num.min(ui.born,now)
+    if age >= SECOND { let _ = std.slice.copy_from(mut ui.t.color,ui.back); return false }
+    let a = (age*256/SECOND).to_u32()
+    for k in 0..ui.back.len() { ui.t.color[k] = mix(0xff000000,ui.back[k],std.num.min(a,255)) }
+    true
+}
+
+const SECOND:u64 = 1000000000
+const FRAME:u64 = 16000000
+
+fn glide(from:u64,now:u64,span:u64) -> f32 {
+    let p = be.core.min((now-std.num.min(from,now)).to_f32()/span.to_f32(),1.0)
+    p*(2.0-p)
+}
+
+// Show `spots` until something is chosen. `was` slides out to the left while the new ones come in from the right.
+// With `waiting`, also return as soon as `done` is set.
+fn ask(mut ui:Ui,spots:Vec<Spot>,was:Vec<Spot>,logo:f32,mut sel:u64,done:std.sync.Atomic<bool>,waiting:bool) -> Answer needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    if sel >= spots.len() || !spots[sel].live || spots[sel].act is .Nothing { sel = first_spot(spots) }
+    let heat = Vec.filled<f32>(spots.len(),0.0)
+    if was.is_empty() && sel < heat.len() { heat[sel] = 1.0 }
+    let began = std.sys.Clock.now()
+    let last = began
+    let dirty = true
+    let untold = true
+    let pointed = sel
+    let catching = false
+    let alone:u64 = 0
+    let since:u64 = 0
+    loop {
+        if ui.closing { return Answer { act:.Quit } }
+        if waiting && done.load(.Acquire) && !catching { return Answer { event:"ready" } }
+        let now = std.sys.Clock.now()
+        let busy = catching
+        if sel != pointed { play_cue(mut ui,.Hover); pointed = sel }
+        if catching && alone != 0 && now >= since+SECOND { return Answer { act:spots[sel].act,key:.Some(alone.to_u32()),x:spots[sel].x } }
+        for i in 0..heat.len() {
+            let goal:f32 = if i == sel && spots[i].live { 1.0 } else { 0.0 }
+            let step = (now-last).to_f32()/(0.2*SECOND.to_f32())
+            if heat[i] != goal {
+                heat[i] = if heat[i] < goal { be.core.min(heat[i]+step,goal) } else { be.core.max(heat[i]-step,goal) }
+                busy = true
+            }
+        }
+        last = now
+        let came = if was.is_empty() { 1.0 } else { glide(began,now,SECOND*15/100) }
+        let gone = if was.is_empty() { 1.0 } else { glide(began,now,SECOND*12/100) }
+        let fading = ui.back.len() == ui.t.color.len() && now < ui.born+SECOND
+        busy = busy || came < 1.0 || fading
+        if dirty || busy {
+            let _ = draw_back(mut ui,now)
+            if logo == DIMMED { shade_rect(mut ui.t,0,0,ui.t.w,ui.t.h,0,0.72) }
+            if logo >= 0.0 {
+                let k = ui_scale(ui)
+                let y = (ui.h.to_f32()*0.5-((if logo > 100.0 { 287.0f32 } else { 299.0f32 })+110.0)*k).to_i32()
+                let a = ui.title.clone()
+                paste(mut ui.t,a,(logo*k).to_i32(),y,.None,1.0)
+            }
+            if gone < 1.0 { for s in was { draw_spot(mut ui,s,0.0,-367.0*gone,1.0-gone) } }
+            for i in 0..spots.len() { draw_spot(mut ui,spots[i],heat[i],290.0*(1.0-came),came) }
+            if catching { draw_catching(mut ui,spots[sel],now) }
+            show_frame(ui.s,ui.t,"Forest Blood")
+            dirty = false
+            untold = true
+        }
+        if untold && !busy {
+            if ui.trace { trace_screen(spots,sel,trace_sound(ui)) }
+            untold = false
+        }
+        if swap_due(mut ui) && ui.cards.is_empty() && !catching { return Answer { event:"swap" } }
+        // Nothing moves: sleep in the X queue. Otherwise wake for the next frame or to look at the backdrop.
+        if Display.pending(ui.s.display) == 0 {
+            if busy {
+                let spent = std.sys.Clock.now()-now
+                if spent < FRAME { std.sys.Clock.sleep(std.time.nanos(FRAME-spent)) }
+                continue
+            }
+            if waiting || ui.live.dir != "" { std.sys.Clock.sleep(std.time.nanos(if waiting { 10000000 } else { 30000000 })); continue }
+        }
+        for i in 0..64 {
+            if i > 0 && Display.pending(ui.s.display) == 0 { break }
+            let e = next_event(ui.s)
+            let again = e.code < 256 && ui.keys.down[e.code] != 0
+            let key = press(mut ui.keys,e)
+            if catching && (e.code != 0 || e.sym != 0) {
+                dirty = true
+                if e.release { if e.sym == alone { alone = 0 }; continue }
+                if e.code == 0 || e.sym == 0xff1b { catching = false; alone = 0; continue }
+                if again || e.sym == 0 || e.sym > 0xffff || e.sym == 0xfe03 || e.sym == alone { continue }
+                if is_modifier(e.sym) { alone = e.sym; since = std.sys.Clock.now(); continue }
+                return Answer { act:spots[sel].act,key:.Some(e.sym.to_u32()),x:spots[sel].x }
+            }
+            if ui.drag && (key == "move" || e.release && e.sym == 1) && spots[sel].kind == .Slide {
+                ui.drag = key == "move"
+                return slid(ui,spots[sel],e.x)
+            }
+            if e.sym == 3 && e.code == 0 && !e.release && !catching {
+                if spot_under(ui,spots,e.x,e.y) is .Some(hit) {
+                    sel = hit
+                    if spots[hit].kind == .Key { return Answer { act:spots[hit].act,key:.Some(0),x:spots[hit].x } }
+                }
+            }
+            match key {
+                "" | "blur" => { continue }
+                "redraw" => { dirty = true }
+                "resize" => { if resize(mut ui,e.x,e.y) { return Answer { event:"resize" } } }
+                "close" => { return Answer { act:.Quit } }
+                "escape" => { return Answer { act:.Back } }
+                "up" | "w" => { sel = step_spot(spots,sel,false); dirty = true }
+                "down" | "s" => { sel = step_spot(spots,sel,true); dirty = true }
+                "left" | "right" | "a" | "d" => {
+                    let up = key == "right" || key == "d"
+                    if spots[sel].kind == .Pick || spots[sel].kind == .Slide { return Answer { act:spots[sel].act,way:if up { 1 } else { -1 } } }
+                    sel = step_spot(spots,sel,up)
+                    dirty = true
+                }
+                "enter" | " " => {
+                    if spots[sel].kind == .Key { catching = true; dirty = true; continue }
+                    if spots[sel].live && spots[sel].kind != .Slide { return Answer { act:spots[sel].act,way:1 } }
+                }
+                "move" => {
+                    if spot_under(ui,spots,e.x,e.y) is .Some(hit) { if hit != sel { sel = hit; dirty = true } }
+                }
+                "click" => {
+                    if spot_under(ui,spots,e.x,e.y) is .Some(hit) {
+                        sel = hit
+                        if spots[hit].kind == .Key { catching = true; dirty = true; continue }
+                        if spots[hit].kind == .Slide { ui.drag = true; return slid(ui,spots[hit],e.x) }
+                        let at = e.x.to_f32()/ui_scale(ui)-spots[hit].x
+                        return Answer { act:spots[hit].act,way:if at < PICK_MIDDLE { -1 } else { 1 } }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+struct ScreenTrace { screen:Vec<str>, selected:str }
+
+fn trace_screen(spots:Vec<Spot>,sel:u64,more:str) needs { std.sys.Stdio } {
+    let seen:Vec<str> = []
+    for s in spots { seen.push(if s.value == "" { s.label.clone() } else { "${s.label}: ${s.value}" }) }
+    let told = std.json.encode(ScreenTrace { screen:seen,selected:if sel < spots.len() { spots[sel].label.clone() } else { "" } })
+    std.sys.Stdio.eprintln("TRACE ${told[0..told.len()-1]}$more}")
+}
+
+fn slid(ui:Ui,s:Spot,x:i32) -> Answer {
+    let (from,wide) = bar_span(s.bar)
+    Answer { act:s.act,level:be.core.clamp((x.to_f32()/ui_scale(ui)-s.x-from)/wide,0.0,1.0) }
+}
+
+// Write the settings down, without any keys that haven't been saved yet.
+fn keep_settings(ui:Ui) needs { std.sys.Fs,std.sys.Stdio } {
+    let s = ui.set.clone()
+    if !ui.kept.is_empty() { s.keys = ui.kept.clone() }
+    if (try forest.host.write_settings(ui.home,s)).is_err() { std.sys.Stdio.eprintln("Could not keep the settings in ${ui.home}") }
+}
+
+/// Carry out a change on an options row and keep it. Returns true when the answer was one.
+fn settle(mut ui:Ui,a:Answer) -> bool needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let .Row { row } = a.act else {
+        // Leaving the tab forgets keys that weren't saved, as the original does.
+        if !ui.kept.is_empty() { ui.set.keys = std.mem.take(mut ui.kept) }
+        ui.drag = false
+        return false
+    }
+    if row >= ROW_KEYS {
+        if a.key is .Some(sym) { assign_key(mut ui,row-ROW_KEYS,sym,a.x) }
+        return true
+    }
+    if row == ROW_RESTORE { ui.set.keys = forest.host.default_keys() }
+    if row == ROW_RESTORE || row == ROW_KEEP { ui.kept = [] }
+    else if a.way == 0 { slide_to(mut ui.set,row,a.level) }
+    else { change(mut ui.set,row,a.way > 0) }
+    if row == ROW_FULL { fullscreen(ui.s,ui.set.fullscreen) }
+    tune_sound(mut ui)
+    if !ui.drag { keep_settings(ui) }
+    true
+}
+
+fn assign_key(mut ui:Ui,action:u64,sym:u32,x:f32) needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    if action >= ui.set.keys.len() || ui.set.keys[action] == sym { return }
+    let owners = clashes(ui.set.keys,action,sym)
+    let alone = false
+    if owners != "" {
+        let name = key_name(sym)
+        let spots = clash_spots(x-KEY_COLUMNS[actions()[action].column],name,text_width(ui.look.regular,name,19.2),owners)
+        // The question stands over the screen as it was.
+        let under = ui.back.clone()
+        let w = ui.w
+        let h = ui.h
+        ui.back = ui.t.color.clone()
+        let sel:u64 = 7
+        let never = std.sync.Atomic.new(false)
+        let a = ask(mut ui,spots,[],BARE,mut sel,never,false)
+        ui.back = if ui.w == w && ui.h == h || under.is_empty() { under } else { regrid(under,w,h,ui.w,ui.h) }
+        match a.act {
+            .Yes => {}
+            .Row { .. } => { alone = true }
+            .Quit => { ui.closing = true; return }
+            _ => { return }
+        }
+    }
+    if ui.kept.is_empty() { ui.kept = ui.set.keys.clone() }
+    give_key(mut ui.set.keys,action,sym,alone)
+}
+
+fn read_saves(mut ui:Ui,shared:bool) -> Vec<Option<forest.host.Saved>> needs { std.sys.Fs } {
+    let out:Vec<Option<forest.host.Saved>> = []
+    ui.thumbs = []
+    let c = be.core.min(1.0,(ui_wide(ui)-72.0-40.0)/(279.75*4.0+CARD_W))*ui_scale(ui)
+    for i in 0..forest.host.SLOTS {
+        let saved = forest.host.read_slot(ui.home,shared,i)
+        let a = Art {}
+        if saved.is_some() {
+            if forest.host.read_thumb(ui.home,shared,i) is .Some(b) {
+                let full = Art { w:forest.host.THUMB_W,h:forest.host.THUMB_H,px:[] }
+                for k in 0..b.len()/3 {
+                    // The original tints its thumbnails to 185 of 255.
+                    full.px.push(0xff000000 | (b[k*3].to_u32()*185/255) | ((b[k*3+1].to_u32()*185/255) << 8) | ((b[k*3+2].to_u32()*185/255) << 16))
+                }
+                a = fit(full,(CARD_W*c).to_u64(),(CARD_H*c).to_u64())
+            }
+        }
+        ui.thumbs.push(a)
+        out.push(saved)
+    }
+    out
+}
+
+// Put each saved game's date on its card, in local time.
+fn date_cards(mut spots:Vec<Spot>,saves:Vec<Option<forest.host.Saved>>) needs { std.sys.Clock } {
+    for i in 0..spots.len() {
+        if spots[i].kind != .Card || spots[i].slot >= saves.len() { continue }
+        if saves[spots[i].slot] is .Some(s) {
+            let at = std.time.Timestamp { ns:s.saved*1000000000 }
+            let when = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+            let text = std.time.format_datetime_utc(when)
+            spots[i].hint = date_words(text)
+        }
+    }
+}
+
+fn date_words(iso:str) -> str { if iso.len() >= 16 { "${iso[0..10]} ${iso[11..16]}" } else { iso.clone() } }
+
+test "dates lose their seconds and zone" {
+    assert date_words("2027-01-01T09:05:33Z") == "2027-01-01 09:05"
+}

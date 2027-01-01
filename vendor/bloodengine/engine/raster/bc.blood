@@ -1,0 +1,259 @@
+/// Block-compressed texture decode: BC1, BC3, BC5 (UNORM) and BC7, one texel at a time.
+/// Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-tex/src/bc.rs (`decode_bc1_block_u32`, `decode_bc3_block_u32`,
+/// `decode_bc4_channel_f32`, `decode_bc7_block_u32`, `decode_bc_texel`). Changed: Rust to Blood; no block cache (the decode is
+/// pure, so a cache changes only speed); no BC2, BC4 alone, BC6H or SNORM; the tables are in bc_tables.blood.
+namespace be.raster
+
+@derive(Copy, Eq)
+pub enum BcFormat {
+    Bc1Rgb
+    Bc1Rgba
+    Bc3
+    Bc5
+    Bc7
+}
+
+pub fn BcFormat.block_bytes(f: BcFormat) -> u64 {
+    match f {
+        BcFormat.Bc1Rgb => 8
+        BcFormat.Bc1Rgba => 8
+        _ => 16
+    }
+}
+
+priv fn pack(r: u32, g: u32, b: u32, a: u32) -> u32 { r | (g << 8) | (b << 16) | (a << 24) }
+
+priv fn rgb565(c: u32) -> (u32, u32, u32) {
+    let r5 = (c >> 11) & 0x1f
+    let g6 = (c >> 5) & 0x3f
+    let b5 = c & 0x1f
+    ((r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2))
+}
+
+priv fn bc1_palette(c0: u32, c1: u32, force4: bool, has_alpha: bool) -> [u32; 4] {
+    let a = rgb565(c0)
+    let b = rgb565(c1)
+    let p0 = pack(a.0, a.1, a.2, 255)
+    let p1 = pack(b.0, b.1, b.2, 255)
+    if force4 || c0 > c1 {
+        [p0, p1, pack((2 * a.0 + b.0 + 1) / 3, (2 * a.1 + b.1 + 1) / 3, (2 * a.2 + b.2 + 1) / 3, 255), pack((a.0 + 2 * b.0 + 1) / 3, (a.1 + 2 * b.1 + 1) / 3, (a.2 + 2 * b.2 + 1) / 3, 255)]
+    } else {
+        let p3 = if has_alpha { 0 } else { pack(0, 0, 0, 255) }
+        [p0, p1, pack((a.0 + b.0) >> 1, (a.1 + b.1) >> 1, (a.2 + b.2) >> 1, 255), p3]
+    }
+}
+
+priv fn bc1_texel(w: u64, has_alpha: bool, i: u64) -> u32 {
+    let pal = bc1_palette((w & 0xffff).to_u32(), ((w >> 16) & 0xffff).to_u32(), false, has_alpha)
+    pal[((w >> 32) >> (i * 2).to_u32()) & 3]
+}
+
+priv fn bc3_texel(alpha_w: u64, color_w: u64, i: u64) -> u32 {
+    let pal = bc1_palette((color_w & 0xffff).to_u32(), ((color_w >> 16) & 0xffff).to_u32(), true, false)
+    let a0 = (alpha_w & 0xff).to_u32()
+    let a1 = ((alpha_w >> 8) & 0xff).to_u32()
+    let k = ((alpha_w >> 16) >> (i * 3).to_u32()) & 7
+    let a: u32 = if a0 > a1 {
+        if k == 0 { a0 } else if k == 1 { a1 } else { ((8 - k.to_u32()) * a0 + (k.to_u32() - 1) * a1 + 3) / 7 }
+    } else {
+        if k == 0 { a0 } else if k == 1 { a1 } else if k == 6 { 0 } else if k == 7 { 255 } else { ((6 - k.to_u32()) * a0 + (k.to_u32() - 1) * a1 + 2) / 5 }
+    }
+    let rgb = pal[((color_w >> 32) >> (i * 2).to_u32()) & 3] & 0x00ffffff
+    rgb | (a << 24)
+}
+
+/// One channel of a BC4 block (also each half of BC5), UNORM.
+priv fn bc4_texel(w: u64, i: u64) -> f32 {
+    let r0 = (w & 0xff).to_u32()
+    let r1 = ((w >> 8) & 0xff).to_u32()
+    let f0 = r0.to_f32() / 255.0
+    let f1 = r1.to_f32() / 255.0
+    let k = (((w >> 16) >> (i * 3).to_u32()) & 7).to_u32()
+    if k == 0 { return f0 }
+    if k == 1 { return f1 }
+    if r0 > r1 { ((8 - k).to_f32() * f0 + (k - 1).to_f32() * f1) / 7.0 }
+    else if k == 6 { 0.0 }
+    else if k == 7 { 1.0 }
+    else { ((6 - k).to_f32() * f0 + (k - 1).to_f32() * f1) / 5.0 }
+}
+
+priv fn bits(lo: u64, hi: u64, pos: u32, count: u32) -> u32 {
+    if count == 0 { return 0 }
+    let mask: u64 = (1 << count.to_u64()) - 1
+    if pos >= 64 { return ((hi >> (pos - 64)) & mask).to_u32() }
+    if pos + count <= 64 { return ((lo >> pos) & mask).to_u32() }
+    let low = lo >> pos
+    let high = hi << (64 - pos)
+    ((low | high) & mask).to_u32()
+}
+
+priv fn expand8(v: u32, prec: u32) -> i32 {
+    if prec >= 8 { (v & 0xff).to_i32() } else {
+        let shift = 8 - prec
+        ((v << shift) | (v >> (prec - shift))).to_i32()
+    }
+}
+
+priv fn weight(ib: u32, idx: u32) -> i32 {
+    let w2: [i32; 4] = [0, 21, 43, 64]
+    let w3: [i32; 8] = [0, 9, 18, 27, 37, 46, 55, 64]
+    let w4: [i32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+    if ib == 2 { w2[idx.to_u64()] } else if ib == 3 { w3[idx.to_u64()] } else { w4[idx.to_u64()] }
+}
+
+/// Per mode: subsets, partition bits, rotation bits, index-select bit, colour bits, alpha bits, per-endpoint pbit, per-subset pbit,
+/// index bits, second index bits.
+@derive(Copy)
+priv struct Mode { ns: u64, pb: u32, rb: u32, isb: u32, cb: u32, ab: u32, epb: bool, spb: bool, ib: u32, ib2: u32 }
+
+priv fn mode_of(m: u64) -> Mode {
+    match m {
+        0 => Mode { ns: 3, pb: 4, rb: 0, isb: 0, cb: 4, ab: 0, epb: true, spb: false, ib: 3, ib2: 0 }
+        1 => Mode { ns: 2, pb: 6, rb: 0, isb: 0, cb: 6, ab: 0, epb: false, spb: true, ib: 3, ib2: 0 }
+        2 => Mode { ns: 3, pb: 6, rb: 0, isb: 0, cb: 5, ab: 0, epb: false, spb: false, ib: 2, ib2: 0 }
+        3 => Mode { ns: 2, pb: 6, rb: 0, isb: 0, cb: 7, ab: 0, epb: true, spb: false, ib: 2, ib2: 0 }
+        4 => Mode { ns: 1, pb: 0, rb: 2, isb: 1, cb: 5, ab: 6, epb: false, spb: false, ib: 2, ib2: 3 }
+        5 => Mode { ns: 1, pb: 0, rb: 2, isb: 0, cb: 7, ab: 8, epb: false, spb: false, ib: 2, ib2: 2 }
+        6 => Mode { ns: 1, pb: 0, rb: 0, isb: 0, cb: 7, ab: 7, epb: true, spb: false, ib: 4, ib2: 0 }
+        _ => Mode { ns: 2, pb: 6, rb: 0, isb: 0, cb: 5, ab: 5, epb: true, spb: false, ib: 2, ib2: 0 }
+    }
+}
+
+/// Texel `t` (0..16, row by row) of a BC7 block.
+priv fn bc7_texel(lo: u64, hi: u64, t: u64) -> u32 {
+    let b0 = (lo & 0xff).to_u32()
+    if b0 == 0 { return 0 }
+    let mode = std.u64.trailing_zeros(b0.to_u64())
+    let info = mode_of(mode)
+    let pos = mode.to_u32() + 1
+    let part: u64 = 0
+    if info.pb > 0 {
+        part = bits(lo, hi, pos, info.pb).to_u64()
+        pos += info.pb
+    }
+    let rot: u32 = 0
+    if info.rb > 0 {
+        rot = bits(lo, hi, pos, info.rb)
+        pos += info.rb
+    }
+    let isb = false
+    if info.isb > 0 {
+        isb = bits(lo, hi, pos, 1) != 0
+        pos += 1
+    }
+    let ns = info.ns
+    // ep[(s * 2 + e) * 4 + c]
+    let ep: Vec<u32> = Vec.filled(24, 0)
+    for c in 0..3 {
+        for s in 0..ns {
+            for e in 0..2 {
+                ep[(s * 2 + e) * 4 + c] = bits(lo, hi, pos, info.cb)
+                pos += info.cb
+            }
+        }
+    }
+    if info.ab > 0 {
+        for s in 0..ns {
+            for e in 0..2 {
+                ep[(s * 2 + e) * 4 + 3] = bits(lo, hi, pos, info.ab)
+                pos += info.ab
+            }
+        }
+    }
+    let extra: u32 = if info.epb || info.spb { 1 } else { 0 }
+    let c_prec = info.cb + extra
+    let a_prec = if info.ab > 0 { info.ab + extra } else { 0 }
+    if info.epb {
+        for s in 0..ns {
+            for e in 0..2 {
+                let p = bits(lo, hi, pos, 1)
+                pos += 1
+                for c in 0..3 { ep[(s * 2 + e) * 4 + c] = (ep[(s * 2 + e) * 4 + c] << 1) | p }
+                if info.ab > 0 { ep[(s * 2 + e) * 4 + 3] = (ep[(s * 2 + e) * 4 + 3] << 1) | p }
+            }
+        }
+    } else if info.spb {
+        for s in 0..ns {
+            let p = bits(lo, hi, pos, 1)
+            pos += 1
+            for e in 0..2 {
+                for c in 0..3 { ep[(s * 2 + e) * 4 + c] = (ep[(s * 2 + e) * 4 + c] << 1) | p }
+            }
+        }
+    }
+    let ep8: Vec<i32> = Vec.filled(24, 255)
+    for s in 0..ns {
+        for e in 0..2 {
+            for c in 0..3 { ep8[(s * 2 + e) * 4 + c] = expand8(ep[(s * 2 + e) * 4 + c], c_prec) }
+            if info.ab > 0 { ep8[(s * 2 + e) * 4 + 3] = expand8(ep[(s * 2 + e) * 4 + 3], a_prec) }
+        }
+    }
+    let anchor1: u64 = 99
+    if ns == 2 { anchor1 = BPTC_ANCHOR_2[part].to_u64() }
+    if ns == 3 { anchor1 = BC7_ANCHOR_3A[part].to_u64() }
+    let anchor2: u64 = if ns == 3 { BC7_ANCHOR_3B[part].to_u64() } else { 99 }
+    // only the indices of texel t and the ones before it are needed to find where its bits start
+    let idx1: u32 = 0
+    for i in 0..16 {
+        let nb = if i == 0 || i == anchor1 || i == anchor2 { info.ib - 1 } else { info.ib }
+        if i == t { idx1 = bits(lo, hi, pos, nb) }
+        pos += nb
+    }
+    let idx2: u32 = 0
+    if info.ib2 > 0 {
+        for i in 0..16 {
+            let nb = if i == 0 { info.ib2 - 1 } else { info.ib2 }
+            if i == t { idx2 = bits(lo, hi, pos, nb) }
+            pos += nb
+        }
+    }
+    let s: u64 = if ns == 1 { 0 } else if ns == 2 { BPTC_PARTITIONS_2[part * 16 + t].to_u64() } else { BC7_PARTITIONS_3[part * 16 + t].to_u64() }
+    let wc: i32 = 0
+    let wa: i32 = 0
+    if info.ib2 == 0 {
+        wc = weight(info.ib, idx1)
+        wa = wc
+    } else if !isb {
+        wc = weight(info.ib, idx1)
+        wa = weight(info.ib2, idx2)
+    } else {
+        wc = weight(info.ib2, idx2)
+        wa = weight(info.ib, idx1)
+    }
+    let iwc = 64 - wc
+    let iwa = 64 - wa
+    let r = ((iwc * ep8[s * 8] + wc * ep8[s * 8 + 4] + 32) >> 6).to_u32()
+    let g = ((iwc * ep8[s * 8 + 1] + wc * ep8[s * 8 + 5] + 32) >> 6).to_u32()
+    let b = ((iwc * ep8[s * 8 + 2] + wc * ep8[s * 8 + 6] + 32) >> 6).to_u32()
+    let a: u32 = if info.ab > 0 { ((iwa * ep8[s * 8 + 3] + wa * ep8[s * 8 + 7] + 32) >> 6).to_u32() } else { 255 }
+    if rot == 1 { return pack(a, g, b, r) }
+    if rot == 2 { return pack(r, a, b, g) }
+    if rot == 3 { return pack(r, g, a, b) }
+    pack(r, g, b, a)
+}
+
+priv fn le64(block: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8 { v |= block[at + i].to_u64() << (i * 8).to_u32() }
+    v
+}
+
+/// Texel `(lx, ly)` (0..4 each) of the block at `at` in `data`, as float RGBA; `srgb` decodes the colour as sRGB.
+pub fn bc_texel(fmt: BcFormat, srgb: bool, data: [u8], at: u64, lx: u64, ly: u64) -> Rgba {
+    let i = (ly & 3) * 4 + (lx & 3)
+    let lo = le64(data, at)
+    if fmt == BcFormat.Bc5 {
+        let hi = le64(data, at + 8)
+        return Rgba { r: bc4_texel(lo, i), g: bc4_texel(hi, i), b: 0.0, a: 1.0 }
+    }
+    let p: u32 = match fmt {
+        BcFormat.Bc1Rgb => bc1_texel(lo, false, i)
+        BcFormat.Bc1Rgba => bc1_texel(lo, true, i)
+        BcFormat.Bc3 => bc3_texel(lo, le64(data, at + 8), i)
+        _ => bc7_texel(lo, le64(data, at + 8), i)
+    }
+    let inv: f32 = 1.0 / 255.0
+    let a = (p >> 24).to_f32() * inv
+    if srgb { Rgba { r: srgb_to_linear(p & 0xff), g: srgb_to_linear((p >> 8) & 0xff), b: srgb_to_linear((p >> 16) & 0xff), a } }
+    else { Rgba { r: (p & 0xff).to_f32() * inv, g: ((p >> 8) & 0xff).to_f32() * inv, b: ((p >> 16) & 0xff).to_f32() * inv, a } }
+}

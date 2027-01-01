@@ -1,0 +1,460 @@
+namespace viewer
+
+// Questions to the system, the X server and the graphics driver. What the answers mean is decided in preflight.blood.
+
+extern service Sys {
+    @c_symbol("forest_late_json") fn late_json() -> std.ffi.CFn<fn(i32) -> ()>
+    @c_symbol("forest_late_plain") fn late_plain() -> std.ffi.CFn<fn(i32) -> ()>
+    fn signal(number:i32,act:std.ffi.CFn<fn(i32) -> ()>) -> u64 = "signal"
+    fn alarm(seconds:u32) -> u32 = "alarm"
+    fn allocator(what:i32,value:i32) -> i32 = "mallopt"
+    fn copy(@ptr mut to:[u8],from:u64,n:u64) -> u64 = "memcpy"
+    fn length(from:u64,most:u64) -> u64 = "strnlen"
+    fn socket(family:i32,kind:i32,protocol:i32) -> i32 = "socket"
+    fn connect(fd:i32,@ptr address:[u8],n:u32) -> i32 fails { std.os.Errno } = "connect"
+    fn poll(@ptr mut fds:[u64],n:u64,ms:i32) -> i32 = "poll"
+    fn send(fd:i32,@ptr bytes:[u8],n:u64,flags:i32) -> i64 = "send"
+    fn receive(fd:i32,@ptr mut bytes:[u8],n:u64,flags:i32) -> i64 = "recv"
+    fn option(fd:i32,level:i32,name:i32,@ptr mut value:[u32],mut n:u32) -> i32 = "getsockopt"
+    fn close(fd:i32) -> i32 = "close"
+    fn user() -> u32 = "geteuid"
+    fn access(path:std.ffi.CStr,how:i32) -> i32 = "access"
+    fn space(path:std.ffi.CStr,@ptr mut out:[u64]) -> i32 = "statvfs"
+    fn library(name:std.ffi.CStr,flags:i32) -> u64 = "dlopen"
+    fn symbol(library:u64,name:std.ffi.CStr) -> u64 = "dlsym"
+}
+
+// These two run inside a signal handler, where only write and _exit are allowed.
+extern service Late {
+    fn write(fd:i32,text:std.ffi.CStr,n:u64) -> i64 = "write"
+    fn exit(code:i32) = "_exit"
+}
+
+const LATE:std.ffi.CStr = c"{\"status\":\"blocked\",\"renderer\":\"software\",\"summary\":\"A check did not finish in 20 seconds: the X server or the graphics driver hangs.\",\"items\":[]}\n"
+const LATE_PLAIN:std.ffi.CStr = c"FAILED   A check did not finish in 20 seconds: the X server or the graphics driver hangs. Log out and in again.\n"
+
+@c_fn("forest_late_json", signal_safe: true)
+fn late_json(_number:i32) needs { Late } {
+    let _ = Late.write(1,LATE,147)
+    Late.exit(2)
+}
+
+@c_fn("forest_late_plain", signal_safe: true)
+fn late_plain(_number:i32) needs { Late } {
+    let _ = Late.write(1,LATE_PLAIN,112)
+    Late.exit(2)
+}
+
+extern service XAsk {
+    fn extension(display:u64,name:std.ffi.CStr,mut major:i32,mut event:i32,mut error:i32) -> i32 = "XQueryExtension"
+    fn vendor(display:u64) -> Option<std.ffi.CStr> = "XServerVendor"
+    fn resources(display:u64) -> Option<std.ffi.CStr> = "XResourceManagerString"
+    fn wide(display:u64,screen:i32) -> i32 = "XDisplayWidth"
+    fn tall(display:u64,screen:i32) -> i32 = "XDisplayHeight"
+    fn order(display:u64) -> i32 = "XImageByteOrder"
+    fn property(display:u64,window:u64,name:u64,at:i64,most:i64,delete:i32,kind:u64,mut found:u64,mut format:i32,mut n:u64,mut rest:u64,mut data:u64) -> i32 = "XGetWindowProperty"
+    fn atom_name(display:u64,atom:u64) -> u64 = "XGetAtomName"
+    fn visual_id(visual:u64) -> u64 = "XVisualIDFromVisual"
+    fn visuals(display:u64,mask:i64,@ptr like:[u64],mut n:i32) -> u64 = "XGetVisualInfo"
+    fn destroy(display:u64,window:u64) -> i32 = "XDestroyWindow"
+}
+
+// libXrandr and libGL are opened by name, so that a system without them still gets a report.
+extern service Call {
+    @indirect fn answer(at:u64,display:u64,mut a:i32,mut b:i32) -> i32
+    @indirect fn monitors(at:u64,display:u64,root:u64,active:i32,mut n:i32) -> u64
+    @indirect fn of_root(at:u64,display:u64,root:u64) -> u64
+    @indirect fn crtc(at:u64,display:u64,all:u64,id:u64) -> u64
+    @indirect fn drop(at:u64,address:u64)
+    @indirect fn config(at:u64,display:u64,visual:u64,what:i32,mut value:i32) -> i32
+    @indirect fn context(at:u64,display:u64,visual:u64,share:u64,direct:i32) -> u64
+    @indirect fn current(at:u64,display:u64,window:u64,context:u64) -> i32
+    @indirect fn with_context(at:u64,display:u64,context:u64) -> i32
+    @indirect fn text(at:u64,what:u32) -> u64
+    @indirect fn number(at:u64,what:u32,mut value:i32)
+    @indirect fn named(at:u64,name:std.ffi.CStr) -> u64
+    @indirect fn shader(at:u64,kind:u32) -> u32
+    @indirect fn drop_shader(at:u64,id:u32)
+}
+
+// Memory that C owns, copied. None for a null address.
+fn bytes_at(at:u64,n:u64) -> Vec<u8> needs { Sys } {
+    if at == 0 || n == 0 { return [] }
+    let out = Vec.filled<u8>(n,0)
+    let _ = Sys.copy(mut out,at,n)
+    out
+}
+
+fn text_at(at:u64,most:u64) -> str needs { Sys } {
+    if at == 0 { return "" }
+    std.text.from_utf8_lossy(bytes_at(at,Sys.length(at,most)))
+}
+
+fn c_word(b:[u8],at:u64) -> u64 {
+    let n:u64 = 0
+    for i in 0..8 { n = n | (b[at+i].to_u64() << (i*8)) }
+    n
+}
+
+fn c_half(b:[u8],at:u64) -> i32 { low(b[at].to_u64() | (b[at+1].to_u64() << 8) | (b[at+2].to_u64() << 16) | (b[at+3].to_u64() << 24)) }
+
+fn c_text(t:Option<std.ffi.CStr>) -> str {
+    let .Some(s) = t else { return "" }
+    std.ffi.CStr.to_str(s) ?? ""
+}
+
+/// What came of a knock on an X server's socket.
+@derive(Copy, Eq)
+enum Door { Open, Missing, Nobody, Denied, Silent, Other }
+
+struct Knock { door:Door, fd:i32 = -1, ours:bool = false }
+
+// Connect by hand and wait for the server's first byte, because Xlib would wait for ever on one that hangs. A compositor
+// that starts XWayland only when it's needed is given five seconds. Refusals count as answers: no password is sent.
+fn knock(path:str,hidden:bool) -> Knock needs { Sys } {
+    let address:Vec<u8> = [1,0]
+    if hidden { address.push(0) }
+    for i in 0..path.len() { address.push(path.byte(i)) }
+    let n = address.len()
+    if n > 109 { return Knock { door:.Missing } }
+    address.push(0)
+    // SOCK_STREAM, never blocking, closed on exec.
+    let fd = Sys.socket(1,1 | 2048 | 524288,0)
+    if fd < 0 { return Knock { door:.Other } }
+    if (try Sys.connect(fd,address,n.to_u32())) is .Err(e) {
+        let _ = Sys.close(fd)
+        return Knock { door:match e.code { 2 => .Missing, 111 => .Nobody, 13 => .Denied, 1 => .Denied, 11 => .Silent, _ => .Other } }
+    }
+    let who:[u32;3] = [0;3]
+    let size:u32 = 12
+    let ours = Sys.option(fd,1,17,mut who,mut size) == 0 && (who[1] == Sys.user() || who[1] == 0)
+    let hello:[u8;12] = [108,0,11,0,0,0,0,0,0,0,0,0]
+    let wait:[u64;1] = [fd.to_u32().to_u64() | (1 << 32)]
+    let first:[u8;1] = [0]
+    if Sys.send(fd,hello,12,16384) != 12 || Sys.poll(mut wait,1,5000) != 1 || Sys.receive(fd,mut first,1,0) != 1 {
+        let _ = Sys.close(fd)
+        return Knock { door:.Silent }
+    }
+    Knock { door:.Open,fd,ours }
+}
+
+/// How to reach the X server: the name to open, and the connection that keeps the server awake until then.
+struct Reach { ok:bool, name:str = "", found:str, fix:str = "", fd:i32 = -1, remote:bool = false }
+
+fn reach() -> Reach needs { Sys,std.sys.Env,std.sys.Fs } {
+    let name = std.os.env("DISPLAY") ?? ""
+    let at = display_name(name)
+    if name == "" {
+        let others = socket_numbers()
+        let wayland = (std.os.env("WAYLAND_DISPLAY") ?? "") != ""
+        return Reach { ok:false,found:"DISPLAY is not set, so there is no X server to open a window on.",fix:no_display_fix(others,wayland) }
+    }
+    if at.remote { return Reach { ok:true,name,found:"DISPLAY points at another computer.",remote:true } }
+    if at.path == "" { return Reach { ok:false,found:"DISPLAY is ${printable(name)}, which names no X server.",fix:"Set DISPLAY to a number with a colon before it, such as :0." } }
+    let first = knock(at.path,false)
+    if first.door == .Open { return Reach { ok:true,name,found:"An X server answers on ${shown_display(name)}.",fd:first.fd } }
+    if at.number is .Some(n) && (first.door == .Missing || first.door == .Nobody) {
+        let second = knock(at.path,true)
+        if second.door == .Open { return Reach { ok:true,name,found:"An X server answers on :$n, though its socket file is gone.",fd:second.fd } }
+        // Hyprland listens on X0_ beside X0. Use it only when our own user, or root, made it.
+        let twin = knock("${at.path}_",false)
+        if twin.door == .Open && twin.ours {
+            return Reach { ok:true,name:"unix:${at.path}_",found:"The socket file ${at.path} ${if first.door == .Missing { "is missing" } else { "leads nowhere" }}, but the X server still answers on its twin ${at.path}_, which is used instead.",
+                fix:"Other programs will fail too. Put it back with: ln -sf X${n}_ ${at.path}",fd:twin.fd }
+        }
+        if twin.fd >= 0 { let _ = Sys.close(twin.fd) }
+    }
+    door_trouble(first.door,at.path,shown_display(name),socket_numbers())
+}
+
+fn socket_numbers() -> Vec<str> needs { std.sys.Fs } {
+    let out:Vec<str> = []
+    let files:Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/tmp/.X11-unix")
+    if files is .Some(all) {
+        for f in all { if f.name.starts_with("X") && !f.name.ends_with("_") && f.name.len() < 8 { out.push(":${f.name[1..f.name.len()]}") } }
+    }
+    out.sort()
+    out
+}
+
+fn property(display:u64,window:u64,name:std.ffi.CStr) -> Vec<u8> needs { Display,XAsk,Sys } {
+    let atom = Display.atom(display,name,1)
+    if atom == 0 { return [] }
+    let kind:u64 = 0
+    let format:i32 = 0
+    let n:u64 = 0
+    let rest:u64 = 0
+    let data:u64 = 0
+    if XAsk.property(display,window,atom,0,4096,0,0,mut kind,mut format,mut n,mut rest,mut data) != 0 { return [] }
+    // Xlib keeps 32-bit items in longs.
+    let out = bytes_at(data,n*(if format == 32 { 8 } else { (format/8).to_u64() }))
+    if data != 0 { let _ = Display.release(data) }
+    out
+}
+
+fn words_of(b:[u8]) -> Vec<u64> {
+    let out:Vec<u64> = []
+    for i in 0..b.len()/8 { out.push(c_word(b,i*8)) }
+    out
+}
+
+/// What the window manager says of itself. An empty name and `present` false when there's none.
+struct Manager { present:bool = false, name:str = "", fullscreen:bool = false }
+
+fn manager(display:u64,root:u64) -> Manager needs { Display,XAsk,Sys } {
+    let check = words_of(property(display,root,c"_NET_SUPPORTING_WM_CHECK"))
+    if check.is_empty() { return Manager {} }
+    // A dead manager leaves its window's number behind. Only a living window points at itself.
+    if words_of(property(display,check[0],c"_NET_SUPPORTING_WM_CHECK")) != check { return Manager {} }
+    let full = Display.atom(display,c"_NET_WM_STATE_FULLSCREEN",0)
+    let name = std.text.from_utf8_lossy(property(display,check[0],c"_NET_WM_NAME"))
+    Manager { present:true,name:printable(name),fullscreen:words_of(property(display,root,c"_NET_SUPPORTED")).contains(full) }
+}
+
+@derive(Eq)
+struct Monitor { name:str = "", x:i32 = 0, y:i32 = 0, w:i32 = 0, h:i32 = 0, hz:u64 = 0, main:bool = false }
+
+fn monitors(display:u64,root:u64) -> Vec<Monitor> needs { XAsk,Sys,Call,Display } {
+    if !has_extension(display,c"RANDR") { return [] }
+    let lib = Sys.library(c"libXrandr.so.2",2)
+    if lib == 0 { return [] }
+    let list = Sys.symbol(lib,c"XRRGetMonitors")
+    let unlist = Sys.symbol(lib,c"XRRFreeMonitors")
+    if list == 0 || unlist == 0 { return [] }
+    let n:i32 = 0
+    let at = Call.monitors(list,display,root,1,mut n)
+    if at == 0 { return [] }
+    let out:Vec<Monitor> = []
+    if n > 0 && n < 64 {
+        // XRRMonitorInfo is 56 bytes on LP64.
+        let raw = bytes_at(at,n.to_u64()*56)
+        for i in 0..n.to_u64() {
+            let p = i*56
+            let called = XAsk.atom_name(display,c_word(raw,p))
+            out.push(Monitor { name:printable(text_at(called,64)),main:c_half(raw,p+8) != 0,x:c_half(raw,p+20),y:c_half(raw,p+24),w:c_half(raw,p+28),h:c_half(raw,p+32) })
+            if called != 0 { let _ = Display.release(called) }
+        }
+    }
+    Call.drop(unlist,at)
+    rates(display,root,lib,mut out)
+    out
+}
+
+// Refresh rates from what the server already knows. XRRGetScreenInfo would probe the cables again and can blank a screen.
+fn rates(display:u64,root:u64,lib:u64,mut list:Vec<Monitor>) needs { Sys,Call } {
+    let ask = Sys.symbol(lib,c"XRRGetScreenResourcesCurrent")
+    let one = Sys.symbol(lib,c"XRRGetCrtcInfo")
+    let drop_one = Sys.symbol(lib,c"XRRFreeCrtcInfo")
+    let drop = Sys.symbol(lib,c"XRRFreeScreenResources")
+    if ask == 0 || one == 0 || drop_one == 0 || drop == 0 { return }
+    let all = Call.of_root(ask,display,root)
+    if all == 0 { return }
+    let head = bytes_at(all,64)
+    let crtcs = words_of(bytes_at(c_word(head,24),std.num.min(c_word(head,16) & 0xffffffff,64)*8))
+    let count = std.num.min(c_word(head,48) & 0xffffffff,1024)
+    let modes = bytes_at(c_word(head,56),count*80)
+    for id in crtcs {
+        let info = Call.crtc(one,display,all,id)
+        if info == 0 { continue }
+        let c = bytes_at(info,32)
+        for i in 0..list.len() {
+            if list[i].x != c_half(c,8) || list[i].y != c_half(c,12) { continue }
+            for m in 0..count {
+                let whole = (c_word(modes,m*80+32) & 0xffffffff)*(c_word(modes,m*80+48) & 0xffffffff)
+                if c_word(modes,m*80) == c_word(c,24) && whole != 0 { list[i].hz = (c_word(modes,m*80+16)+whole/2)/whole }
+            }
+        }
+        Call.drop(drop_one,info)
+    }
+    Call.drop(drop,all)
+}
+
+struct XFacts {
+    vendor:str = "", depth:i32 = 24, little:bool = true, pixels:bool = true, wide:i32 = 0, tall:i32 = 0,
+    wm:Manager = Manager {}, xwayland:bool = false, vnc:bool = false, raw_mouse:bool = true, repeat:bool = true,
+    monitors:Vec<Monitor> = [], dpi:u64 = 0
+}
+
+fn has_extension(display:u64,name:std.ffi.CStr) -> bool needs { XAsk } {
+    let major:i32 = 0
+    let event:i32 = 0
+    let error:i32 = 0
+    XAsk.extension(display,name,mut major,mut event,mut error) != 0
+}
+
+fn x_facts(display:u64) -> XFacts needs { Display,XAsk,Sys,Call } {
+    let screen = Display.screen(display)
+    let root = Display.root(display,screen)
+    let depth = Display.depth(display,screen)
+    let repeat:i32 = 0
+    let _ = Display.detectable(display,1,mut repeat)
+    XFacts {
+        vendor:printable(c_text(XAsk.vendor(display))),depth,little:XAsk.order(display) == 0,
+        pixels:(depth == 24 || depth == 32) && format_ok(display,Display.visual(display,screen),depth.to_u32()),
+        wide:XAsk.wide(display,screen),tall:XAsk.tall(display,screen),wm:manager(display,root),
+        xwayland:has_extension(display,c"XWAYLAND"),vnc:has_extension(display,c"VNC-EXTENSION"),raw_mouse:has_extension(display,c"XInputExtension"),repeat:repeat != 0,
+        monitors:monitors(display,root),dpi:dpi_of(c_text(XAsk.resources(display)))
+    }
+}
+
+/// What OpenGL offers through GLX, as far as the questions got.
+struct GlFacts {
+    library:bool = false, glx:bool = false, visual:bool = false, context:bool = false, direct:bool = false,
+    major:i32 = 0, minor:i32 = 0, vendor:str = "", renderer:str = "", missing:Vec<str> = [], packed:bool = false, texture:i32 = 0, compute:bool = false
+}
+
+// Newest calls first wanted by the world: if these are there, so is everything older.
+const GL_CALLS:[std.ffi.CStr;14] = [c"glCreateShader",c"glGenVertexArrays",c"glGenFramebuffers",c"glBlitFramebuffer",c"glGenSamplers",c"glFenceSync",
+    c"glTexStorage3D",c"glCompressedTexSubImage3D",c"glDrawElementsInstancedBaseVertexBaseInstance",c"glMultiDrawElementsIndirect",c"glBindBufferBase",
+    c"glDispatchCompute",c"glMemoryBarrier",c"glShaderStorageBlockBinding"]
+
+/// Facts of the context that is current now. Cheap: a renderer that has made its own context asks here before it goes on.
+fn gl_facts(display:u64,context:u64) -> GlFacts needs { Sys,Call } {
+    let f = GlFacts {}
+    let lib = Sys.library(c"libGL.so.1",0x102)
+    if lib == 0 { return f }
+    f.library = true
+    f.glx = true
+    f.visual = true
+    f.context = context != 0
+    let text = Sys.symbol(lib,c"glGetString")
+    let number = Sys.symbol(lib,c"glGetIntegerv")
+    let direct = Sys.symbol(lib,c"glXIsDirect")
+    let named = Sys.symbol(lib,c"glXGetProcAddressARB")
+    if !f.context || text == 0 || number == 0 || direct == 0 || named == 0 { f.context = false; return f }
+    f.direct = Call.with_context(direct,display,context) != 0
+    f.vendor = printable(text_at(Call.text(text,7936),200))
+    f.renderer = printable(text_at(Call.text(text,7937),200))
+    f.packed = text_at(Call.text(text,7939),65536).contains("GL_EXT_texture_compression_s3tc")
+    Call.number(number,0x821b,mut f.major)
+    Call.number(number,0x821c,mut f.minor)
+    Call.number(number,0x0d33,mut f.texture)
+    for name in GL_CALLS { if Call.named(named,name) == 0 { f.missing.push(c_text(.Some(name))) } }
+    // A name may resolve and still do nothing, so make one of the newest things for real.
+    let make = Call.named(named,c"glCreateShader")
+    let unmake = Call.named(named,c"glDeleteShader")
+    if f.major >= 4 && make != 0 && unmake != 0 {
+        let id = Call.shader(make,0x91b9)
+        f.compute = id != 0
+        if id != 0 { Call.drop_shader(unmake,id) }
+    }
+    f
+}
+
+/// Make a context on a window that is never shown, look, and take both away. Loading the driver may take 0.3 s.
+fn gl_probe(display:u64) -> GlFacts needs { Sys,Call,Display,XAsk } {
+    let lib = Sys.library(c"libGL.so.1",0x102)
+    if lib == 0 { return GlFacts {} }
+    let f = GlFacts { library:true }
+    let ask = Sys.symbol(lib,c"glXQueryExtension")
+    let config = Sys.symbol(lib,c"glXGetConfig")
+    let make = Sys.symbol(lib,c"glXCreateContext")
+    let current = Sys.symbol(lib,c"glXMakeCurrent")
+    let unmake = Sys.symbol(lib,c"glXDestroyContext")
+    if ask == 0 || config == 0 || make == 0 || current == 0 || unmake == 0 { return f }
+    let a:i32 = 0
+    let b:i32 = 0
+    if Call.answer(ask,display,mut a,mut b) == 0 { return f }
+    f.glx = true
+    let screen = Display.screen(display)
+    let like:[u64;8] = [0;8]
+    like[1] = XAsk.visual_id(Display.visual(display,screen))
+    let n:i32 = 0
+    let visual = XAsk.visuals(display,1,like,mut n)
+    if visual == 0 { return f }
+    defer { let _ = Display.release(visual) }
+    let usable:i32 = 0
+    if Call.config(config,display,visual,1,mut usable) != 0 || usable == 0 { return f }
+    f.visual = true
+    let context = Call.context(make,display,visual,0,1)
+    if context == 0 { return f }
+    let window = Display.window(display,Display.root(display,screen),0,0,16,16,0,0,0)
+    if Call.current(current,display,window,context) != 0 {
+        f = gl_facts(display,context)
+        let _ = Call.current(current,display,0,0)
+    }
+    let _ = Call.with_context(unmake,display,context)
+    let _ = XAsk.destroy(display,window)
+    let _ = Display.sync(display,0)
+    f
+}
+
+/// One graphics card that has a render node.
+@derive(Eq)
+struct GraphicsCard { maker:str, driver:str }
+
+fn first_line(path:str) -> str needs { std.sys.Fs } {
+    let t:Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(s) = t else { return "" }
+    let lines = s.lines()
+    if lines.is_empty() { "" } else { lines[0].trim() }
+}
+
+fn cards() -> Vec<GraphicsCard> needs { std.sys.Fs } {
+    let out:Vec<GraphicsCard> = []
+    let files:Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/sys/class/drm")
+    let .Some(all) = files else { return out }
+    for f in all {
+        if !f.name.starts_with("renderD") { continue }
+        let at = "/sys/class/drm/${f.name}/device"
+        let driver:Option<str> = try std.sys.Fs.read_link("$at/driver")
+        let parts = std.text.split(driver ?? "","/")
+        let maker = match first_line("$at/vendor") { "0x10de" => "NVIDIA", "0x1002" => "AMD", "0x8086" => "Intel", "0x1af4" => "virtual machine", "0x106b" => "Apple", _ => "other" }
+        out.push(GraphicsCard { maker,driver:parts[parts.len()-1].clone() })
+    }
+    out
+}
+
+/// A monitor's own best size by its connector's name, as "3840x2160". Empty when the kernel doesn't say.
+fn native_mode(connector:str) -> str needs { std.sys.Fs } {
+    if connector == "" || connector.contains("/") { return "" }
+    for card in 0..4 {
+        let m = first_line("/sys/class/drm/card$card-$connector/modes")
+        if m != "" { return m }
+    }
+    ""
+}
+
+struct Machine { free_mb:u64 = 0, threads:u64 = 0, cards:Vec<GraphicsCard> = [] }
+
+fn machine() -> Machine needs { std.sys.Fs } {
+    let info:Option<str> = try std.sys.Fs.read_text("/proc/meminfo")
+    let status:Option<str> = try std.sys.Fs.read_text("/proc/self/status")
+    Machine { free_mb:field_number(info ?? "","MemAvailable:")/1024,threads:count_mask(field_text(status ?? "","Cpus_allowed:")),cards:cards() }
+}
+
+/// The nearest folder that exists, whether it can be written, and its free megabytes.
+struct Shelf { ok:bool = false, free_mb:u64 = 0 }
+
+fn shelf(path:str) -> Shelf needs { Sys,std.sys.Fs } {
+    let at = path.clone()
+    for step in 0..32 {
+        if std.sys.Fs.exists(at) ?? false { break }
+        let .Ok(up) = (try std.path.parent(at)) else { return Shelf {} }
+        at = up
+    }
+    provide { std.mem.Arena } {
+        let .Ok(name) = (try std.ffi.CStr.from_str(at)) else { return Shelf {} }
+        let room:[u64;32] = [0;32]
+        // f_frsize is the second word and f_bavail the fifth, on LP64.
+        let free = if Sys.space(name,mut room) == 0 { room[1]*(room[4]/1024)/1024 } else { 0 }
+        return Shelf { ok:Sys.access(name,7) == 0,free_mb:free }
+    }
+}
+
+struct DataFiles { total:u64 = 0, closed:Vec<str> = [] }
+
+fn data_files(data:str) -> DataFiles needs { Sys,std.sys.Fs } {
+    let out = DataFiles {}
+    let list:Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(data)
+    let .Some(all) = list else { return out }
+    for f in all {
+        if f.kind == .Dir { continue }
+        out.total += 1
+        provide { std.mem.Arena } {
+            let open = if (try std.ffi.CStr.from_str("$data/${f.name}")) is .Ok(name) { Sys.access(name,4) == 0 } else { false }
+            if !open { out.closed.push(f.name.clone()) }
+        }
+    }
+    out
+}

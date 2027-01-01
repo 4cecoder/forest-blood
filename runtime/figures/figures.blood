@@ -1,0 +1,9 @@
+namespace forest.host
+
+// Bodies with bones and the clips that move them: animals, people and the player's arms.
+
+pub struct Bodies { }
+
+/// Read while the loading screen shows. `s` holds the open archives, `c` level 2 itself and `casts` every archive's objects;
+/// models asked for here (see `prefab_model`) reach the graphics card with the rest. Fill `w.out.figures`.
+fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,str>,index:forest.unity.ComponentIndex) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } { }

@@ -1,0 +1,72 @@
+/// Vectors and rotations for code that must agree on every machine: + - * / and sqrt, and trig
+/// from trig.blood. Right-handed, +Y up, metres.
+namespace be.core
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+pub const Vec3.ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+@inline
+pub fn Vec3.new(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+@inline
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline
+pub fn Vec3.scale(a: Vec3, s: f32) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+@inline
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+@inline
+pub fn Vec3.length(a: Vec3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+/// Rows, so `m.mul_vec(v)` is each row's dot with v.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Mat3 {
+    pub x: Vec3
+    pub y: Vec3
+    pub z: Vec3
+}
+
+pub const Mat3.IDENTITY: Mat3 = Mat3 {
+    x: Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    y: Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    z: Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+}
+
+@inline
+pub fn Mat3.mul_vec(m: Mat3, v: Vec3) -> Vec3 { Vec3 { x: m.x.dot(v), y: m.y.dot(v), z: m.z.dot(v) } }
+
+/// `a.mul(b)` turns by b first, then by a.
+pub fn Mat3.mul(a: Mat3, b: Mat3) -> Mat3 { Mat3 { x: b.row_times(a.x), y: b.row_times(a.y), z: b.row_times(a.z) } }
+
+@inline
+priv fn Mat3.row_times(m: Mat3, row: Vec3) -> Vec3 { m.x.scale(row.x).add(m.y.scale(row.y)).add(m.z.scale(row.z)) }
+
+@inline
+pub fn Mat3.add_scaled(a: Mat3, b: Mat3, s: f32) -> Mat3 {
+    Mat3 { x: a.x.add(b.x.scale(s)), y: a.y.add(b.y.scale(s)), z: a.z.add(b.z.scale(s)) }
+}
+
+/// The turn by |r| radians about r.
+pub fn Mat3.from_axis_angle(r: Vec3) -> Mat3 {
+    let angle = std.f32.sqrt(std.f32.max(r.dot(r), 1.0e-8))
+    let a = r.scale(1.0 / angle)
+    let s = sin(angle)
+    let c = 1.0 - cos(angle)
+    Mat3 {
+        x: Vec3.new(1.0 - c * (a.y * a.y + a.z * a.z), c * a.x * a.y - s * a.z, c * a.x * a.z + s * a.y)
+        y: Vec3.new(c * a.x * a.y + s * a.z, 1.0 - c * (a.x * a.x + a.z * a.z), c * a.y * a.z - s * a.x)
+        z: Vec3.new(c * a.x * a.z - s * a.y, c * a.y * a.z + s * a.x, 1.0 - c * (a.x * a.x + a.y * a.y))
+    }
+}

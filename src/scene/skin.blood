@@ -1,0 +1,168 @@
+namespace forest.unity
+
+// The facts a renderer needs of a material.
+
+/// What a renderer needs to know of a material.
+pub struct Skin {
+    pub name:str, pub keywords:str, pub queue:i64, pub cutoff:f64, pub color:Vec<f64>,
+    pub texture:Link, pub scale:Vec<f64>, pub offset:Vec<f64>, pub bump:Link,
+    /// The normal map shares its texture with translucency and shine, as plants have it.
+    pub leafy:bool,
+    /// Textures that the corners' colours and a map mix, in the order of COATS. Empty for all but the plane and the boat.
+    pub coats:Vec<PaintCoat> = [], pub accent:Vec<f64> = [], pub sharpness:f64 = 0.0
+}
+
+/// A texture with how often it repeats and where it starts.
+pub struct PaintCoat { pub texture:Link, pub place:Vec<f64> }
+
+/// What `Custom/NewSurfaceShader` is made of: three coats over the paint, the map that mixes them, their shine and bumps.
+pub const COATS:[str;9] = ["_albedo_layer1","_albedo_layer2","_albedo_layer3","_mixmaps","_base_specgloss","_specular_layer_1","_layer_3_specgloss","_base_normals","_normalmap_layer_1"]
+
+/// Leaves, ferns, fences: parts of the picture are holes.
+pub fn Skin.holed(s:Skin) -> bool { s.leafy || s.queue == 2450 || s.keywords.contains("_ALPHATEST_ON") || s.name.lower().starts_with("billboard") }
+/// Glass, smoke, water and glows, which mix with what is behind them.
+pub fn Skin.sheer(s:Skin) -> bool { s.queue >= 2501 || s.keywords.contains("_ALPHABLEND_ON") || s.texture.path == "0" && s.bump.path == "0" }
+
+pub fn skin(b:[u8],entry:Entry) -> Skin fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if b.len() < 20 || b[16] > 1 || entry.class_id != 21 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16] == 1 }
+    let none = Link { file:0,path:"0" }
+    let out = Skin { name:aligned_text(b,mut c)?,keywords:"",queue:-1,cutoff:0.5,color:[1.0,1.0,1.0,1.0],
+        texture:none.clone(),scale:[1.0,1.0],offset:[0.0,0.0],bump:none.clone(),leafy:false }
+    advance(mut c,12)?
+    out.keywords = aligned_text(b,mut c)?
+    advance(mut c,8)?
+    out.queue = number(b,mut c,4)?.to_u32().cast_signed().to_i64()
+    for i in 0..material_count(b,mut c,8)?*2 { aligned_text(b,mut c)? }
+    for i in 0..material_count(b,mut c,4)? { aligned_text(b,mut c)? }
+    let coats:Vec<PaintCoat> = []
+    // Unity's standard shader multiplies by twice the detail picture, which is all that the plane's carpet has.
+    let detail = false
+    let plant = false
+    for i in 0..COATS.len() { coats.push(PaintCoat { texture:none.clone(),place:[1.0,1.0,0.0,0.0] }) }
+    for i in 0..material_count(b,mut c,32)? {
+        let key = aligned_text(b,mut c)?
+        let to = link(b,mut c)?
+        let scale = vector(b,mut c,2)?
+        let offset = vector(b,mut c,2)?
+        if to.path == "0" { continue }
+        // Only the shaders of bark and of far trees call their bumps this. Their colour is how much a tree may vary.
+        if key == "_BumpTex" { plant = true }
+        for k in 0..COATS.len() { if COATS[k] == key { coats[k] = PaintCoat { texture:to.clone(),place:[scale[0],scale[1],offset[0],offset[1]] } } }
+        if key == "_MainTex" { out.texture = to; out.scale = scale; out.offset = offset }
+        else if key == "_DetailAlbedoMap" && out.texture.path == "0" && out.keywords.contains("_DETAIL_MULX2") { out.texture = to; out.scale = scale; out.offset = offset; detail = true }
+        else if key == "_BumpMap" || key == "_BumpTex" && out.bump.path == "0" { out.bump = to }
+        // The wreck is made of layers that its corners' colours mix. Inside, the burnt one shows; the skin outside (the kind
+        // that can have moss) is mostly its paint, a plain colour.
+        else if key == "_albedo_layer1" && !out.keywords.contains("EFFECT_BUMP") && out.texture.path == "0" { out.texture = to; out.scale = scale; out.offset = offset }
+        else if key == "_base_normals" && out.bump.path == "0" { out.bump = to }
+        else if key == "_BumpTransSpecMap" { out.bump = to; out.leafy = true }
+    }
+    for i in 0..material_count(b,mut c,8)? {
+        let key = aligned_text(b,mut c)?
+        let value = vector(b,mut c,1)?
+        if key == "_Cutoff" { out.cutoff = value[0] }
+        if key == "_colorscheme_sharpness" { out.sharpness = value[0] }
+    }
+    let paint:Vec<f64> = []
+    for i in 0..material_count(b,mut c,20)? {
+        let key = aligned_text(b,mut c)?
+        let value = vector(b,mut c,4)?
+        if key == "_base_albedo" { paint = value.clone() }
+        if key == "_color_1" { out.accent = value.clone() }
+        if key == "_Color" && !out.keywords.contains("EFFECT_BUMP") || key == "_base_albedo" && out.keywords.contains("EFFECT_BUMP") { out.color = value }
+        // Shaders of trees and plants don't use the colour, and some of their materials hold black there.
+        if key == "_TranslucencyColor" { plant = true }
+    }
+    if plant { out.color = [1.0,1.0,1.0,1.0] }
+    if detail { for i in 0..3 { out.color[i] *= 2.0 } }
+    // The map that mixes tells this shader from others with names in common.
+    if coats[3].texture.path != "0" && !paint.is_empty() && !out.accent.is_empty() { out.coats = coats; out.color = paint }
+    out
+}
+
+test "skins know leaves from stone and glass" {
+    let s = Skin { name:"Bark",keywords:"",queue:-1,cutoff:0.5,color:[],texture:Link { file:0,path:"3" },scale:[],offset:[],bump:Link { file:0,path:"0" },leafy:false }
+    assert !Skin.holed(s) && !Skin.sheer(s)
+    s.queue = 2450
+    assert Skin.holed(s)
+    s.queue = 3000
+    assert Skin.sheer(s)
+    s.queue = -1
+    s.name = "Billboard_Fern"
+    assert Skin.holed(s)
+    s.texture.path = "0"
+    assert Skin.sheer(s)
+}
+
+fn push_word(mut b:Vec<u8>,v:u32) { for i in 0..4 { b.push(((v >> (8*i).to_u32()) & 255).to_u8()) } }
+fn push_text(mut b:Vec<u8>,s:str) {
+    push_word(mut b,s.len().to_u32())
+    for x in std.bytes.of_str(s) { b.push(x) }
+    while b.len()%4 != 0 { b.push(0) }
+}
+
+test "a carpet that has only a detail picture is drawn with that, twice as bright" {
+    let b = Vec.filled<u8>(20,0)
+    push_text(mut b,"Carpet")
+    for i in 0..3 { push_word(mut b,0) }
+    push_text(mut b,"_DETAIL_MULX2")
+    for v in [0u32,0u32,0xffffffffu32,0u32,0u32,2u32] { push_word(mut b,v) }
+    for (name,id) in [("_DetailAlbedoMap",495u32),("_MainTex",0u32)] { push_text(mut b,name); for v in [0u32,id,0u32,0x41100000u32,0x41a00000u32,0u32,0u32] { push_word(mut b,v) } }
+    push_word(mut b,0)
+    push_word(mut b,1)
+    push_text(mut b,"_Color")
+    for i in 0..4 { push_word(mut b,0x3e800000) }
+    let m = skin(b,Entry { class_id:21,offset:20,size:b.len()-20,name:"189",flags:0 })?
+    assert !Skin.sheer(m) && m.texture.path == "495" && m.scale == [9.0,20.0] && m.color == [0.5,0.5,0.5,0.25]
+}
+
+test "a tree's leftover black is left out and a burnt trunk's stays" {
+    for black in [false,true] {
+        let bumps = if black { "_BumpMap" } else { "_BumpTex" }
+        let b = Vec.filled<u8>(20,0)
+        push_text(mut b,"Bark")
+        for i in 0..3 { push_word(mut b,0) }
+        push_text(mut b,"")
+        for v in [0u32,0u32,0xffffffffu32,0u32,0u32,2u32] { push_word(mut b,v) }
+        for (name,id) in [(bumps.clone(),7u32),("_MainTex",9u32)] { push_text(mut b,name); for v in [0u32,id,0u32,0x3f800000u32,0x3f800000u32,0u32,0u32] { push_word(mut b,v) } }
+        push_word(mut b,0)
+        push_word(mut b,1)
+        push_text(mut b,"_Color")
+        for v in [0u32,0u32,0u32,0x3f800000u32] { push_word(mut b,v) }
+        let m = skin(b,Entry { class_id:21,offset:20,size:b.len()-20,name:"134",flags:0 })?
+        assert m.texture.path == "9" && m.bump.path == "7" && (m.color[0] == 0.0) == black
+    }
+}
+
+// A material of `Custom/NewSurfaceShader` with one texture, as the file has it.
+fn coated_material() -> Vec<u8> {
+    let b = Vec.filled<u8>(20,0)
+    push_text(mut b,"Hull")
+    for i in 0..3 { push_word(mut b,0) }
+    push_text(mut b,"EFFECT_BUMP")
+    for i in 0..2 { push_word(mut b,0) }
+    push_word(mut b,0xffffffff)
+    for i in 0..2 { push_word(mut b,0) }
+    push_word(mut b,1)
+    push_text(mut b,"_mixmaps")
+    for v in [4u32,68u32,0u32,0x41400000u32,0x41400000u32,0u32,0u32] { push_word(mut b,v) }
+    push_word(mut b,1)
+    push_text(mut b,"_colorscheme_sharpness")
+    push_word(mut b,0x3d000000)
+    push_word(mut b,2)
+    push_text(mut b,"_base_albedo")
+    for i in 0..4 { push_word(mut b,0x3f000000) }
+    push_text(mut b,"_color_1")
+    for i in 0..4 { push_word(mut b,0x3e800000) }
+    b
+}
+
+test "a material of several coats keeps each texture with its own repeats, its paint and its accent" {
+    let b = coated_material()
+    let m = skin(b,Entry { class_id:21,offset:20,size:b.len()-20,name:"172",flags:0 })?
+    assert m.coats.len() == COATS.len() && m.coats[3].texture.path == "68" && m.coats[3].place == [12.0,12.0,0.0,0.0]
+    assert m.coats[0].texture.path == "0" && m.sharpness == 0.03125
+    assert m.color == [0.5,0.5,0.5,0.5] && m.accent == [0.25,0.25,0.25,0.25]
+}

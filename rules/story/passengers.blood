@@ -1,0 +1,54 @@
+namespace forest.rules
+
+// The plane's passengers: the list that's found in the wreck, and the bodies that cross names off it (the original's
+// PassengerManifest and PassengerView).
+
+/// Names on the list. Some bodies have a higher number and never count.
+pub const PASSENGERS:u64 = 43
+
+// Cross the one with this number out. Gives the place on the list, from 0.
+fn cross_out(mut t:Tale,id:u64) -> Option<u64> {
+    if id == 0 || id > PASSENGERS || t.passengers.contains(id-1) { return .None }
+    t.passengers.push(id-1)
+    .Some(id-1)
+}
+
+/// A body with the ball in which it's found. `reach` takes the object's size into account.
+@derive(Copy)
+pub struct Body { pub id:u64, pub at:be.core.Vec3, pub reach:f32 }
+
+/// The body that's in the player's reach now, if the list is with them. Nobody is found twice.
+pub fn body_found(t:Tale,listed:bool,g:Gaze,bodies:Vec<Body>) -> Option<u64> {
+    if !listed { return .None }
+    let balls:Vec<Ball> = []
+    let gone:Vec<bool> = []
+    for b in bodies { balls.push(Ball { at:b.at,reach:b.reach }); gone.push(b.id == 0 || b.id > PASSENGERS || t.passengers.contains(b.id-1)) }
+    if in_reach(g,balls,gone) is .Some(i) { .Some(bodies[i].id) } else { .None }
+}
+
+/// Seconds that the list is held up by itself after the first one (PassengerManifest.Update).
+pub const LIST_SHOWN:f32 = 3.0
+
+test "a passenger is crossed out once, and only if the list has the name" {
+    let t = new_tale(1)
+    assert happen(mut t,.Body { id:0 },false).is_empty() && happen(mut t,.Body { id:44 },false).is_empty()
+    assert happen(mut t,.Body { id:43 },false) == [News.Passenger { number:42 }] && happen(mut t,.Body { id:43 },false).is_empty()
+    assert t.passengers == [42]
+}
+
+test "the task ends with the last passenger" {
+    let t = new_tale(1)
+    assert happen(mut t,.Gained { item:197 },false) == [News.ToDo] && t.jobs[JOB_PASSENGERS].seen
+    for id in 1..43 { assert happen(mut t,.Body { id },false).len() == 1 }
+    assert !t.jobs[JOB_PASSENGERS].done
+    assert happen(mut t,.Body { id:43 },false) == [News.Passenger { number:42 },News.Done] && t.jobs[JOB_PASSENGERS].done
+}
+
+test "a body is found within reach of the hands, with the list, and not again" {
+    let t = new_tale(1)
+    let g = Gaze { at:be.core.Vec3.ZERO,right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:be.core.Vec3.new(0.0,0.0,1.0) }
+    let bodies:Vec<Body> = [Body { id:44,at:be.core.Vec3.new(0.0,0.0,3.0),reach:5.0 },Body { id:13,at:be.core.Vec3.new(0.0,0.0,11.0),reach:5.0 },Body { id:2,at:be.core.Vec3.new(0.0,0.0,-9.0),reach:5.0 }]
+    assert body_found(t,false,g,bodies).is_none() && body_found(t,true,g,bodies) == .Some(13)
+    let _ = happen(mut t,.Body { id:13 },false)
+    assert body_found(t,true,g,bodies).is_none()
+}

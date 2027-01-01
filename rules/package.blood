@@ -1,0 +1,6 @@
+Package {
+    name: "forest.rules"
+    src: "."
+    deps: [Dep { name: "forest.unity", source: .Path { path: "../src" } }, Dep { name: "be.core" }]
+    caps: []
+}

@@ -1,0 +1,192 @@
+namespace viewer
+
+// The world's pictures, shapes, shaders and targets on the card, made once after loading.
+
+/// The world on the card.
+struct Card {
+    out:forest.host.Outdoors,
+    thing:Shade, land:Shade, dark_thing:Shade, dark_land:Shade, film:Shade, smooth:Shade,
+    at:[i32;4], dark_at:[i32;4], // things: card, tile, color, kind
+    film_open:i32,
+    pictures:Vec<u32>, heights:u32,
+    shape:u32, empty:u32, ground:u32, movers:u32, patches:u32,
+    target:u32, color:u32, depth:u32,
+    /// The finished picture before and after its edges are smoothed, and the two shadow maps, each with its target.
+    ends:[u32;4], end_targets:[u32;4],
+    w:u64 = 0, h:u64 = 0, look_side:u64,
+    /// The processor does the card's work, so go easy.
+    slow:bool, open:f32 = 0.0, settled:bool = true, last:f32 = 0.0,
+    drawn:u64 = 0, calls:u64 = 0,
+    coat:CoatShade, water:WaterCard, grass:GrassCard, sky:SkyCard, air:AirCard, figures:FigureCard, ghosts:GhostCard, made:Made = Made {}
+}
+
+/// Textures go to the card on the screen's curve when they hold colour, and as they are when they hold directions or shares.
+fn load_pictures(out:forest.host.Outdoors) -> Vec<u32> needs { Gl } {
+    let plain = Vec.filled<bool>(out.sheets.len(),false)
+    for c in out.covers { if c.bump >= 0 { plain[c.bump.cast_unsigned()] = true } }
+    for p in out.paints { for k in 7..9 { if p.sheets[k] >= 0 { plain[p.sheets[k].cast_unsigned()] = true } } }
+    for q in out.waters.looks { for k in 2..4 { if q.sheets[k] >= 0 { plain[q.sheets[k].cast_unsigned()] = true } } }
+    for k in out.land.shares { if k >= 0 { plain[k.cast_unsigned()] = true } }
+    if out.look >= 0 { plain[out.look.cast_unsigned()] = true }
+    let pictures = Vec.filled<u32>(out.sheets.len()+1,0)
+    Gl.textures(pictures.len().to_u32().cast_signed(),mut pictures)
+    for i in 0..out.sheets.len() {
+        if out.sheets[i].mips == 0 { continue }
+        if out.sheets[i].sides == 6 { upload_cube(out.sheets[i],pictures[i]) } else { upload(out.sheets[i],pictures[i],!plain[i]) }
+    }
+    for k in out.land.shares { if k >= 0 { no_repeat(pictures[k.cast_unsigned()]) } }
+    if out.look >= 0 { no_repeat(pictures[out.look.cast_unsigned()]) }
+    pictures
+}
+
+fn no_repeat(id:u32) needs { Gl } {
+    Gl.bind_texture(TEX,id)
+    Gl.option(TEX,0x2802,0x812f)
+    Gl.option(TEX,0x2803,0x812f)
+}
+
+fn load_heights(l:forest.host.Land,id:u32) needs { Gl } {
+    let side = l.side.to_u32().cast_signed()
+    let raw = Vec.with_capacity<u8>(l.heights.len()*2)
+    for v in l.heights { raw.push((v & 255).to_u8()); raw.push((v >> 8).to_u8()) }
+    no_repeat(id)
+    // Rows of an odd number of values would else be padded.
+    Gl.store(0x0cf5,1)
+    Gl.image(TEX,0,0x822a,side,side,0,0x1903,0x1403,.Some(raw))
+    Gl.option(TEX,0x2801,0x2601)
+}
+
+/// The inputs of every model: corners (0 to 3), one matrix for each thing (4 to 6) and the corners' colours (7).
+fn load_shapes(out:forest.host.Outdoors,array:u32,corners:u32,faces:u32,movers:u32,tints:u32) needs { Gl } {
+    Gl.bind_array(array)
+    Gl.bind_buffer(ARRAY,corners)
+    Gl.floats(ARRAY,(out.corners.len()*4).to_i64(),out.corners,0x88e4)
+    Gl.bind_buffer(FACES,faces)
+    Gl.words(FACES,(out.faces.len()*4).to_i64(),out.faces,0x88e4)
+    for (at,size,offset) in [(0u32,3i32,0u64),(1u32,3i32,12u64),(2u32,4i32,24u64),(3u32,2i32,40u64)] {
+        Gl.enable_input(at)
+        Gl.input(at,size,FLOAT,0,48,offset)
+    }
+    Gl.bind_buffer(ARRAY,tints)
+    Gl.words(ARRAY,(out.tints.len()*4).to_i64(),out.tints,0x88e4)
+    Gl.enable_input(7)
+    Gl.input(7,4,0x1401,1,4,0)
+    Gl.bind_buffer(ARRAY,movers)
+    for k in 0..3 {
+        let at = (4+k).to_u32()
+        Gl.enable_input(at)
+        Gl.input(at,4,FLOAT,0,48,k*16)
+        Gl.each(at,1)
+    }
+}
+
+/// Which texture unit each shader reads each of its pictures from.
+fn name_units(thing:u32,land:u32,film:u32) needs { Gl } {
+    for id in [thing,land] {
+        Gl.use_program(id)
+        Gl.set_int(Gl.uniform(id,c"near_sun"),12)
+        Gl.set_int(Gl.uniform(id,c"far_sun"),13)
+    }
+    Gl.set_int(Gl.uniform(land,c"tall"),0)
+    Gl.set_int(Gl.uniform(land,c"share0"),1)
+    Gl.set_int(Gl.uniform(land,c"share1"),2)
+    Gl.set_int(Gl.uniform(land,c"tint"),3)
+    let first = Gl.uniform(land,c"ground")
+    for k in 0..8 { Gl.set_int(first+k.to_u32().cast_signed(),4+k.to_u32().cast_signed()) }
+    Gl.use_program(thing)
+    Gl.set_int(Gl.uniform(thing,c"albedo"),0)
+    Gl.set_int(Gl.uniform(thing,c"bump"),1)
+    Gl.use_program(film)
+    Gl.set_int(Gl.uniform(film,c"table"),1)
+}
+
+/// Put the world on the card. What was made before something failed is given back.
+fn make_card(move out:forest.host.Outdoors) -> Option<Card> needs { Gl,std.sys.Stdio } {
+    let made = Made {}
+    let got = build_card(out,mut made)
+    let .Some(card) = move got else { free_made(made); return .None }
+    card.made = made
+    // Reading a world takes several times what stays of it.
+    let _ = Gl.hand_back(0)
+    .Some(card)
+}
+
+fn build_card(move out:forest.host.Outdoors,mut made:Made) -> Option<Card> needs { Gl,std.sys.Stdio } {
+    let .Some(thing) = noted_shade(mut made,THING_VERTEX,"$SUNLIT$THING_PIXEL") else { return .None }
+    let .Some(land) = noted_shade(mut made,LAND_VERTEX,"$SUNLIT$LAND_PIXEL") else { return .None }
+    let .Some(dark_thing) = noted_shade(mut made,THING_VERTEX,SHADOW_PIXEL) else { return .None }
+    let .Some(dark_land) = noted_shade(mut made,LAND_VERTEX,NO_PIXEL) else { return .None }
+    let .Some(film) = noted_shade(mut made,SKY_VERTEX,FILM_PIXEL) else { return .None }
+    let .Some(smooth) = noted_shade(mut made,SKY_VERTEX,SMOOTH_PIXEL) else { return .None }
+    let .Some(sky) = make_sky_card(mut made,mut out) else { return .None }
+    let .Some(air) = make_air_card(mut made) else { return .None }
+    let .Some(water) = make_water_card(mut made) else { return .None }
+    let .Some(grass) = make_grass_card(mut made,mut out) else { return .None }
+    let .Some(coat) = make_coat_shade(mut made) else { return .None }
+    let pictures = load_pictures(out)
+    note(mut made.textures,pictures)
+    let heights = pictures[out.sheets.len()]
+    load_heights(out.land,heights)
+    let b:[u32;5] = [0;5]
+    Gl.buffers(5,mut b)
+    note(mut made.buffers,b)
+    let a:[u32;3] = [0;3]
+    Gl.arrays(3,mut a)
+    note(mut made.arrays,a)
+    load_shapes(out,a[0],b[0],b[1],b[2],b[4])
+    Gl.bind_array(a[2])
+    Gl.bind_buffer(ARRAY,b[3])
+    Gl.enable_input(0)
+    Gl.input(0,4,FLOAT,0,16,0)
+    Gl.each(0,1)
+    let at = thing_places(thing.id)
+    let dark_at = thing_places(dark_thing.id)
+    name_units(thing.id,land.id,film.id)
+    let t:[u32;5] = [0;5]
+    Gl.targets(5,mut t)
+    note(mut made.targets,t)
+    let p:[u32;6] = [0;6]
+    Gl.textures(6,mut p)
+    note(mut made.textures,p)
+    for k in 4..6 { shadow_map(p[k],t[k-1]) }
+    let .Some(figures) = make_figure_card(mut out) else { return .None }
+    let .Some(ghosts) = make_ghost_card(mut made) else { return .None }
+    let look_side = if out.look >= 0 { out.sheets[out.look.cast_unsigned()].h } else { 0 }
+    // The corners and pictures live on the card now.
+    out.corners = []
+    out.tints = []
+    out.faces = []
+    out.sheets = []
+    .Some(Card { figures,ghosts,coat,water,grass,air,out,thing,land,sky,dark_thing,dark_land,film,smooth,at,dark_at,film_open:Gl.uniform(film.id,c"open"),look_side,slow:software(),ends:[p[2],p[3],p[4],p[5]],end_targets:[t[1],t[2],t[3],t[4]],pictures,heights,shape:a[0],empty:a[1],ground:a[2],movers:b[2],patches:b[3],target:t[0],color:p[0],depth:p[1] })
+}
+
+fn size_card(mut c:Card,w:u64,h:u64) needs { Gl } {
+    if c.w == w && c.h == h { return }
+    c.w = w
+    c.h = h
+    let (gw,gh) = (w.to_u32().cast_signed(),h.to_u32().cast_signed())
+    Gl.unit(0x84c0)
+    Gl.bind_texture(TEX,c.color)
+    Gl.image(TEX,0,0x881a,gw,gh,0,0x1908,FLOAT,.None)
+    Gl.option(TEX,0x2801,0x2703)
+    Gl.option(TEX,0x2800,0x2601)
+    Gl.option(TEX,0x2802,0x812f)
+    Gl.option(TEX,0x2803,0x812f)
+    size_water(c.water,gw,gh)
+    size_air(c.air,gw,gh)
+    for k in 0..2 {
+        Gl.bind_texture(TEX,c.ends[k])
+        Gl.image(TEX,0,0x8058,gw,gh,0,0x1908,0x1401,.None)
+        for (name,value) in [(0x2801u32,0x2601i32),(0x2800u32,0x2601i32),(0x2802u32,0x812fi32),(0x2803u32,0x812fi32)] { Gl.option(TEX,name,value) }
+        Gl.bind_target(TARGET,c.end_targets[k])
+        Gl.attach_texture(TARGET,0x8ce0,TEX,c.ends[k],0)
+    }
+    Gl.bind_texture(TEX,c.depth)
+    Gl.image(TEX,0,0x8cac,gw,gh,0,0x1902,FLOAT,.None)
+    Gl.option(TEX,0x2801,0x2600)
+    Gl.bind_target(TARGET,c.target)
+    Gl.attach_texture(TARGET,0x8ce0,TEX,c.color,0)
+    Gl.attach_texture(TARGET,0x8d00,TEX,c.depth,0)
+}
+
+fn put_four(mut f:[f32;80],at:u64,v:be.core.Vec3,w:f32) { f[at*4] = v.x; f[at*4+1] = v.y; f[at*4+2] = v.z; f[at*4+3] = w }

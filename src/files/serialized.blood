@@ -1,0 +1,72 @@
+namespace forest.unity
+
+// Skip inline type trees while retaining the class for each type index.
+fn read_class(b: [u8], mut c: Cursor, version: u64, trees: bool) -> u64 fails { std.Malformed } {
+    let id = number(b, mut c, 4)?
+    advance(mut c, 3)?
+    if id == 114 { advance(mut c, 16)? }
+    advance(mut c, 16)?
+    if trees {
+        let nodes = number(b, mut c, 4)?
+        let strings = number(b, mut c, 4)?
+        let stride: u64 = if version >= 19 { 32 } else { 24 }
+        advance(mut c, nodes * stride + strings)?
+        if version >= 21 {
+            let dependencies = number(b, mut c, 4)?
+            advance(mut c, dependencies * 4)?
+        }
+    }
+    id
+}
+
+fn path_name(bits: u64) -> str {
+    if bits <= 0x7fffffffffffffff { return "$bits" }
+    let magnitude = std.u64.MAX - bits + 1
+    "-$magnitude"
+}
+
+pub fn serialized(b: [u8]) -> Directory fails { std.Malformed } {
+    let tables = Tables { scripts: [], externals: [] }
+    parse_file(b, false, mut tables)?
+}
+
+fn parse_file(b: [u8], extended: bool, mut tables: Tables) -> Directory fails { std.Malformed } {
+    let target = TreeTarget { index: std.u64.MAX, pos: 0 }
+    parse_target(b, extended, mut tables, mut target)?
+}
+
+struct TreeTarget { index: u64, pos: u64 }
+
+fn parse_target(b: [u8], extended: bool, mut tables: Tables, mut target: TreeTarget) -> Directory fails { std.Malformed } {
+    let .Some(h) = read_header(b, b.len()) else { fail std.Malformed { at: 0 } }
+    let version = h.version.to_u64()
+    if version < 17 { fail std.Malformed { at: 8 } }
+    let c = Cursor { pos: h.header_size, end: h.header_size + h.metadata_size, be: h.big_endian }
+    let engine = terminated(b, mut c)?
+    advance(mut c, 4)?
+    let trees = number(b, mut c, 1)?
+    let types = number(b, mut c, 4)?
+    if trees > 1 || types > 250000 { fail std.Malformed { at: c.pos } }
+    let classes = Vec.new<u64>()
+    let starts = Vec.new<u64>()
+    for i in 0..types {
+        if trees == 1 && target.index != std.u64.MAX { starts.push(c.pos) }
+        classes.push(read_class(b, mut c, version, trees == 1)?)
+    }
+    let count = number(b, mut c, 4)?
+    if count > 250000 { fail std.Malformed { at: c.pos } }
+    let entries = Vec.new<Entry>()
+    for i in 0..count {
+        advance(mut c, (4 - c.pos % 4) % 4)?
+        let name = path_name(number(b, mut c, 8)?)
+        let relative = number(b, mut c, if version == 22 { 8 } else { 4 })?
+        let size = number(b, mut c, 4)?
+        let index = number(b, mut c, 4)?
+        if index >= classes.len() { fail std.Malformed { at: c.pos } }
+        if i == target.index && trees == 1 { target.pos = starts[index] }
+        check_range(relative, size, h.file_size - h.data_offset)?
+        entries.push(Entry { name, offset: h.data_offset + relative, size, flags: 0, class_id: classes[index] })
+    }
+    if extended { read_tables(b, mut c, mut tables)? }
+    Directory { format: "SerializedFile", version, engine, entries }
+}

@@ -1,0 +1,285 @@
+namespace forest.host
+
+// Events being played: each moves along its timeline and starts and stops the players on it. Players may hold others, and
+// events too, so the steps here call each other.
+
+/// `once` is for a sound that nobody will stop or change: it's over when its timeline is and nothing plays.
+struct SoundAct { state:EventState, once:bool = false, place:Option<be.core.Vec3>, cursor:u64 = 0, held:bool = false, inside:Vec<bool> = [], runs:Vec<SoundRun> = [], fades:f32 = 0.0, plain:bool = false }
+
+/// A player at work. Of a choice, `runs` holds the one that sounds; of a scatter, all that do.
+struct SoundRun {
+    player:u64, slot:u64, seed:u64, wait:u64 = 0, loops:i64 = 0, last:u64 = 0, cut:bool = false, count:u64 = 0,
+    voice:SoundVoice, runs:Vec<SoundRun> = [], acts:Vec<SoundAct> = []
+}
+
+const DEEPEST:u64 = 8
+
+/// Begin an event. `values` are its parameters as the game gives them.
+fn new_act(l:SoundLibrary,mut d:SoundDesk,event:u64,place:Option<be.core.Vec3>,values:[(str,f32)]) -> SoundAct {
+    d.rolls += 1
+    let state = event_state(l,event,d.rolls)
+    for v in values { set_value(l,mut state,v.0,v.1) }
+    SoundAct { state,place }
+}
+
+/// The fade of an event that has none of its own: wind and crickets must not break off. A guess; FMOD would stop them at once.
+const PLAIN_FADE:f32 = 1.0
+
+/// Tell an event to end. Its envelopes say how long it fades. Without `fade` it stops within a block.
+fn end_act(l:SoundLibrary,mut a:SoundAct,fade:bool) {
+    if a.state.since >= 0.0 { return }
+    a.state.since = 0.0
+    let e:view forest.unity.SoundEvent = l.book.events[a.state.event]
+    a.fades = 0.0
+    if !fade { return }
+    if forest.unity.seat_of(l.book,e.master,.Bus) is .Some(at) { a.fades = fade_time(l,l.book.buses[at].props) }
+    for r in a.runs {
+        a.fades = std.f32.max(a.fades,fade_time(l,l.book.players[r.player].props))
+        if forest.unity.seat_of(l.book,l.book.players[r.player].bus,.Bus) is .Some(at) { a.fades = std.f32.max(a.fades,fade_time(l,l.book.buses[at].props)) }
+    }
+    if a.fades == 0.0 {
+        a.fades = PLAIN_FADE
+        a.plain = true
+    }
+}
+
+/// Play a block of an event into the desk. `into` is what the sound goes through after the event. False when it's over.
+fn play_act(l:SoundLibrary,mut d:SoundDesk,mut a:SoundAct,ear:Ear,into:Flow,deep:u64) -> bool needs { std.sys.Fs } {
+    if deep > DEEPEST { return false }
+    let dt = MIX_BLOCK.to_f32()/MIX_RATE.to_f32()
+    let b = if a.place is .Some(at) { forest.rules.bearing(ear.at,ear.right,at) } else { forest.rules.Bearing { distance:0.0,side:0.0,degrees:0.0,height:0.0 } }
+    step_values(l,mut a.state,ear,b,dt)
+    let e:view forest.unity.SoundEvent = l.book.events[a.state.event]
+    let more = move_line(l,mut d,mut a,e)
+    let f = into
+    f.place = a.place
+    if a.plain { f.dB += 20.0*std.f32.log10(std.f32.max(1.0-a.state.since/PLAIN_FADE,0.0001)) }
+    f.cut = f.cut || a.state.since >= 0.0 && a.state.since >= a.fades
+    if forest.unity.seat_of(l.book,e.master,.Bus) is .Some(at) { through_bus(l,a.state,mut f,at,b) }
+    let i:u64 = 0
+    while i < a.runs.len() {
+        if play_run(l,mut d,a.state,mut a.runs[i],ear,f,b,deep) { i += 1 } else { let _ = try a.runs.swap_remove(i) }
+    }
+    a.state.age += dt
+    if a.state.since >= 0.0 { a.state.since += dt }
+    !f.cut && (more || a.runs.len() > 0)
+}
+
+/// Move the timeline on by a block and start and stop what lies on it. False when nothing more can start by itself.
+fn move_line(l:SoundLibrary,mut d:SoundDesk,mut a:SoundAct,e:forest.unity.SoundEvent) -> bool {
+    let .Some(at) = forest.unity.seat_of(l.book,e.line,.Line) else { return false }
+    let line:view forest.unity.SoundLine = l.book.lines[at]
+    let from = a.cursor
+    let to = from+MIX_BLOCK
+    let jumped = false
+    let base = from // where this block's stretch of the timeline begins
+    a.held = false
+    if a.state.since < 0.0 {
+        for h in line.holds { if h >= from && h < to {
+            to = h
+            a.held = true
+        } }
+        for k in 0..line.jumps.len() {
+            let j:view forest.unity.LineJump = line.jumps[k]
+            if !(j.from < to && j.to >= from) || !may_jump(a.state,j,d.rolls+k) { continue }
+            for m in line.marks { if m.0 == j.mark {
+                to = m.1+(to-std.num.max(std.num.min(j.to,to),from))
+                base = m.1
+                jumped = true
+            } }
+            if jumped { break }
+        }
+    }
+    a.cursor = to
+    a.state.cursor = to.to_f32()/MIX_RATE.to_f32()
+    let last:u64 = 0
+    // A way back or a stop that lies ahead keeps the event going, sound or none.
+    for j in line.jumps { last = std.num.max(last,j.from+1) }
+    for h in line.holds { last = std.num.max(last,h+1) }
+    let slot:u64 = 0
+    for box in line.boxes {
+        let end = box.from+box.size
+        last = std.num.max(last,end)
+        let now = box.from < to && end > base
+        // After a jump a sound that isn't tied starts once more, and the one before plays out.
+        let again = jumped && now
+        turn_slot(l,mut d,mut a,slot,box.player,now,again,if base > box.from { base-box.from } else { 0 },box.tied)
+        slot += 1
+    }
+    let live = false
+    for n in e.sheets {
+        let .Some(s) = forest.unity.seat_of(l.book,n,.Sheet) else { continue }
+        let sheet:view forest.unity.SoundSheet = l.book.sheets[s]
+        let v = value_of(a.state,sheet.param) ?? 0.0
+        for box in sheet.boxes {
+            turn_slot(l,mut d,mut a,slot,box.0,v >= box.1 && v <= box.1+box.2,false,0,false)
+            slot += 1
+            live = live || line.boxes.is_empty()
+        }
+    }
+    (a.held || live) && !a.once || !a.held && a.cursor < last
+}
+
+fn may_jump(s:EventState,j:forest.unity.LineJump,roll:u64) -> bool {
+    for w in j.when {
+        let v = value_of(s,w.0) ?? 0.0
+        if v < w.1 || v > w.2 { return false }
+    }
+    j.chance >= 100.0 || forest.rules.chance(s.seed,roll)*100.0 < j.chance
+}
+
+/// The cursor or a parameter is in a player's stretch, or not. `late` is how far into the stretch it is.
+fn turn_slot(l:SoundLibrary,mut d:SoundDesk,mut a:SoundAct,slot:u64,player:u64,now:bool,again:bool,late:u64,tied:bool) {
+    while a.inside.len() <= slot { a.inside.push(false) }
+    let was = a.inside[slot]
+    a.inside[slot] = now
+    if was && (!now || again) {
+        for i in 0..a.runs.len() {
+            if a.runs[i].slot != slot { continue }
+            let p:view forest.unity.SoundPlayer = l.book.players[a.runs[i].player]
+            // Once begun a sound plays out, unless it would never end or is tied to the timeline.
+            if tied || p.kind == .Scatter || p.kind == .Event || p.loops < 0 { a.runs[i].cut = true }
+        }
+    }
+    if !now || was && !again || a.state.since >= 0.0 { return }
+    if new_run(l,mut d,a.state,player,slot,if tied { late } else { 0 }) is .Some(r) { a.runs.push(r) }
+}
+
+/// Put a player to work, unless chance is against it.
+fn new_run(l:SoundLibrary,mut d:SoundDesk,s:EventState,number:u64,slot:u64,late:u64) -> Option<SoundRun> {
+    let .Some(at) = forest.unity.seat_of(l.book,number,.Player) else { return .None }
+    let p:view forest.unity.SoundPlayer = l.book.players[at]
+    if p.kind == .Code { return .None }
+    d.rolls += 1
+    let seed = d.rolls
+    if p.chance < 100.0 && forest.rules.chance(seed,1)*100.0 >= p.chance { return .None }
+    // In milliseconds: the one sound that has a delay counts from 1200 to 20000.
+    let hold = p.delay[0]+(p.delay[1]-p.delay[0])*forest.rules.chance(seed,2)
+    let r = SoundRun { player:at,slot,seed,loops:p.loops,wait:(std.f32.clamp(hold/1000.0,0.0,3600.0)*MIX_RATE.to_f32()).to_u64(),
+        last:p.parts.len(),voice:SoundVoice { wave:forest.unity.SoundWave { bank:0,sample:0 } } }
+    if p.kind == .Wave {
+        let .Some(w) = forest.unity.seat_of(l.book,p.target,.Wave) else { return .None }
+        r.voice.wave = l.book.waves[w]
+        let .Some(sample) = sample_of(l,r.voice.wave) else { return .None }
+        if sample.frames == 0 { return .None }
+        // Random places are a share of a hundred, all else of ten thousand.
+        let skip = p.skip/10000.0+(skip_of(l,s,seed,p)-p.skip)/100.0
+        let start = (std.f32.clamp(skip,0.0,0.9999)*sample.frames.to_f32()).to_u64()+late*sample.rate/MIX_RATE
+        if start >= sample.frames && p.loops == 0 { return .None }
+        r.voice.pos = start%sample.frames
+    }
+    if p.kind == .Event {
+        let .Some(event) = forest.unity.seat_of(l.book,p.target,.Event) else { return .None }
+        r.acts.push(new_act(l,mut d,event,.None,[]))
+    }
+    .Some(r)
+}
+
+// A curve over this one already gives ten thousandths; bring it to hundredths like the random ones.
+fn skip_of(l:SoundLibrary,s:EventState,seed:u64,p:forest.unity.SoundPlayer) -> f32 {
+    let v = prop_now(l,s,seed,p.props,PROP_SKIP,p.skip)
+    for x in p.props { if x.id == PROP_SKIP && x.controls.len() > 0 { return p.skip+(v-p.skip)/100.0 } }
+    v
+}
+
+/// Play a block of a player. False when it has finished.
+fn play_run(l:SoundLibrary,mut d:SoundDesk,s:EventState,mut r:SoundRun,ear:Ear,into:Flow,b:forest.rules.Bearing,deep:u64) -> bool needs { std.sys.Fs } {
+    if deep > DEEPEST { return false }
+    if r.wait >= MIX_BLOCK {
+        r.wait -= MIX_BLOCK
+        return !into.cut && !r.cut
+    }
+    let p:view forest.unity.SoundPlayer = l.book.players[r.player]
+    let f = into
+    f.cut = f.cut || r.cut
+    f.dB += prop_now(l,s,r.seed,p.props,PROP_VOLUME,p.volume)
+    f.pitch += prop_now(l,s,r.seed,p.props,PROP_PITCH,p.pitch)
+    let share = prop_now(l,s,r.seed,p.props,PROP_SHARE,1.0)
+    if share < 1.0 { f.dB += if share > 0.0001 { 20.0*std.f32.log10(share) } else { -80.0 } }
+    through_buses(l,s,mut f,p.bus,l.book.events[s.event].master,b)
+    let more = match p.kind {
+        .Wave => play_wave(l,mut d,mut r,f)
+        .Many => play_choice(l,mut d,s,mut r,p,ear,f,b,deep)
+        .Event => play_inner(l,mut d,s,mut r,p,ear,f,deep)
+        .Scatter => play_scatter(l,mut d,s,mut r,p,ear,f,b,deep)
+        .Code => false
+    }
+    more && !f.cut
+}
+
+fn play_wave(l:SoundLibrary,mut d:SoundDesk,mut r:SoundRun,f:Flow) -> bool needs { std.sys.Fs } {
+    let .Some(s) = sample_of(l,r.voice.wave) else { return false }
+    let gain = if f.cut { 0.0 } else { std.f32.min(forest.rules.loudness(f.dB),8.0) }
+    let ears = forest.rules.ears(f.side,f.extent,f.flat,s.channels == 2)
+    for k in 0..4 { ears[k] *= gain }
+    let before = r.voice.pos
+    let ended = mix_voice(l,mut d,mut r.voice,SoundAim { ears,rate:forest.rules.pitch_rate(f.pitch),low:f.low,high:f.high,shy:f.place.is_some() },r.loops != 0)
+    if r.loops > 0 && r.voice.pos < before { r.loops -= 1 }
+    !ended
+}
+
+fn weights_of(p:forest.unity.SoundPlayer) -> Vec<f32> {
+    let out:Vec<f32> = []
+    for x in p.parts { out.push(x.1) }
+    out
+}
+
+fn play_choice(l:SoundLibrary,mut d:SoundDesk,s:EventState,mut r:SoundRun,p:forest.unity.SoundPlayer,ear:Ear,f:Flow,b:forest.rules.Bearing,deep:u64) -> bool needs { std.sys.Fs } {
+    if r.runs.is_empty() {
+        if p.parts.is_empty() || r.count > 0 && r.loops == 0 { return false }
+        if r.count > 0 && r.loops > 0 { r.loops -= 1 }
+        r.count += 1
+        r.last = forest.rules.next_part(p.choice,weights_of(p),r.last,forest.rules.chance(r.seed,r.count+100))
+        if new_run(l,mut d,s,p.parts[r.last].0,0,0) is .Some(one) { r.runs.push(one) }
+    }
+    if r.runs.len() > 0 && !play_run(l,mut d,s,mut r.runs[0],ear,f,b,deep+1) { r.runs.clear() }
+    r.runs.len() > 0 || r.loops != 0
+}
+
+fn play_inner(l:SoundLibrary,mut d:SoundDesk,s:EventState,mut r:SoundRun,p:forest.unity.SoundPlayer,ear:Ear,f:Flow,deep:u64) -> bool needs { std.sys.Fs } {
+    if r.acts.is_empty() { return false }
+    // Values that the outer event hands on, each to the parameter with its number.
+    for x in p.starts {
+        for i in 0..r.acts[0].state.who.len() {
+            if r.acts[0].state.who[i] == x.1 { ask_value(mut r.acts[0].state,i,prop_now(l,s,r.seed,p.props,x.0,x.2)) }
+        }
+    }
+    r.acts[0].place = f.place
+    if s.since >= 0.0 { end_act(l,mut r.acts[0],true) }
+    if play_act(l,mut d,mut r.acts[0],ear,f,deep+1) { return true }
+    if r.loops == 0 { return false }
+    if r.loops > 0 { r.loops -= 1 }
+    let event = r.acts[0].state.event
+    r.acts[0] = new_act(l,mut d,event,.None,[])
+    true
+}
+
+fn play_scatter(l:SoundLibrary,mut d:SoundDesk,s:EventState,mut r:SoundRun,p:forest.unity.SoundPlayer,ear:Ear,f:Flow,b:forest.rules.Bearing,deep:u64) -> bool needs { std.sys.Fs } {
+    if r.count == 0 { r.count = 1+scatter_wait(r,p) } // the first comes after a wait as well
+    if r.count <= MIX_BLOCK {
+        r.count = 1+scatter_wait(r,p)
+        r.last += 1
+        if r.runs.len() < p.most && p.parts.len() > 0 && s.since < 0.0 {
+            let pick = forest.rules.next_part(1,weights_of(p),p.parts.len(),forest.rules.chance(r.seed,r.last+5000))
+            if new_run(l,mut d,s,p.parts[pick].0,0,0) is .Some(one) { r.runs.push(one) }
+        }
+    } else { r.count -= MIX_BLOCK }
+    let i:u64 = 0
+    while i < r.runs.len() {
+        let g = f
+        // Each lies somewhere round the event, which only its direction shows here.
+        if l.book.players[r.runs[i].player].apart > 0.0 {
+            g.side = forest.rules.chance(r.runs[i].seed,PROP_AZIMUTH)*2.0-1.0
+            g.flat = std.f32.min(g.flat,0.3)
+            g.extent = std.f32.min(g.extent,90.0)
+        }
+        if play_run(l,mut d,s,mut r.runs[i],ear,g,b,deep+1) { i += 1 } else { let _ = try r.runs.swap_remove(i) }
+    }
+    true
+}
+
+/// Frames until a scatter's next sound.
+fn scatter_wait(r:SoundRun,p:forest.unity.SoundPlayer) -> u64 {
+    let t = p.wait[0]+(p.wait[1]-p.wait[0])*forest.rules.chance(r.seed,r.last+1000)
+    (std.f32.clamp(t,0.0,3600.0)*MIX_RATE.to_f32()).to_u64()
+}

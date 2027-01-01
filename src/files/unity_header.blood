@@ -1,0 +1,76 @@
+namespace forest.unity
+
+@derive(Copy, Eq)
+pub struct Header {
+    pub version: u32
+    pub header_size: u64
+    pub metadata_size: u64
+    pub file_size: u64
+    pub data_offset: u64
+    pub big_endian: bool
+}
+
+/// Supply the leading bytes and the independently measured length of one
+/// serialized file. All header integers are big endian, including version 22.
+pub fn read_header(prefix: [u8], length: u64) -> Option<Header> {
+    if prefix.len() < 20 || prefix.len() > length { return .None }
+    let version = std.bytes.load_u32_be(prefix, 8)
+    if version < 9 || version > 22 || prefix[16] > 1 { return .None }
+    let wide = version == 22
+    let header_size: u64 = if wide { 48 } else { 20 }
+    if prefix.len() < header_size { return .None }
+    let metadata_size = std.bytes.load_u32_be(prefix, if wide { 20 } else { 0 }).to_u64()
+    let file_size = if wide { std.bytes.load_u64_be(prefix, 24) } else { std.bytes.load_u32_be(prefix, 4).to_u64() }
+    let data_offset = if wide { std.bytes.load_u64_be(prefix, 32) } else { std.bytes.load_u32_be(prefix, 12).to_u64() }
+    if file_size != length || file_size > 0x7fffffffffffffff { return .None }
+    if data_offset < header_size || data_offset > file_size { return .None }
+    if metadata_size == 0 || metadata_size > data_offset - header_size { return .None }
+    .Some(Header { version, header_size, metadata_size, file_size, data_offset, big_endian: prefix[16] == 1 })
+}
+
+test "serialized header accepts narrow formats and metadata padding" {
+    let bytes: [u8; 20] = [0,0,0,8, 0,0,1,0, 0,0,0,9, 0,0,0,32, 1,0,0,0]
+    for v in 9..22 {
+        bytes[11] = v.to_u8()
+        assert read_header(bytes, 256) == .Some(Header {
+            version: v.to_u32(), header_size: 20, metadata_size: 8,
+            file_size: 256, data_offset: 32, big_endian: true
+        })
+    }
+}
+
+test "serialized header wide sizes override legacy fields" {
+    let bytes: [u8; 48] = [0; 48]
+    bytes[11] = 22
+    bytes[23] = 16
+    bytes[27] = 1
+    bytes[31] = 32
+    bytes[35] = 1
+    assert read_header(bytes, 4294967328) == .Some(Header {
+        version: 22, header_size: 48, metadata_size: 16,
+        file_size: 4294967328, data_offset: 4294967296, big_endian: false
+    })
+    for n in 0..48 { assert read_header(bytes[0..n], 4294967328) is .None }
+    bytes[24] = 128
+    assert read_header(bytes, 0x8000000100000020) is .None
+}
+
+test "serialized header rejects malformed regions and unsupported versions" {
+    let bytes: [u8; 20] = [0,0,0,8, 0,0,0,32, 0,0,0,21, 0,0,0,28, 0,0,0,0]
+    assert read_header(bytes, 31) is .None
+    assert read_header(bytes, 33) is .None
+    bytes[15] = 19
+    assert read_header(bytes, 32) is .None
+    bytes[15] = 27
+    assert read_header(bytes, 32) is .None
+    bytes[15] = 33
+    assert read_header(bytes, 32) is .None
+    bytes[15] = 28
+    bytes[16] = 2
+    assert read_header(bytes, 32) is .None
+    bytes[16] = 0
+    bytes[11] = 8
+    assert read_header(bytes, 32) is .None
+    bytes[11] = 23
+    assert read_header(bytes, 32) is .None
+}

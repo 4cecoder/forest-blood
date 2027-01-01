@@ -1,0 +1,174 @@
+namespace forest.host
+
+// The loose things in the wreck come to rest. The original leaves trays, boxes and the food cart in the air, and lets
+// physics drop them while the screen is still dark. Here each is a box that falls on its own, once, while loading. The
+// world under it is taken as heights below its corners, so it lands, tips and lies flat, but is never pushed sideways.
+
+/// A box that falls: what is drawn of it, and its size about its object's place.
+struct Loose { things:Vec<u64>, at:be.core.Float4x4, half:be.core.Vec3, middle:be.core.Vec3 }
+
+const FALL_STEP:f32 = 0.016666667
+/// Steps until everything lies still, and how hard the world is pushed back at each.
+const FALL_STEPS:u64 = 240
+const FALL_ROUNDS:u64 = 4
+const FALL_FRICTION:f32 = 0.6 // Unity's own, as the boxes have no material
+const FALL_CALM:f32 = 0.98
+const FALL_FAR:f32 = 40.0
+
+/// A box in the middle of its fall.
+struct Falling { at:be.core.Vec3, turn:be.core.Quat, half:be.core.Vec3, speed:be.core.Vec3 = be.core.Vec3.ZERO, spin:be.core.Vec3 = be.core.Vec3.ZERO }
+
+fn box_corner(f:Falling,k:u64) -> be.core.Vec3 {
+    f.turn.rotate(be.core.Vec3.new(if k & 1 == 0 { -f.half.x } else { f.half.x },if k & 2 == 0 { -f.half.y } else { f.half.y },if k & 4 == 0 { -f.half.z } else { f.half.z }))
+}
+
+fn turned(q:be.core.Quat,by:be.core.Vec3) -> be.core.Quat {
+    let d = be.core.Quat.new(by.x*0.5,by.y*0.5,by.z*0.5,0.0).mul(q)
+    be.core.Quat.new(q.x+d.x,q.y+d.y,q.z+d.z,q.w+d.w).normalize()
+}
+
+// A turning push is easier or harder about each of the box's own axes. For one kilogram.
+fn eased(f:Falling,v:be.core.Vec3) -> be.core.Vec3 {
+    let q = f.turn.conjugate().rotate(v)
+    let h = f.half.mul(f.half)
+    f.turn.rotate(be.core.Vec3.new(q.x*3.0/(h.y+h.z),q.y*3.0/(h.x+h.z),q.z*3.0/(h.x+h.y)))
+}
+
+// Move the point `arm` from the middle by `by`, turning and shifting the box as a push there would.
+fn nudge(mut f:Falling,arm:be.core.Vec3,by:be.core.Vec3) {
+    let far = by.length()
+    if far < 0.000001 { return }
+    let n = by.scale(1.0/far)
+    let r = arm.cross(n)
+    let push = n.scale(far/(1.0+r.dot(eased(f,r))))
+    f.at = f.at.add(push)
+    f.turn = turned(f.turn,eased(f,arm.cross(push)))
+}
+
+/// Let a box fall until it lies still. `under` gives the height of what is below a place.
+fn let_fall(mut f:Falling,gravity:f32,under:be.core.Vec3 -> f32) {
+    for _ in 0..FALL_STEPS {
+        let (was,lay) = (f.at,f.turn)
+        f.speed.y += gravity*FALL_STEP
+        f.at = f.at.add(f.speed.scale(FALL_STEP))
+        f.turn = turned(f.turn,f.spin.scale(FALL_STEP))
+        for _ in 0..FALL_ROUNDS {
+            for k in 0..8 {
+                let arm = box_corner(f,k)
+                let p = f.at.add(arm)
+                // Look from the middle's height: a corner in the floor still finds the floor.
+                let deep = under(be.core.Vec3.new(p.x,be.core.max(p.y,f.at.y),p.z))-p.y
+                if deep <= 0.0 { continue }
+                nudge(mut f,arm,be.core.Vec3.new(0.0,deep,0.0))
+                let now = f.at.add(box_corner(f,k))
+                let slid = was.add(lay.rotate(f.turn.conjugate().rotate(box_corner(f,k)))).sub(now)
+                let side = be.core.Vec3.new(slid.x,0.0,slid.z)
+                let far = side.length()
+                if far > 0.000001 { nudge(mut f,box_corner(f,k),side.scale(be.core.min(1.0,FALL_FRICTION*deep/far))) }
+            }
+        }
+        f.speed = f.at.sub(was).scale(FALL_CALM/FALL_STEP)
+        let d = f.turn.mul(lay.conjugate())
+        f.spin = be.core.Vec3.new(d.x,d.y,d.z).scale((if d.w < 0.0 { -2.0 } else { 2.0 })*FALL_CALM/FALL_STEP)
+    }
+}
+
+// Whether a ball could be under something of this reach at `p`.
+fn beneath(p:be.core.Vec3,reach:f32,c:be.core.Vec3,r:f32) -> bool {
+    be.core.Vec3.new(c.x-p.x,0.0,c.z-p.z).length() < r+reach && c.y-r < p.y+reach && c.y+r > p.y-FALL_FAR
+}
+
+// What of the session's solids is near enough to catch the box.
+fn around(s:Session,p:be.core.Vec3,reach:f32) -> Session {
+    let near = Session { g:Gallery { shapes:[],items:[],surfaces:[],hidden:0,unresolved:0,focus:0,filters:0 },eye:s.eye,selected:0,solids:CollisionWorld { boxes:[],spheres:[] } }
+    for b in s.solids.boxes { if beneath(p,reach,b.center,b.half.length()) { near.solids.boxes.push(b) } }
+    for b in s.solids.spheres { if beneath(p,reach,b.center,b.radius) { near.solids.spheres.push(b) } }
+    for c in s.solids.capsules { if beneath(p,reach,c.center,c.half+c.radius) { near.solids.capsules.push(c) } }
+    near
+}
+
+fn height_below(o:Outdoors,s:Session,near:Session,walls:Vec<u64>,p:be.core.Vec3) -> f32 {
+    let from = p.add(be.core.Vec3.new(0.0,CAMERA_RADIUS,0.0))
+    let to = be.core.Vec3.new(p.x,p.y-FALL_FAR,p.z)
+    let y = be.core.max(ground_height(o.land,p.x,p.z) ?? to.y,move_camera(near.solids,from,to).y-CAMERA_RADIUS)
+    if wreck_floor(o,p) is .Some(h) && h <= p.y+1.0 { y = be.core.max(y,h) }
+    let delta = to.sub(from)
+    let hit:f32 = 1.0
+    let tested:u64 = 0
+    for k in walls { let w = s.g.surfaces[k]; hit = shape_hit(s.g.shapes[w.mesh],w.matrix,from,delta,hit,mut tested) }
+    if hit < 1.0 { y = be.core.max(y,from.y+delta.y*hit-CAMERA_RADIUS) }
+    y
+}
+
+/// Bring the wreck's loose things to rest. Call it once, after `make_solid`.
+pub fn settle(mut o:Outdoors,s:Session) {
+    for k in 0..o.loose.len() {
+        let l = o.loose[k]
+        let axes = [l.at.rotate(be.core.Vec3.new(1.0,0.0,0.0)),l.at.rotate(be.core.Vec3.new(0.0,1.0,0.0)),l.at.rotate(be.core.Vec3.new(0.0,0.0,1.0))]
+        let half = be.core.Vec3.new(l.half.x*axes[0].length(),l.half.y*axes[1].length(),l.half.z*axes[2].length())
+        if be.core.min(half.x,be.core.min(half.y,half.z)) < 0.0001 { continue }
+        let (x,y) = (unit(axes[0]),unit(axes[1]))
+        let start = Falling { at:l.at.transform(l.middle),turn:be.core.Quat.look_rotation(x.cross(y),y),half }
+        let near = around(s,start.at,half.length()+2.0)
+        let walls:Vec<u64> = []
+        for i in 0..s.g.surfaces.len() {
+            let b = s.g.surfaces[i].bound
+            if beneath(start.at,half.length()+2.0,b.center,b.radius) { walls.push(i) }
+        }
+        let f = Falling { at:start.at,turn:start.turn,half }
+        {
+            let out:view Outdoors = o
+            let_fall(mut f,s.gravity.y,|p| height_below(out,s,near,walls,p))
+        }
+        let one = be.core.Vec3.splat(1.0)
+        let by = be.core.Float4x4.trs_quat(f.at,f.turn,one).mul(be.core.Float4x4.trs_quat(start.at,start.turn,one).inverse())
+        for i in o.loose[k].things {
+            o.things[i].at = by.mul(o.things[i].at)
+            o.things[i].middle = o.things[i].at.transform(be.core.Vec3.ZERO)
+        }
+        for i in 0..o.props.spots.len() {
+            let ours = false
+            for t in o.props.spots[i].shows { if o.loose[k].things.contains(t) { ours = true } }
+            if ours { o.props.spots[i].at = by.transform(o.props.spots[i].at) }
+        }
+    }
+    o.loose = []
+}
+
+// The falling boxes at and under `all`, which are drawn already.
+fn find_loose(s:Stock,mut w:Work,from:u64,c:Cast,all:[u64]) fails { std.Malformed } {
+    let falls = forest.unity.falling(s.crates[from].bytes)?
+    let boxes = forest.unity.primitive_colliders(s.crates[from].bytes)?
+    for i in all {
+        let owner = c.scene.transforms[i].owner.path
+        if !c.live[i] || !falls.contains(owner) { continue }
+        for b in boxes {
+            if b.owner.path != owner || b.trigger || !b.enabled || b.size.len() != 3 { continue }
+            w.out.loose.push(Loose { things:shown_under(w.placed,from,c,i),at:c.matrices[i],half:xyz(b.size).scale(0.5),middle:xyz(b.center) })
+            break
+        }
+    }
+}
+
+priv fn tilt_of(f:Falling) -> f32 { be.core.max(be.core.abs(f.turn.up().y),be.core.max(be.core.abs(f.turn.right().y),be.core.abs(f.turn.forward().y))) }
+
+test "a box dropped askew ends flat on the floor" {
+    let f = Falling { at:be.core.Vec3.new(0.0,3.0,0.0),turn:be.core.Quat.axis_angle(be.core.Vec3.new(0.6,0.0,0.8),0.5),half:be.core.Vec3.new(0.5,0.1,0.3) }
+    let_fall(mut f,-9.81,|_p| 1.0)
+    assert be.core.abs(f.at.y-1.1) < 0.02 && tilt_of(f) > 0.999
+    assert be.core.abs(f.at.x) < 0.3 && be.core.abs(f.at.z) < 0.3 && f.speed.length() < 0.05
+}
+
+test "on a slope it lies along the slope and stays there" {
+    let f = Falling { at:be.core.Vec3.new(0.0,1.0,0.0),turn:be.core.Quat.new(0.0,0.0,0.0,1.0),half:be.core.Vec3.new(0.5,0.1,0.5) }
+    let_fall(mut f,-9.81,|p| p.x*0.2)
+    let up = f.turn.up()
+    assert be.core.abs(up.x+0.196) < 0.02 && be.core.abs(up.y-0.98) < 0.01
+    assert be.core.abs(f.at.x) < 0.25 && f.speed.length() < 0.1
+}
+
+test "a box that hangs more than half over an edge tips off it" {
+    let f = Falling { at:be.core.Vec3.new(0.2,1.2,0.0),turn:be.core.Quat.new(0.0,0.0,0.0,1.0),half:be.core.Vec3.new(0.5,0.1,0.3) }
+    let_fall(mut f,-9.81,|p| if p.x < 0.0 && p.y > 0.9 { 1.0 } else { 0.0 })
+    assert f.at.y < 0.8
+}

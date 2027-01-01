@@ -1,0 +1,154 @@
+namespace forest.rules
+
+// Cold and frost, heat and water. From `PlayerStats.Update`, `Life` and FrostDamageSettings. Where the original has things
+// tell the player that heat or water begins and ends, here they say so each step for as long as it lasts.
+
+@derive(Copy, Eq, std.Json)
+pub struct Chill {
+    cold:bool = false,
+    /// Ice at the edges of the view, 0 to about a half.
+    frost:f32 = 0.0,
+    /// How long the player has stood still in the frost, and whether the last blow of frost is still melting.
+    numb:f32 = 0.0, melting:bool = false,
+    /// Seconds in the sun.
+    sun:f32 = 0.0,
+    /// Seconds for which a fire, a house and the lighter still count, and feet, a swimmer and a diver are still wet.
+    fire:f32 = 0.0, home:f32 = 0.0, feet:f32 = 0.0, swim:f32 = 0.0, dive:f32 = 0.0,
+    /// Seconds in a cave's water, and whether this wetting has had its chance to chill.
+    soak:f32 = 0.0, tried:bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Heat { Fire, Home }
+@derive(Copy, Eq)
+pub enum Depth { Feet, Swimming, Under }
+
+/// How long what `warm_by` and `get_wet` say goes on counting, so that a slow frame doesn't interrupt it.
+const LINGERS:f32 = 0.25
+const FROST_MOST:f32 = 0.49
+const FROST_SECONDS:f32 = 8.0
+
+/// Call each step while the player stands by a fire or in a heated home.
+pub fn warm_by(mut v:Vitals,heat:Heat) {
+    match heat { .Fire => { v.chill.fire = LINGERS }, .Home => { v.chill.home = LINGERS } }
+    v.chill.cold = false
+}
+
+/// Call each step while the player is in water.
+pub fn get_wet(mut v:Vitals,depth:Depth) {
+    v.chill.feet = LINGERS
+    if depth != .Feet { v.chill.swim = LINGERS }
+    if depth == .Under { v.chill.dive = LINGERS; wash(mut v) }
+}
+
+pub fn warm(v:Vitals) -> bool { v.chill.sun >= 10.0 || v.chill.fire > 0.0 || v.chill.home > 0.0 || v.harm.burning > 0.0 || warm_suited(v) }
+pub fn freezing(v:Vitals) -> bool { v.chill.cold && !warm(v) }
+
+/// What the page about the player calls cold, 0 to 1.
+pub fn frost_share(v:Vitals) -> f32 { be.core.saturate(v.chill.frost*2.0) }
+
+fn catch_cold(mut v:Vitals) {
+    if v.chill.cold || v.mode is .Creative { return }
+    v.chill.cold = true
+    tell(mut v,NEWS_COLD)
+}
+
+fn feel_cold(mut v:Vitals,a:Around,dt:f32) {
+    let c = v.chill
+    c.fire = std.num.max(c.fire-dt,0.0)
+    c.home = std.num.max(c.home-dt,0.0)
+    c.feet = std.num.max(c.feet-dt,0.0)
+    c.swim = std.num.max(c.swim-dt,0.0)
+    c.dive = std.num.max(c.dive-dt,0.0)
+    c.soak = if c.swim > 0.0 && a.cave { c.soak+dt } else { 0.0 }
+    v.chill = c
+    // The day outside drives the cold away at once.
+    if !is_dark(a.time) && !a.cave && !a.snow { v.chill.cold = false }
+    if a.snow && !a.cave && !warm(v) { catch_cold(mut v) }
+    if c.feet <= 0.0 { v.chill.tried = false }
+    else if !v.chill.tried && is_dark(a.time) && !a.cave && !warm(v) { v.chill.tried = true; if roll(mut v,1.0) < 0.3 { catch_cold(mut v) } }
+    if c.soak > 12.0 && !warm(v) { catch_cold(mut v) }
+    let t = toll(v.mode)
+    let armor = cold_armor(v)
+    if !freezing(v) {
+        v.chill.numb = 0.0
+        v.chill.melting = false
+        v.chill.frost = std.num.max(v.chill.frost-0.01*dt*(1.0+armor)*t.thaw,0.0)
+        return
+    }
+    if v.chill.melting {
+        v.chill.frost -= 0.016*dt
+        if v.chill.frost <= 0.492 { v.chill.melting = false }
+    } else if v.chill.frost < FROST_MOST { v.chill.frost = std.num.min(v.chill.frost+0.01*dt*(1.0-std.num.min(armor,1.0))*t.frost,FROST_MOST) }
+    if v.chill.frost < FROST_MOST || !a.still || v.harm.burning > 0.0 { v.chill.numb = 0.0; return }
+    v.chill.numb += dt*(1.0-std.num.min(armor,1.0))
+    if v.chill.numb < FROST_SECONDS { return }
+    v.chill.numb = 0.0
+    // Only one time in fifteen does it bite.
+    if roll(mut v,15.0) >= 1.0 { return }
+    v.chill.frost = 0.506
+    v.chill.melting = true
+    hurt(mut v,be.core.floor(5.0*t.frostbite),.Frost)
+}
+
+// Once a second: rain by night chills, and ten seconds of a dry day warm.
+fn feel_weather(mut v:Vitals,a:Around) {
+    if a.rain && is_dark(a.time) && !a.cave && !warm(v) { catch_cold(mut v) }
+    v.chill.sun = if !is_dark(a.time) && !a.rain && !a.cave && !a.snow { std.num.min(v.chill.sun+1.0,10.0) } else { 0.0 }
+}
+
+test "rain by night chills, frost grows while it's cold, and a fire melts it" {
+    let v = Vitals {}
+    let night = Around { time:180.0,rain:true }
+    time_passes(mut v,night,2)
+    assert v.chill.cold && freezing(v) && take_news(mut v) & NEWS_COLD != 0
+    time_passes(mut v,night,20)
+    assert about_same(v.chill.frost,0.21,0.02) && about_same(frost_share(v),0.42,0.04)
+    for _ in 0..600 { warm_by(mut v,.Fire); live(mut v,night,1.0/60.0) }
+    assert !v.chill.cold && about_same(v.chill.frost,0.11,0.02)
+    let cave = Vitals {}
+    time_passes(mut cave,Around { time:180.0,rain:true,cave:true },5)
+    assert !cave.chill.cold
+}
+
+test "frost bites those who stand still in it, now and then, and harder in the hard modes" {
+    let hits:f32 = 0.0
+    let v = Vitals { chill:Chill { cold:true,frost:0.49 },luck:3 }
+    for _ in 0..8*60*4 { let was = v.health; feel_cold(mut v,Around { time:180.0 },0.25); v.health = 100.0; if was != v.health { hits += 1.0 }; if v.harm.blood > 0.0 { hits += 1.0; v.harm.blood = 0.0 } }
+    assert hits >= 1.0 && hits < 14.0
+    let m = Vitals { chill:Chill { cold:true,frost:0.49 },luck:3 }
+    for _ in 0..8*60*4 { feel_cold(mut m,Around { time:180.0,still:false },0.25) }
+    assert m.health == 100.0
+    let warm = Vitals { chill:Chill { cold:true } }
+    wear(mut warm,.Warm)
+    time_passes(mut warm,Around { time:180.0,rain:true },60)
+    assert warm.chill.frost == 0.0 && !freezing(warm)
+}
+
+test "wading by night chills three times in ten, swimming a cave's water always, and day ends it" {
+    let cold:u64 = 0
+    for k in 0..1000 {
+        let v = Vitals { luck:k }
+        for _ in 0..60 { get_wet(mut v,.Feet); feel_cold(mut v,Around { time:180.0 },1.0/60.0) }
+        if v.chill.cold { cold += 1 }
+    }
+    assert cold > 250 && cold < 350
+    let v = Vitals {}
+    let cave = Around { time:10.0,cave:true }
+    for _ in 0..600 { get_wet(mut v,.Swimming); feel_cold(mut v,cave,1.0/60.0) }
+    assert !v.chill.cold
+    for _ in 0..180 { get_wet(mut v,.Swimming); feel_cold(mut v,cave,1.0/60.0) }
+    assert v.chill.cold
+    feel_cold(mut v,Around { time:10.0 },0.1)
+    assert !v.chill.cold
+}
+
+test "a dive washes blood away and wading doesn't" {
+    let v = Vitals { harm:Harm { bloody:true,red:true,burning:5.0 } }
+    get_wet(mut v,.Feet)
+    assert v.harm.bloody
+    get_wet(mut v,.Under)
+    assert !v.harm.bloody && !v.harm.red && v.harm.burning == 0.0
+    burn(mut v)
+    assert v.harm.burning == 0.0
+}

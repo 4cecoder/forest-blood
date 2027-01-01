@@ -1,0 +1,7 @@
+Package {
+    name: "inspector"
+    src: "."
+    entry: "inspector.main"
+    deps: [Dep { name: "forest.rules", source: .Path { path: "../rules" } }, Dep { name: "forest.unity", source: .Path { path: "../src" } }, Dep { name: "be.core" }, Dep { name: "be.raster" }, Dep { name: "forest.host", source: .Path { path: "../runtime" }, caps: [.Fs,.Stdio,.Clock] }]
+    caps: [.Clock, .Fs, .Env, .Stdio]
+}

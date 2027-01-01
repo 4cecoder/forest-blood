@@ -1,0 +1,37 @@
+namespace forest.rules
+
+// What each game mode asks of the body: the original's `SurvivalSettings`, whose values are in its GameSettings. Peaceful
+// and Creative keep the ratios of Normal; Peaceful only takes the enemies away, and Creative takes every need away.
+
+@derive(Copy, Eq, std.Json)
+pub enum Hardship { Normal, Peaceful, Hard, HardSurvival, Creative }
+
+/// Ratios, apart from `mend`, which is points of health a second.
+@derive(Copy)
+pub struct Toll {
+    poison:f32 = 1.0, dirty_water:f32 = 1.0, dirty_quench:f32 = 0.5, frost:f32 = 1.0, thaw:f32 = 1.0, frostbite:f32 = 1.0, fire:f32 = 1.0, mend:f32 = 2.0,
+    /// What a meal gives, and what a limb gives.
+    meal:[f32;3] = [1.0,1.0,1.0], limb:[f32;3] = [1.0,1.0,1.0],
+    stealth:f32 = 1.0, thirst:f32 = 1.0, parch:f32 = 1.0, quench:f32 = 1.0, dry:f32 = 1.0, lungs:f32 = 1.0, infect:f32 = 1.0, weaken:f32 = 1.0,
+    bad_food:f32 = 1.0, dried:f32 = 1.0
+}
+
+/// Where a meal's ratios are in `Toll.meal` and `Toll.limb`.
+const FILLS:u64 = 0
+const WAKES:u64 = 1
+const HEALS:u64 = 2
+
+pub fn toll(h:Hardship) -> Toll {
+    match h {
+        .Hard => Toll { dirty_water:20.0,dirty_quench:0.25,frost:3.0,thaw:0.5,frostbite:3.0,fire:2.0,mend:0.5 },
+        .HardSurvival => Toll { poison:15.0,dirty_water:20.0,dirty_quench:0.25,frost:5.0,thaw:0.2,frostbite:5.0,fire:5.0,mend:0.5,
+            meal:[1.0,0.35,0.35],limb:[0.15,0.05,0.35],stealth:0.5,parch:2.5,dry:0.5,infect:2.0,weaken:0.888,bad_food:5.0,dried:4.0 },
+        .Normal | .Peaceful | .Creative => Toll {}
+    }
+}
+
+test "the harder modes mend slowly and hurt more, and only Hard Survival spoils what food gives" {
+    assert toll(.Normal).mend == 2.0 && toll(.Hard).mend == 0.5 && toll(.Peaceful).mend == toll(.Creative).mend
+    assert toll(.Hard).meal == [1.0,1.0,1.0] && toll(.HardSurvival).limb[FILLS] == 0.15
+    assert toll(.HardSurvival).parch == 2.5 && toll(.HardSurvival).frost == 5.0 && toll(.Hard).thaw == 0.5
+}

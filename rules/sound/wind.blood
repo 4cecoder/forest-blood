@@ -1,0 +1,70 @@
+namespace forest.rules
+
+// How hard it blows, from the original's TheForestAtmosphere.UpdateWind: a slow base that wanders, and gusts on top.
+
+@derive(Copy)
+pub struct Wind { base:Swell = Swell {}, gust:Swell = Swell {}, calm:f32 = 0.0, falling:bool = false, rolls:u64 = 0 }
+
+// A value on its way from one to another, and how long it then stays.
+@derive(Copy)
+struct Swell { from:f32 = 0.0, to:f32 = 0.0, age:f32 = 0.0, takes:f32 = 0.0, stays:f32 = 0.0 }
+
+fn swell_now(s:Swell) -> f32 { if s.age >= s.takes { s.to } else { s.from+(s.to-s.from)*s.age/s.takes } }
+
+fn between(mut w:Wind,seed:u64,lo:f32,hi:f32) -> f32 {
+    w.rolls += 1
+    lo+(hi-lo)*chance(seed,w.rolls)
+}
+
+/// `dt` seconds pass. Says how hard it blows from 0 to 1 for a player at height `y`.
+pub fn blow(mut w:Wind,seed:u64,y:f32,dt:f32) -> f32 {
+    let base = w.base
+    base.age += dt
+    if base.age >= base.takes+base.stays {
+        base = Swell { from:swell_now(base),to:between(mut w,seed,0.0,0.4),takes:between(mut w,seed,60.0,120.0),stays:between(mut w,seed,60.0,600.0) }
+    }
+    w.base = base
+    let gust = w.gust
+    gust.age += dt
+    if gust.age >= gust.takes {
+        if w.falling || w.rolls < 4 {
+            w.calm -= dt
+            if w.calm <= 0.0 {
+                let first = w.rolls < 4
+                w.calm = between(mut w,seed,15.0,120.0)
+                if !first {
+                    gust = Swell { from:0.0,to:between(mut w,seed,0.2,0.7),takes:between(mut w,seed,5.0,30.0) }
+                    w.falling = false
+                }
+            }
+        } else {
+            gust = Swell { from:gust.to,to:0.0,takes:between(mut w,seed,5.0,30.0) }
+            w.falling = true
+        }
+    }
+    w.gust = gust
+    // Above 150 it blows up to two and a half times as hard.
+    let high = 1.0+1.5*std.f32.clamp((y-150.0)/150.0,0.0,1.0)
+    std.f32.clamp(swell_now(w.base)*high+swell_now(w.gust),0.0,1.0)
+}
+
+test "wind wanders within its bounds, gusts and calms, and is stronger on high" {
+    let w = Wind {}
+    let high = Wind {}
+    let most:f32 = 0.0
+    let least:f32 = 1.0
+    let last:f32 = 0.0
+    for i in 0..36000 {
+        let v = blow(mut w,5,0.0,0.1)
+        let h = blow(mut high,5,300.0,0.1)
+        assert v >= 0.0 && v <= 1.0 && h >= v
+        // At most 0.7 in five seconds and 0.4 in sixty.
+        assert be.core.abs(v-last) < 0.0155
+        if i > 600 {
+            most = std.f32.max(most,v)
+            least = std.f32.min(least,v)
+        }
+        last = v
+    }
+    assert most > 0.5 && least < 0.25
+}

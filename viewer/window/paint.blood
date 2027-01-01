@@ -1,0 +1,172 @@
+namespace viewer
+
+// Drawing for the menus. Positions are in the original's units: its screen is 912.2 units high, x counts from the left
+// edge, y from the middle upwards.
+
+const TALL:f32 = 912.2
+const WHITE:u32 = 0xffffff
+const GREY:u32 = 0x929292
+const YELLOW:u32 = 0xffc300
+const HOVER:u32 = 0xe3c300
+
+/// A picture, 0xAABBGGRR, top row first.
+struct Art { w:u64 = 0, h:u64 = 0, px:Vec<u32> = [] }
+
+struct Look { regular:Face, medium:Face, light:Face, logo:Art, arrow:Art, groove:Art, filling:Art }
+
+fn crop(a:Art,x:u64,y:u64,w:u64,h:u64) -> Art {
+    if x+w > a.w || y+h > a.h { return Art {} }
+    let out = Art { w,h,px:Vec.with_capacity<u32>(w*h) }
+    for j in y..y+h { for i in x..x+w { out.px.push(a.px[j*a.w+i]) } }
+    out
+}
+
+fn open_look(data:str) -> Option<Look> needs { std.sys.Fs } {
+    let s = forest.host.shelf(data)
+    let fonts = forest.host.shelf_fonts(mut s,"globalgamemanagers.assets",["Montserrat-Regular","Montserrat-Medium","Montserrat-Light"])
+    if fonts.len() != 3 { return .None }
+    let .Some(regular) = open_face(fonts[0].clone()) else { return .None }
+    let .Some(medium) = open_face(fonts[1].clone()) else { return .None }
+    let .Some(light) = open_face(fonts[2].clone()) else { return .None }
+    let menu = "sharedassets1.assets"
+    let icons = store_art(mut s,menu,"77")
+    .Some(Look { groove:crop(icons,456,71,204,16),filling:crop(icons,248,71,204,16),regular,medium,light,logo:store_art(mut s,menu,"71"),arrow:store_art(mut s,menu,"44") })
+}
+
+fn mix(under:u32,over:u32,a:u32) -> u32 {
+    // Alpha 0..255 spread to 0..256, two channels at a time.
+    let k = a+(a >> 7)
+    let even = (((under & 0xff00ff)*(256-k)+(over & 0xff00ff)*k) >> 8) & 0xff00ff
+    let odd = (((under >> 8) & 0xff)*(256-k)+((over >> 8) & 0xff)*k) & 0xff00
+    0xff000000 | even | odd
+}
+
+/// 0xRRGGBB, as the original's colours are written, to the raster's order.
+fn ink(rgb:u32) -> u32 { ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16) }
+
+fn share(v:f32) -> u32 { (be.core.clamp(v,0.0,1.0)*255.0+0.5).to_u32() }
+
+// Average over the area that each new pixel covers, so that small copies stay smooth.
+fn fit(a:Art,w:u64,h:u64) -> Art {
+    if a.px.is_empty() || w == 0 || h == 0 { return Art {} }
+    let out = Art { w,h,px:Vec.with_capacity<u32>(w*h) }
+    for y in 0..h {
+        let y0 = y*a.h/h
+        let y1 = std.num.max((y+1)*a.h/h,y0+1)
+        for x in 0..w {
+            let x0 = x*a.w/w
+            let x1 = std.num.max((x+1)*a.w/w,x0+1)
+            let sum:[u64;4] = [0;4]
+            for j in y0..y1 {
+                for i in x0..x1 {
+                    let c = a.px[j*a.w+i].to_u64()
+                    let alpha = c >> 24
+                    for k in 0..3 { sum[k] += ((c >> (k*8)) & 255)*alpha }
+                    sum[3] += alpha
+                }
+            }
+            let c:u64 = 0
+            if sum[3] > 0 { for k in 0..3 { c |= (sum[k]/sum[3]) << (k*8) } }
+            out.px.push((c | ((sum[3]/((y1-y0)*(x1-x0))) << 24)).to_u32())
+        }
+    }
+    out
+}
+
+fn paste(mut t:be.raster.Target,a:Art,x:i32,y:i32,tint:Option<u32>,alpha:f32) {
+    let fade = share(alpha)
+    for j in 0..a.h.to_i32() {
+        let ty = y+j
+        if ty < 0 || ty >= t.h { continue }
+        for i in 0..a.w.to_i32() {
+            let tx = x+i
+            if tx < 0 || tx >= t.w { continue }
+            let c = a.px[(j*a.w.to_i32()+i).to_u64()]
+            let k = (c >> 24)*fade/255
+            if k == 0 { continue }
+            let at = (ty*t.w+tx).to_u64()
+            t.color[at] = mix(t.color[at],tint ?? c,k)
+        }
+    }
+}
+
+fn shade_rect(mut t:be.raster.Target,x:i32,y:i32,w:i32,h:i32,color:u32,alpha:f32) {
+    let k = share(alpha)
+    for j in std.num.max(y,0)..std.num.min(y+h,t.h) {
+        for i in std.num.max(x,0)..std.num.min(x+w,t.w) {
+            let at = (j*t.w+i).to_u64()
+            t.color[at] = mix(t.color[at],color,k)
+        }
+    }
+}
+
+fn fill_rect(mut t:be.raster.Target,x:i32,y:i32,w:i32,h:i32,color:u32) {
+    for j in std.num.max(y,0)..std.num.min(y+h,t.h) {
+        for i in std.num.max(x,0)..std.num.min(x+w,t.w) { t.color[(j*t.w+i).to_u64()] = color }
+    }
+}
+
+/// Draw capitals centred on `middle`. `size` is in pixels; `x` is the left end.
+fn write_text(mut t:be.raster.Target,mut f:Face,text:str,x:f32,middle:f32,size:f32,color:u32,alpha:f32) {
+    let fade = share(alpha)
+    if fade == 0 || size < 2.0 { return }
+    let base = be.core.floor(middle+size*0.35+0.5).to_i32()
+    let pen = x
+    for c in text.chars() {
+        let key = (c.to_u64() << 20) | (size*16.0+0.5).to_u64()
+        if !f.cache.contains(key) {
+            let made = make_glyph(f,c.to_u64(),size)
+            f.cache.insert(key,made)
+        }
+        let .Some(g) = f.cache.get_view(key) else { continue }
+        let left = be.core.floor(pen+0.5).to_i32()+g.left
+        let top = base+g.top
+        for j in 0..g.h.to_i32() {
+            let ty = top+j
+            if ty < 0 || ty >= t.h { continue }
+            for i in 0..g.w.to_i32() {
+                let tx = left+i
+                if tx < 0 || tx >= t.w { continue }
+                let k = g.mask[(j*g.w.to_i32()+i).to_u64()].to_u32()*fade/255
+                if k == 0 { continue }
+                let at = (ty*t.w+tx).to_u64()
+                t.color[at] = mix(t.color[at],color,k)
+            }
+        }
+        pen += g.step
+    }
+}
+
+test "mixing keeps ends exact and averages the middle" {
+    assert mix(0xff102030,0x00a0b0c0,0) == 0xff102030
+    assert mix(0xff102030,0x00a0b0c0,255) == 0xffa0b0c0
+    let m = mix(0xff000000,0x00ffffff,128)
+    assert (m & 255) >= 126 && (m & 255) <= 129 && (m >> 24) == 255
+    assert ink(0xe3c300) == 0x00c3e3
+}
+
+test "fit averages by alpha, so clear pixels don't stain the edges" {
+    let a = Art { w:2,h:1,px:[0xff0000ff,0x0000ff00] }
+    let b = fit(a,1,1)
+    assert b.px[0] == 0x7f0000ff
+    assert fit(a,4,2).px.len() == 8
+}
+
+test "painting clips at every edge" {
+    let t = be.raster.Target.new(4,4,1)
+    paste(mut t,Art { w:3,h:3,px:Vec.filled<u32>(9,0xff0000ff) },-2,3,.None,1.0)
+    assert t.color[12] == 0xff0000ff && t.color[13] != 0xff0000ff
+    shade_rect(mut t,-5,-5,100,100,0x00ffffff,1.0)
+    for c in t.color { assert c == 0xffffffff }
+}
+
+test "cover fills a square exactly and halves a half-covered edge" {
+    let m = cover([[1.0,1.0,1.0,3.0],[1.0,3.0,3.5,3.0],[3.5,3.0,3.5,1.0],[3.5,1.0,1.0,1.0]],0.0,0.0,5,4)
+    assert m[0] == 0 && m[6] == 255 && m[7] == 255 && m[8] == 128 && m[9] == 0 && m[16] == 0
+    // A diagonal: half of a 4x4 square.
+    let d = cover([[0.0,0.0,0.0,4.0],[0.0,4.0,4.0,4.0],[4.0,4.0,0.0,0.0]],0.0,0.0,4,4)
+    let sum:u64 = 0
+    for v in d { sum += v.to_u64() }
+    assert sum >= 2036 && sum <= 2048
+    assert d[12] == 255 && d[3] == 0
+}

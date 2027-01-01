@@ -1,0 +1,118 @@
+namespace viewer
+
+// Draws the sea, the lakes and what it is like under them.
+
+/// `seen` and `deep` are copies of the picture and its depths from before there was water in it.
+struct WaterCard { sea:Shade, pool:Shade, murk:Shade, waves:i32, pool_at:i32, numbers:i32, lists:i32, local:i32, thick:i32, seen:u32, deep:u32 }
+
+const CUBE:u32 = 0x8513
+const RINGS:i32 = 180
+const ROUND:i32 = 192
+
+fn make_water_card(mut made:Made) -> Option<WaterCard> needs { Gl,std.sys.Stdio } {
+    let .Some(sea) = noted_shade(mut made,SEA_VERTEX,"$BEHIND$SEA_PIXEL") else { return .None }
+    let .Some(pool) = noted_shade(mut made,POOL_VERTEX,"$BEHIND$POOL_PIXEL") else { return .None }
+    let .Some(murk) = noted_shade(mut made,SKY_VERTEX,"$BEHIND$MURK_PIXEL") else { return .None }
+    for id in [sea.id,pool.id,murk.id] {
+        Gl.use_program(id)
+        Gl.set_int(Gl.uniform(id,c"seen"),0)
+        Gl.set_int(Gl.uniform(id,c"deep"),1)
+    }
+    Gl.use_program(sea.id)
+    let waves:[f32;128] = [0.0;128]
+    let all = forest.host.sea_waves()
+    for i in 0..128 { waves[i] = all[i/4][i%4] }
+    Gl.set_four(Gl.uniform(sea.id,c"waves"),32,waves)
+    Gl.use_program(pool.id)
+    Gl.set_int(Gl.uniform(pool.id,c"cube"),2)
+    Gl.set_int(Gl.uniform(pool.id,c"fog"),3)
+    Gl.set_int(Gl.uniform(pool.id,c"ripple0"),4)
+    Gl.set_int(Gl.uniform(pool.id,c"ripple1"),5)
+    let p:[u32;2] = [0;2]
+    Gl.textures(2,mut p)
+    note(mut made.textures,p)
+    .Some(WaterCard { sea,pool,murk,waves:Gl.uniform(sea.id,c"waves"),pool_at:Gl.uniform(pool.id,c"pool"),numbers:Gl.uniform(pool.id,c"n"),lists:Gl.uniform(pool.id,c"q"),
+        local:Gl.uniform(pool.id,c"local"),thick:Gl.uniform(murk.id,c"murk"),seen:p[0],deep:p[1] })
+}
+
+fn size_water(c:WaterCard,w:i32,h:i32) needs { Gl } {
+    Gl.bind_texture(TEX,c.seen)
+    Gl.image(TEX,0,0x881a,w,h,0,0x1908,FLOAT,.None)
+    Gl.bind_texture(TEX,c.deep)
+    Gl.image(TEX,0,0x8cac,w,h,0,0x1902,FLOAT,.None)
+    for id in [c.seen,c.deep] {
+        Gl.bind_texture(TEX,id)
+        for (name,value) in [(0x2801u32,if id == c.seen { 0x2601i32 } else { 0x2600i32 }),(0x2800u32,if id == c.seen { 0x2601i32 } else { 0x2600i32 }),(0x2802u32,0x812fi32),(0x2803u32,0x812fi32)] { Gl.option(TEX,name,value) }
+    }
+}
+
+/// A cube's six sides, each with its smaller sizes.
+fn upload_cube(s:forest.host.Sheet,id:u32) needs { Gl } {
+    Gl.bind_texture(CUBE,id)
+    for (name,value) in [(0x2801u32,0x2703i32),(0x2800u32,0x2601i32),(0x2802u32,0x812fi32),(0x2803u32,0x812fi32),(0x8072u32,0x812fi32),(0x813du32,(s.mips-1).to_u32().cast_signed())] { Gl.option(CUBE,name,value) }
+    let at:u64 = 0
+    for side in 0..s.sides {
+        let (w,h) = (s.w,s.h)
+        for level in 0..s.mips {
+            let size = if s.blocks == 0 { w*h*4 } else { std.num.max((w+3)/4,1)*std.num.max((h+3)/4,1)*s.blocks }
+            let (gw,gh,gl) = (w.to_u32().cast_signed(),h.to_u32().cast_signed(),level.to_u32().cast_signed())
+            let face = 0x8515+side.to_u32()
+            if s.blocks == 0 { Gl.image(face,gl,0x8c43,gw,gh,0,0x1908,0x1401,.Some(s.bytes[at..at+size])) }
+            else { Gl.packed(face,gl,if s.blocks == 8 { 0x8c4d } else { 0x8c4f },gw,gh,0,size.to_u32().cast_signed(),s.bytes[at..at+size]) }
+            at += size
+            w = std.num.max(w/2,1)
+            h = std.num.max(h/2,1)
+        }
+    }
+}
+
+// Copy the picture so far, and its depths, for water to bend.
+fn keep_behind(c:Card) needs { Gl } {
+    let (w,h) = (c.w.to_u32().cast_signed(),c.h.to_u32().cast_signed())
+    show_picture(0,c.water.seen)
+    Gl.copy_picture(TEX,0,0,0,0,0,w,h)
+    show_picture(1,c.water.deep)
+    Gl.copy_picture(TEX,0,0,0,0,0,w,h)
+}
+
+/// Whether the eye is under water, where there is no air to see through.
+fn show_water(mut c:Card,s:Sight,frame:[f32;80]) -> bool needs { Gl } {
+    keep_behind(c)
+    Gl.off(0x0b44)
+    Gl.use_program(c.water.pool.id)
+    Gl.set_four(c.water.pool.frame,20,frame)
+    Gl.bind_array(c.shape)
+    for p in c.out.waters.pools {
+        // Under three pixels across it is nobody's lake.
+        if !in_sight(s,p.middle,p.reach) || p.middle.sub(s.eye).length() > p.reach*400.0 { continue }
+        let look = c.out.waters.looks[p.look]
+        for k in 1..4 { if look.sheets[k] >= 0 { show_picture((2+k).to_u32(),c.pictures[look.sheets[k].cast_unsigned()]) } }
+        if look.sheets[0] >= 0 { Gl.unit(0x84c2); Gl.bind_texture(CUBE,c.pictures[look.sheets[0].cast_unsigned()]) }
+        let m:[f32;16] = [p.at.c0.x,p.at.c0.y,p.at.c0.z,0.0,p.at.c1.x,p.at.c1.y,p.at.c1.z,0.0,p.at.c2.x,p.at.c2.y,p.at.c2.z,0.0,p.middle.x,p.middle.y,p.middle.z,1.0]
+        Gl.set_four(c.water.pool_at,4,m)
+        Gl.set_floats(c.water.numbers,19,look.numbers)
+        let lists:[f32;48] = [0.0;48]
+        for i in 0..48 { lists[i] = look.lists[i/4][i%4] }
+        Gl.set_four(c.water.lists,12,lists)
+        Gl.set_float(c.water.local,if look.local { 1.0 } else { 0.0 })
+        Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,1,p.base.to_u32().cast_signed(),0)
+        c.calls += 1
+    }
+    Gl.bind_array(c.empty)
+    Gl.use_program(c.water.sea.id)
+    Gl.set_four(c.water.sea.frame,20,frame)
+    show_picture(0,c.water.seen)
+    show_picture(1,c.water.deep)
+    Gl.draw_many(5,0,2*(ROUND+1),RINGS)
+    c.calls += 1
+    let top = forest.host.water_over(c.out,s.eye) ?? (if s.eye.y < forest.host.SEA_LEVEL && (forest.host.ground_height(c.out.land,s.eye.x,s.eye.z) ?? -1.0e9) < s.eye.y { forest.host.SEA_LEVEL } else { -1.0e9 })
+    if s.eye.y >= top { return false }
+    keep_behind(c)
+    Gl.use_program(c.water.murk.id)
+    Gl.set_four(c.water.murk.frame,20,frame)
+    Gl.set_four(c.water.thick,1,if top == forest.host.SEA_LEVEL || top > 41.0 && top < 43.0 { [0.0f32,0.03f32,0.045f32,0.03f32] } else { [0.012f32,0.03f32,0.022f32,0.09f32] })
+    Gl.off(0x0b71)
+    Gl.draw(TRIANGLES,0,3)
+    Gl.on(0x0b71)
+    true
+}

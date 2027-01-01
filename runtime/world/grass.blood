@@ -1,0 +1,134 @@
+namespace forest.host
+
+// The ground plants: where every blade stands. The terrain says how many of each kind stand in each cell of 3.4 m; where in
+// the cell is chance, as in the original, but the same chance every time.
+
+/// The share of the painted plants that the original's terrain shows, and how far off one still sees them, in metres.
+const GRASS_SHARE:f32 = 0.354
+pub const GRASS_FAR:f32 = 250.0
+
+/// A kind of plant: its picture, least and most width and height, how fast both change over the land, and how dark it is
+/// where it is healthy and where it is dry.
+pub struct GrassKind { pub sheet:i64, pub size:[f32;4], pub noise:f32, pub tints:[f32;2] }
+
+/// The plants of one kind in one patch: `count` of the blades from `first` on.
+pub struct Sward { pub kind:u64, pub first:u32, pub count:u32 }
+
+/// A square of 27 m, and which of the swards are its.
+pub struct GrassPatch { pub middle:be.core.Vec3, pub reach:f32, pub first:u64, pub count:u64 }
+
+/// Each blade is two words: where it stands, as shares of the land's width, x in the low half; and its rank among those of
+/// its sward in the low half, with chance in the high one. Few need drawing far off, and those of low rank will do.
+pub struct Grass { pub kinds:Vec<GrassKind> = [], pub patches:Vec<GrassPatch> = [], pub swards:Vec<Sward> = [], pub blades:Vec<Vec<u32>> = [], pub wide:f32 = 0.0 }
+
+struct GrassRow { patches:Vec<GrassPatch>, swards:Vec<Sward>, blades:Vec<u32> }
+
+// Sixteen bits of chance, by the C standard's own example.
+fn grass_luck(mut state:u64) -> u64 {
+    state = (state*1103515245+12345)%2147483648
+    state/32768
+}
+
+fn grass_row(b:[u8],d:forest.unity.Details,l:Land,z:u64) -> GrassRow {
+    let out = GrassRow { patches:[],swards:[],blades:[] }
+    let n = d.samples
+    let cells = d.side*n
+    let step = 65536/cells
+    let state = z*7919+17
+    for x in 0..d.side {
+        let p = d.patches[z*d.side+x]
+        if p.kinds.1 == 0 { continue }
+        let from = out.swards.len()
+        for k in 0..p.kinds.1 {
+            let first = out.blades.len()/2
+            for i in 0..n*n {
+                let painted = b[p.counts+k*n*n+i]
+                if painted == 0 { continue }
+                let many = (painted.to_f32()*GRASS_SHARE+grass_luck(mut state).to_f32()/65536.0).to_u64()
+                for j in 0..many {
+                    let at = grass_luck(mut state)
+                    let px = (x*n+i%n)*step+at%step
+                    let pz = (z*n+i/n)*step+at/256%step
+                    out.blades.push((px+pz*65536).to_u32())
+                    out.blades.push((grass_luck(mut state)*65536).to_u32())
+                }
+            }
+            let count = out.blades.len()/2-first
+            if count == 0 { continue }
+            // Any first part of the sward is spread over all of it.
+            for j in 0..count {
+                let other = first+j+(grass_luck(mut state)*65536+grass_luck(mut state))%(count-j)
+                let at = first+j
+                let (place,luck) = (out.blades[other*2],out.blades[other*2+1])
+                out.blades[other*2] = out.blades[at*2]
+                out.blades[other*2+1] = out.blades[at*2+1]
+                out.blades[at*2] = place
+                out.blades[at*2+1] = luck/65536*65536+(j*65536/count).to_u32()
+            }
+            out.swards.push(Sward { kind:b[p.kinds.0+k].to_u64(),first:first.to_u32(),count:count.to_u32() })
+        }
+        if out.swards.len() == from { continue }
+        let half = l.cell*(l.side-1).to_f32()/d.side.to_f32()*0.5
+        let (mx,mz) = (l.origin.x+(x.to_f32()*2.0+1.0)*half,l.origin.z+(z.to_f32()*2.0+1.0)*half)
+        let (low,high) = (1.0e9f32,-1.0e9f32)
+        for i in 0..5 { for j in 0..5 {
+            let h = ground_height(l,mx+(i.to_f32()-2.0)*half*0.499,mz+(j.to_f32()-2.0)*half*0.499) ?? l.origin.y
+            low = be.core.min(low,h)
+            high = be.core.max(high,h)
+        } }
+        // Two metres of margin for the plants' own height and bumps between the samples.
+        out.patches.push(GrassPatch { middle:be.core.Vec3.new(mx,(low+high)*0.5,mz),reach:std.f32.sqrt(2.0*half*half+(high-low)*(high-low)*0.25)+2.0,first:from,count:out.swards.len()-from })
+    }
+    out
+}
+
+fn grow(b:[u8],d:forest.unity.Details,l:Land) -> Grass needs { std.tasks.Tasks } {
+    let out = Grass { wide:l.cell*(l.side-1).to_f32() }
+    let rows = Vec.from_fn(d.side,|z| z)
+    let first:u32 = 0
+    for row in move std.tasks.par_map(rows,|z| grass_row(b,d,l,z)) {
+        let swards = out.swards.len()
+        for p in row.patches { out.patches.push(GrassPatch { middle:p.middle,reach:p.reach,first:p.first+swards,count:p.count }) }
+        for s in row.swards { out.swards.push(Sward { kind:s.kind,first:s.first+first,count:s.count }) }
+        first += (row.blades.len()/2).to_u32()
+        out.blades.push(row.blades)
+    }
+    out
+}
+
+fn read_grass(s:Stock,mut w:Work) needs { std.tasks.Tasks } fails { std.Malformed } {
+    let .Some(k) = s.names.lookup("sharedassets2.assets") else { fail std.Malformed { at:2 } }
+    for e in s.crates[k].dir.entries {
+        if e.class_id != 156 { continue }
+        let d = forest.unity.details(s.crates[k].bytes,e)?
+        w.out.scenery.grass = grow(s.crates[k].bytes,d,w.out.land)
+        for p in d.kinds {
+            w.out.scenery.grass.kinds.push(GrassKind { sheet:if p.mesh { -1 } else { want_sheet(s,mut w,k,p.picture) },
+                size:[p.wide[0].to_f32(),p.wide[1].to_f32(),p.tall[0].to_f32(),p.tall[1].to_f32()],noise:p.noise.to_f32(),tints:[p.tints[0].to_f32(),p.tints[1].to_f32()] })
+        }
+    }
+}
+
+test "blades stand in the cells they were painted in, as many as their share, the same every time" {
+    let b = Vec.filled<u8>(1+64,0)
+    b[1+8+2] = 100 // the third cell of the second row
+    let none = forest.unity.DetailPatch { kinds:(0,0),counts:0 }
+    let d = forest.unity.Details { kinds:[],patches:[none.clone(),none.clone(),none,forest.unity.DetailPatch { kinds:(0,1),counts:1 }],side:2,samples:8 }
+    let l = Land { side:33,cell:2.0,tall:10.0,origin:be.core.Vec3.ZERO,heights:Vec.filled<u16>(33*33,0),layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let g = provide { std.tasks.PoolTasks } { grow(b,d,l) }
+    assert g.patches.len() == 1 && g.swards.len() == 1 && g.wide == 64.0
+    let many = g.swards[0].count.to_u64()
+    assert many == 35 || many == 36
+    assert g.patches[0].middle.x == 48.0 && g.patches[0].middle.z == 48.0
+    let before:u32 = 0
+    for i in 0..many {
+        let at = g.blades[1][i*2]
+        let (x,z) = ((at%65536).to_f32()*64.0/65536.0,(at/65536).to_f32()*64.0/65536.0)
+        assert x >= 40.0 && x < 44.0 && z >= 36.0 && z < 40.0
+        let rank = g.blades[1][i*2+1]%65536
+        assert i == 0 || rank > before
+        before = rank
+    }
+    let again = provide { std.tasks.PoolTasks } { grow(b,d,l) }
+    assert again.blades[1] == g.blades[1]
+}

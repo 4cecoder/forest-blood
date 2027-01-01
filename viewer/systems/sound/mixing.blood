@@ -1,0 +1,102 @@
+namespace viewer
+
+// The mixer's own thread. It reads the banks, then mixes a block at a time: as fast as the device takes them, or by the
+// clock when there is none.
+
+const BLOCK_NS:u64 = forest.host.MIX_BLOCK*SECOND/forest.host.MIX_RATE
+/// How long until a device that went away, or never was there, is tried again.
+const TRY_AGAIN:u64 = 5*SECOND
+/// Blocks between two counts of the loudest.
+const PEAK_BLOCKS:u64 = 24
+
+/// `asked` is what FOREST_SOUND says. Runs until the game ends the post. Returns at once without a post or without banks.
+fn run_mixer(post:u64,data:str,asked:str) needs { SoundCall,std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    if post == 0 { return }
+    defer { forest.host.leave_post(post) }
+    let .Some(lib) = forest.host.open_sounds(data) else {
+        std.sys.Stdio.eprintln("The game's sounds weren't found in $data; playing on in silence.")
+        return
+    }
+    let m = forest.host.sound_mixer(move lib)
+    forest.host.greet_post(post,m)
+    match sound_way(asked) {
+        .File { path } => { mix_to_file(post,mut m,path) }
+        .Off => { mix_to_device(post,mut m,false) }
+        .Out => { mix_to_device(post,mut m,true) }
+    }
+}
+
+// One more block, unless the game has ended the post: then the last one runs out to nothing, so that it doesn't click.
+fn next_block(post:u64,mut m:forest.host.SoundMixer,mut peak:f32,mut bytes:Vec<u8>) -> bool needs { std.sys.Fs } {
+    let over = forest.host.serve_post(post,mut m,peak)
+    forest.host.mix_sounds(mut m)
+    let n = m.desk.out.len()
+    for i in 0..n {
+        if over { m.desk.out[i] *= (n-1-i).to_f32()/n.to_f32() }
+        peak = be.core.max(peak,be.core.abs(m.desk.out[i]))
+    }
+    forest.host.sound_bytes(m.desk.out,mut bytes)
+    !over
+}
+
+fn mix_to_device(post:u64,mut m:forest.host.SoundMixer,loud:bool) needs { SoundCall,std.sys.Clock,std.sys.Fs } {
+    let out:Option<SoundOut> = if loud { open_out() } else { .None }
+    let tried = std.sys.Clock.now()
+    let due = tried
+    let bytes:Vec<u8> = []
+    let peak:f32 = 0.0
+    let count:u64 = 0
+    loop {
+        let on = next_block(post,mut m,mut peak,mut bytes)
+        count += 1
+        if count%PEAK_BLOCKS == 0 { peak = 0.0 }
+        let now = std.sys.Clock.now()
+        if out is .Some(o) {
+            if !write_out(o,bytes) {
+                close_out(o)
+                out = .None
+                tried = now
+            }
+        } else if loud && now >= tried+TRY_AGAIN {
+            out = open_out()
+            tried = now
+        }
+        if !on { break }
+        // Without a device, or with one that takes everything at once, the clock sets the pace.
+        due += BLOCK_NS
+        let after = std.sys.Clock.now()
+        if after > due+SECOND { due = after }
+        let ahead:u64 = if out.is_some() { SECOND/4 } else { 0 }
+        if due > after+ahead { std.sys.Clock.sleep(std.time.nanos(due-after-ahead)) }
+    }
+    if out is .Some(o) { close_out(o) }
+}
+
+fn mix_to_file(post:u64,mut m:forest.host.SoundMixer,path:str) needs { std.sys.Clock,std.sys.Fs,std.sys.Stdio } {
+    let .Ok(fd) = (try std.sys.Fs.open(path,.Truncate)) else {
+        std.sys.Stdio.eprintln("Could not write the sound to $path")
+        return
+    }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let good = (try std.sys.Fs.write_all(fd,forest.host.wav_head(0))).is_ok()
+    let due = std.sys.Clock.now()
+    let bytes:Vec<u8> = []
+    let peak:f32 = 0.0
+    let blocks:u64 = 0
+    let on = true
+    while on && good {
+        on = next_block(post,mut m,mut peak,mut bytes)
+        blocks += 1
+        good = (try std.sys.Fs.write_all(fd,bytes)).is_ok()
+        if blocks%PEAK_BLOCKS == 0 {
+            peak = 0.0
+            // The head counts what is there so far: a game that is stopped leaves a good file.
+            good = good && (try std.sys.Fs.write_at(fd,0,forest.host.wav_head(blocks*forest.host.MIX_BLOCK))).is_ok()
+        }
+        due += BLOCK_NS
+        let now = std.sys.Clock.now()
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due-now)) }
+    }
+    good = good && (try std.sys.Fs.write_at(fd,0,forest.host.wav_head(blocks*forest.host.MIX_BLOCK))).is_ok()
+    if !good { std.sys.Stdio.eprintln("The sound in $path is not complete") }
+}

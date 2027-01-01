@@ -1,0 +1,7 @@
+Package {
+    name: "forest.host"
+    src: "."
+    deps: [Dep { name: "forest.rules", source: .Path { path: "../rules" } }, Dep { name: "forest.unity", source: .Path { path: "../src" } }, Dep { name: "be.core" }, Dep { name: "be.raster" }]
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Scheduler]
+}

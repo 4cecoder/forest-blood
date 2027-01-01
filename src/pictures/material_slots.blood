@@ -1,0 +1,96 @@
+namespace forest.unity
+
+// Unity 5.6 MeshRenderer layout, checked against AssetStudio Classes/Renderer.cs.
+// Keep null slots in place because submesh indices refer to array positions.
+fn renderer_slots(b:[u8],mut c:Cursor,mut out:Map<str,Vec<Link>>) fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    let enabled = number(b,mut c,1)?
+    if enabled > 1 { fail std.Malformed { at:c.pos-1 } }
+    if owner.file != 0 || owner.path == "0" || enabled == 0 { return }
+    // Five render flags, two alignment bytes, two lightmap indices, two float4s.
+    advance(mut c,7+4+32)?
+    let count = number(b,mut c,4)?
+    if count > (c.end-c.pos)/12 || count > 65536 { fail std.Malformed { at:c.pos-4 } }
+    // An owner with duplicate renderers has ambiguous submesh bindings.
+    // Keep the first enabled array intact rather than appending unrelated slots.
+    if out.contains(owner.path) { return }
+    let slots:Vec<Link> = []
+    for i in 0..count { slots.push(link(b,mut c)?) }
+    out.insert(owner.path,slots)
+}
+
+pub fn material_slots(b:[u8]) -> Map<str,Vec<Link>> fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at:8 } }
+    let out = Map.new<str,Vec<Link>>()
+    let remaining = b.len()
+    for i in 0..dir.entries.len() {
+        let e = dir.entries[i]
+        if e.class_id != 23 { continue }
+        if e.size > remaining { fail std.Malformed { at:e.offset } }
+        remaining -= e.size
+        let c = object_reader(b,dir,i,23)?
+        renderer_slots(b,mut c,mut out)?
+    }
+    out
+}
+
+test "material slot indices preserve nulls, external links and negative paths" {
+    let b:[u8;192] = [0;192]
+    b[3] = 64
+    b[7] = 192
+    b[11] = 17
+    b[15] = 96
+    b[20] = 53
+    b[21] = 46
+    b[22] = 54
+    b[23] = 46
+    b[24] = 48
+    b[31] = 1
+    b[35] = 23
+    b[58] = 1
+    b[64] = 1
+    b[76] = 96
+    b[100] = 42
+    b[108] = 1
+    b[152] = 3
+    b[156] = 4
+    b[160] = 7
+    for i in 184..192 { b[i] = 255 }
+    let result = material_slots(b)?
+    assert result.len() == 1
+    let .Some(v) = result.get_view("42") else { fail std.Malformed { at:100 } }
+    assert v.len() == 3 && v[0].file == 4 && v[0].path == "7"
+    assert v[1].file == 0 && v[1].path == "0"
+    assert v[2].file == 0 && v[2].path == "-1"
+    b[76] = 95
+    let short = try material_slots(b)
+    assert short.is_err()
+    b[76] = 96
+    b[155] = 255
+    let huge = try material_slots(b)
+    assert huge.is_err()
+    b[108] = 0
+    assert material_slots(b)?.len() == 0
+    b[108] = 2
+    let invalid = try material_slots(b)
+    assert invalid.is_err()
+}
+
+test "big endian slots skip null and external owners and keep first enabled renderer" {
+    let b:[u8;72] = [0;72]
+    let out = Map.new<str,Vec<Link>>()
+    b[12] = 1
+    b[59] = 1
+    b[71] = 9
+    for i in 0..4 {
+        if i == 1 { b[3] = 1; b[11] = 42 }
+        if i == 2 { b[3] = 0 }
+        if i == 3 { b[71] = 8 }
+        let c = Cursor { pos:0,end:72,be:true }
+        renderer_slots(b,mut c,mut out)?
+        assert out.len() == (if i < 2 { 0 } else { 1 })
+    }
+    let .Some(v) = out.get_view("42") else { fail std.Malformed { at:11 } }
+    assert v.len() == 1 && v[0].path == "9"
+}

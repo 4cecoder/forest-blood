@@ -1,0 +1,244 @@
+/// Triangle setup: clip space to 24.8 screen coordinates, culling, edge equations, barycentric gradients, depth bias and the
+/// depth plane. Ported from VROOOM (Apache 2.0, Google LLC), crates/vrooom-rast/src/setup.rs (`TriangleSetup::build_with_opts`,
+/// `compute_depth_bias_offset`, `tile_z_plane`, `box_depth_bounds`). Changed: Rust to Blood; one build path (the original's
+/// position-only precheck and SIMD wave pretransform give the same numbers by design); no points, lines, layers or viewports.
+namespace be.raster
+
+/// A vertex in clip space with its `var` values (what a shader gets interpolated).
+pub struct ClipVertex {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+    pub var: Vec<f32>
+}
+
+/// Depth bias and clamping. `depth_res_r` is the smallest depth step of the depth buffer; 0 means a float depth buffer.
+@derive(Copy)
+pub struct Options {
+    pub depth_clamp: bool = false
+    pub bias_enable: bool = false
+    pub bias_constant: f32 = 0.0
+    pub bias_slope: f32 = 0.0
+    pub bias_clamp: f32 = 0.0
+    pub depth_res_r: f32 = 0.0
+}
+
+/// Everything a pixel loop needs about one triangle. Winding is normalized to counter-clockwise (Y down) by swapping vertices 1 and 2;
+/// `var` holds `[a0, a1 - a0, a2 - a0]` for each value.
+pub struct Setup {
+    pub x0: f32
+    pub y0: f32
+    pub z0: f32
+    pub dz10: f32
+    pub dz20: f32
+    pub q0: f32
+    pub q1: f32
+    pub q2: f32
+    pub db1_dx: f32
+    pub db1_dy: f32
+    pub db2_dx: f32
+    pub db2_dy: f32
+    pub var: Vec<f32>
+    pub edges: Edges
+    pub bbox: Rect
+    pub front: bool
+    pub z_lo: f32
+    pub z_hi: f32
+}
+
+/// Vulkan 26.9.2: the depth bias `o` of a triangle from its vertex depths and depth slopes.
+pub fn depth_bias_offset(o: Options, z0: f32, z1: f32, z2: f32, dz_dx: f32, dz_dy: f32) -> f32 {
+    let m = be.core.max(be.core.abs(dz_dx), be.core.abs(dz_dy))
+    let r = if o.depth_res_r == 0.0 {
+        let zmax = be.core.max(be.core.max(be.core.abs(z0), be.core.abs(z1)), be.core.abs(z2))
+        let e = (zmax.to_bits() >> 23) & 0xff
+        if e == 0 { std.f32.from_bits(1 << 23) } else {
+            let s = if e > 23 { e - 23 } else { 0 }
+            std.f32.from_bits((if s > 1 { s } else { 1 }) << 23)
+        }
+    } else { o.depth_res_r }
+    let off = o.bias_slope * m + o.bias_constant * r
+    if o.bias_clamp > 0.0 { be.core.min(off, o.bias_clamp) } else {
+        if o.bias_clamp < 0.0 { be.core.max(off, o.bias_clamp) } else { off }
+    }
+}
+
+priv fn finite3(v: ClipVertex) -> bool { be.core.is_finite(v.x) && be.core.is_finite(v.y) && be.core.is_finite(v.z) }
+
+/// Set up one triangle: None when it is culled, degenerate, not finite, or outside `scissor` and the viewport.
+pub fn build(v0: ClipVertex, v1: ClipVertex, v2: ClipVertex, vp: Viewport, scissor: Rect, cull: Cull, front: Front, nvar: u64, o: Options) -> Option<Setup> {
+    if !(v0.w > 0.0 && v1.w > 0.0 && v2.w > 0.0) { return .None }
+    if !(be.core.is_finite(v0.w) && be.core.is_finite(v1.w) && be.core.is_finite(v2.w)) { return .None }
+    if !(finite3(v0) && finite3(v1) && finite3(v2)) { return .None }
+    let qa = 1.0 / v0.w
+    let qb = 1.0 / v1.w
+    let qc = 1.0 / v2.w
+    if !(be.core.is_finite(qa) && be.core.is_finite(qb) && be.core.is_finite(qc)) { return .None }
+
+    let half_w = 0.5 * vp.width
+    let half_h = 0.5 * vp.height
+    let cx = vp.x + half_w
+    let cy = vp.y + half_h
+    let z_bias = vp.min_depth
+    let z_scale = vp.max_depth - vp.min_depth
+
+    let fx0 = fixed_from_f32(cx + (v0.x * qa) * half_w)
+    let fy0 = fixed_from_f32(cy + (v0.y * qa) * half_h)
+    let fx1 = fixed_from_f32(cx + (v1.x * qb) * half_w)
+    let fy1 = fixed_from_f32(cy + (v1.y * qb) * half_h)
+    let fx2 = fixed_from_f32(cx + (v2.x * qc) * half_w)
+    let fy2 = fixed_from_f32(cy + (v2.y * qc) * half_h)
+    let za = z_bias + (v0.z * qa) * z_scale
+    let zb = z_bias + (v1.z * qb) * z_scale
+    let zc = z_bias + (v2.z * qc) * z_scale
+
+    let dx1 = fx1.to_i64() - fx0.to_i64()
+    let dy2 = fy2.to_i64() - fy0.to_i64()
+    let dy1 = fy1.to_i64() - fy0.to_i64()
+    let dx2 = fx2.to_i64() - fx0.to_i64()
+    let half: i64 = 1 << 30
+    let small = dx1 > -half && dx1 < half && dy2 > -half && dy2 < half && dy1 > -half && dy1 < half && dx2 > -half && dx2 < half
+    let det_f64: f64 = if small {
+        let d = dx1 * dy2 - dy1 * dx2
+        if d == 0 { return .None }
+        d.to_f64()
+    } else {
+        let d = det_exact(dx1, dy2, dy1, dx2)
+        if d.sign == 0 { return .None }
+        d.value
+    }
+    let det = (det_f64 * (1.0 / 65536.0)).to_f32()
+    if !be.core.is_finite(det) || det == 0.0 { return .None }
+
+    let is_front = if front == Front.CounterClockwise { det < 0.0 } else { det > 0.0 }
+    let culled = match cull {
+        Cull.None => false
+        Cull.Front => is_front
+        Cull.Back => !is_front
+        Cull.FrontAndBack => true
+    }
+    if culled { return .None }
+
+    // Winding made counter-clockwise by swapping 1 and 2; vertex 0 stays first.
+    let swap = det > 0.0
+    let det_n = if swap { -det } else { det }
+    let (ax1, ay1, az1, aq1) = if swap { (fx2, fy2, zc, qc) } else { (fx1, fy1, zb, qb) }
+    let (ax2, ay2, az2, aq2) = if swap { (fx1, fy1, zb, qb) } else { (fx2, fy2, zc, qc) }
+    let x0 = fixed_to_f32(fx0)
+    let y0 = fixed_to_f32(fy0)
+    let x1 = fixed_to_f32(ax1)
+    let y1 = fixed_to_f32(ay1)
+    let x2 = fixed_to_f32(ax2)
+    let y2 = fixed_to_f32(ay2)
+
+    let clip_rect = vp.pixel_rect().intersect(scissor)
+    let raw = Rect {
+        min_x: be.core.floor(be.core.min(be.core.min(x0, x1), x2)).to_i32()
+        min_y: be.core.floor(be.core.min(be.core.min(y0, y1), y2)).to_i32()
+        max_x: be.core.ceil(be.core.max(be.core.max(x0, x1), x2)).to_i32()
+        max_y: be.core.ceil(be.core.max(be.core.max(y0, y1), y2)).to_i32()
+    }
+    let bbox = raw.intersect(clip_rect)
+    if bbox.is_empty() { return .None }
+
+    let inv_det = 1.0 / det_n
+    let db1_dx = (y2 - y0) * inv_det
+    let db1_dy = -(x2 - x0) * inv_det
+    let db2_dx = -(y1 - y0) * inv_det
+    let db2_dy = (x1 - x0) * inv_det
+    let dz10 = az1 - za
+    let dz20 = az2 - za
+    let z0 = if o.bias_enable {
+        let dz_dx = db1_dx * dz10 + db2_dx * dz20
+        let dz_dy = db1_dy * dz10 + db2_dy * dz20
+        za + depth_bias_offset(o, za, az1, az2, dz_dx, dz_dy)
+    } else { za }
+
+    let var: Vec<f32> = []
+    for c in 0..nvar {
+        let a0 = v0.var[c]
+        var.push(a0)
+        var.push((if swap { v2.var[c] } else { v1.var[c] }) - a0)
+        var.push((if swap { v1.var[c] } else { v2.var[c] }) - a0)
+    }
+    let z_lo = be.core.min(vp.min_depth, vp.max_depth)
+    let z_hi = be.core.max(vp.min_depth, vp.max_depth)
+    .Some(Setup {
+        x0, y0, z0, dz10, dz20, q0: qa, q1: aq1, q2: aq2, db1_dx, db1_dy, db2_dx, db2_dy, var
+        edges: Edges.from_points(fx0, fy0, ax1, ay1, ax2, ay2)
+        bbox, front: is_front
+        z_lo: if o.depth_clamp { z_lo } else { -std.f32.INFINITY }
+        z_hi: if o.depth_clamp { z_hi } else { std.f32.INFINITY }
+    })
+}
+
+/// The linear depth plane of a tile whose top-left pixel is `(tx, ty)`: depth at the tile corner and the slopes, in f64 then f32,
+/// so every evaluation of the same plane gives the same bits.
+pub struct Plane {
+    pub org: f32
+    pub dx: f32
+    pub dy: f32
+}
+
+pub fn Setup.tile_plane(t: Setup, tx: i32, ty: i32) -> Plane {
+    let dx0 = tx.to_f64() - t.x0.to_f64()
+    let dy0 = ty.to_f64() - t.y0.to_f64()
+    let d1x = t.db1_dx.to_f64()
+    let d1y = t.db1_dy.to_f64()
+    let d2x = t.db2_dx.to_f64()
+    let d2y = t.db2_dy.to_f64()
+    let z10 = t.dz10.to_f64()
+    let z20 = t.dz20.to_f64()
+    let b1 = dx0 * d1x + dy0 * d1y
+    let b2 = dx0 * d2x + dy0 * d2y
+    Plane {
+        org: (t.z0.to_f64() + b1 * z10 + b2 * z20).to_f32()
+        dx: (d1x * z10 + d2x * z20).to_f32()
+        dy: (d1y * z10 + d2y * z20).to_f32()
+    }
+}
+
+/// Depth at tile-relative `(cx, cy)` (0.5 to 7.5 for pixel centres): two fused multiply-adds, the same on every path.
+pub fn Plane.at(p: Plane, cx: f32, cy: f32) -> f32 {
+    std.f32.fma(cy, p.dy, std.f32.fma(cx, p.dx, p.org))
+}
+
+/// Depth at the pixel position `(px, py)` (float), without clamping.
+pub fn Setup.depth_unclamped(t: Setup, px: f32, py: f32) -> f32 {
+    let lim = 8388608.0
+    if px >= -lim && px <= lim && py >= -lim && py <= lim {
+        let tx = be.core.floor(px).to_i32() & (-8)
+        let ty = be.core.floor(py).to_i32() & (-8)
+        let p = t.tile_plane(tx, ty)
+        return p.at(px - tx.to_f32(), py - ty.to_f32())
+    }
+    let dx = px.to_f64() - t.x0.to_f64()
+    let dy = py.to_f64() - t.y0.to_f64()
+    let b1 = dx * t.db1_dx.to_f64() + dy * t.db1_dy.to_f64()
+    let b2 = dx * t.db2_dx.to_f64() + dy * t.db2_dy.to_f64()
+    (t.z0.to_f64() + b1 * t.dz10.to_f64() + b2 * t.dz20.to_f64()).to_f32()
+}
+
+pub fn Setup.depth_at(t: Setup, px: f32, py: f32) -> f32 { fclamp(t.depth_unclamped(px, py), t.z_lo, t.z_hi) }
+
+/// A range of depth that surely holds the triangle's depth at every pixel centre of `[min_x, max_x) x [min_y, max_y)`, widened by
+/// 1.5 depth steps and a relative 1e-6. `multisample` widens the corners to the whole pixel edges instead.
+pub fn Setup.box_bounds(t: Setup, min_x: i32, min_y: i32, max_x: i32, max_y: i32, res: f32, multisample: bool) -> (f32, f32) {
+    let x0 = if multisample { min_x.to_f32() } else { min_x.to_f32() + 0.5 }
+    let y0 = if multisample { min_y.to_f32() } else { min_y.to_f32() + 0.5 }
+    let x1 = if multisample { imax(max_x, min_x).to_f32() } else { imax(max_x - 1, min_x).to_f32() + 0.5 }
+    let y1 = if multisample { imax(max_y, min_y).to_f32() } else { imax(max_y - 1, min_y).to_f32() + 0.5 }
+    let z00 = t.depth_at(x0, y0)
+    let z10 = t.depth_at(x1, y0)
+    let z01 = t.depth_at(x0, y1)
+    let z11 = t.depth_at(x1, y1)
+    if !(be.core.is_finite(z00) && be.core.is_finite(z10) && be.core.is_finite(z01) && be.core.is_finite(z11)) {
+        return (-std.f32.INFINITY, std.f32.INFINITY)
+    }
+    let lo = be.core.min(be.core.min(be.core.min(z00, z10), z01), z11)
+    let hi = be.core.max(be.core.max(be.core.max(z00, z10), z01), z11)
+    let step = be.core.max(res, 1.0 / 16777215.0)
+    let margin = 1.5 * step + be.core.max(be.core.abs(lo), be.core.abs(hi)) * 0.000001
+    (lo - margin, hi + margin)
+}

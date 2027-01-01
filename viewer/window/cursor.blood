@@ -1,0 +1,53 @@
+namespace viewer
+
+// The game's own pointer, a white hand, handed to the X server once. The server moves it, so it costs nothing here.
+
+const HAND:str = "2275"
+// What Windows gives the original for a pointer. Its point is the picture's corner, not the fingertip: clicks land there.
+const HAND_SIDE:u64 = 32
+
+// X wants colours already multiplied by alpha.
+fn pointer_pixel(c:u32) -> u32 {
+    let a = c >> 24
+    (a << 24) | (((c & 255)*a/255) << 16) | ((((c >> 8) & 255)*a/255) << 8) | (((c >> 16) & 255)*a/255)
+}
+
+fn cursor_of(s:ViewWindow,a:Art) -> u64 needs { Display } {
+    let form = Display.render_format(s.display,0)
+    if form == 0 || a.px.is_empty() { return 0 }
+    let map = Display.pixmap(s.display,s.window,a.w.to_u32(),a.h.to_u32(),32)
+    defer { let _ = Display.free_pixmap(s.display,map) }
+    let gc = Display.gc(s.display,map,0,.None)
+    if gc == 0 { return 0 }
+    defer { let _ = Display.free_gc(s.display,gc) }
+    let pixels = Vec.with_capacity<u32>(a.px.len())
+    for c in a.px { pixels.push(pointer_pixel(c)) }
+    defer hold_pixels(pixels)
+    let image = Display.image(s.display,s.visual,32,2,0,pixels,a.w.to_u32(),a.h.to_u32(),32,(a.w*4).to_i32())
+    if image == 0 { return 0 }
+    defer { let _ = Display.release(image) }
+    let _ = Display.put(s.display,map,gc,image,0,0,0,0,a.w.to_u32(),a.h.to_u32())
+    let picture = Display.picture(s.display,map,form,0,.None)
+    defer { Display.free_picture(s.display,picture) }
+    Display.picture_cursor(s.display,picture,0,0)
+}
+
+/// Load the hand, and an empty pointer for loading screens. Without them the desktop's own pointer stays.
+fn take_hand(mut s:ViewWindow,data:str) needs { Display,std.sys.Fs } {
+    let event:i32 = 0
+    let error:i32 = 0
+    if Display.render(s.display,mut event,mut error) == 0 { return }
+    let shelf = forest.host.shelf(data)
+    s.hand = cursor_of(s,fit(store_art(mut shelf,"globalgamemanagers.assets",HAND),HAND_SIDE,HAND_SIDE))
+    s.blank = cursor_of(s,Art { w:1,h:1,px:[0] })
+    point(s,true)
+}
+
+fn point(s:ViewWindow,shown:bool) needs { Display } {
+    let _ = Display.point(s.display,s.window,if shown { s.hand } else { s.blank })
+}
+
+test "a pointer's colours are multiplied by alpha and turned round" {
+    assert pointer_pixel(0xff0000ff) == 0xffff0000
+    assert pointer_pixel(0x80ffffff) == 0x80808080 && pointer_pixel(0x00ffffff) == 0
+}

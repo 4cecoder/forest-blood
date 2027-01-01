@@ -1,0 +1,11 @@
+namespace viewer
+
+// Drawing what has bones, on the graphics card.
+
+/// Shaders and buffers, made once with the rest of the card's.
+struct FigureCard { made:Made = Made {} }
+
+fn make_figure_card(mut out:forest.host.Outdoors) -> Option<FigureCard> needs { Gl,std.sys.Stdio } { .Some(FigureCard {}) }
+
+/// Called for each shadow map (`s.half` above 0) and then for the picture, with the frame's 20 x 4 numbers.
+fn show_figures(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } { }

@@ -1,0 +1,66 @@
+namespace forest.rules
+
+// The body as text, for a save.
+
+@derive(std.Json)
+struct CareFile { version:u64, body:Vitals }
+
+pub fn vitals_text(v:Vitals) -> str { std.json.encode(CareFile { version:1,body:v }) }
+
+// Rows of a known length are lists in JSON, and a list of another length is refused.
+impl std.Json for Pieces {
+    fn to_json(x:Pieces,mut out:[u8],mut at:u64) { let list:Vec<Piece> = [p for p in x.at]; std.Json.to_json(list,mut out,mut at) }
+    fn from_json(bytes:[u8],mut at:u64) -> Pieces fails { std.json.Bad } { std.Json.from_json_at<Pieces>(bytes,mut at,0)? }
+    fn from_json_at(bytes:[u8],mut at:u64,depth:u64) -> Pieces fails { std.json.Bad } {
+        let from = at
+        let list = std.Json.from_json_at<Vec<Piece>>(bytes,mut at,depth)?
+        let out = Pieces {}
+        if list.len() != out.at.len() { fail std.json.Bad { at:from,expected:"a list of ${out.at.len()}",found:.OpenList } }
+        for k in 0..list.len() { out.at[k] = list[k] }
+        out
+    }
+    fn absent() -> Pieces fails { std.json.Bad } { Pieces {} }
+}
+impl std.Json for Lates {
+    fn to_json(x:Lates,mut out:[u8],mut at:u64) { let list:Vec<Late> = [p for p in x.at]; std.Json.to_json(list,mut out,mut at) }
+    fn from_json(bytes:[u8],mut at:u64) -> Lates fails { std.json.Bad } { std.Json.from_json_at<Lates>(bytes,mut at,0)? }
+    fn from_json_at(bytes:[u8],mut at:u64,depth:u64) -> Lates fails { std.json.Bad } {
+        let from = at
+        let list = std.Json.from_json_at<Vec<Late>>(bytes,mut at,depth)?
+        let out = Lates {}
+        if list.len() != out.at.len() { fail std.json.Bad { at:from,expected:"a list of ${out.at.len()}",found:.OpenList } }
+        for k in 0..list.len() { out.at[k] = list[k] }
+        out
+    }
+    fn absent() -> Lates fails { std.json.Bad } { Lates {} }
+}
+
+/// None for anything that no game could have written.
+pub fn read_vitals(text:str) -> Option<Vitals> {
+    let .Ok(f) = (try std.json.decode<CareFile>(text)) else { return .None }
+    if f.version != 1 { return .None }
+    let v = f.body
+    for x in [v.fullness,v.thirst] { if !(x >= 0.0 && x <= 1.0) { return .None } }
+    for x in [v.energy,v.stamina,v.health,v.goal,v.battery,v.fit.sanity] { if !(x >= 0.0 && x <= 100.0) { return .None } }
+    if v.worn.next >= PIECES || !(v.needs.spell > 0.0) || !(v.rest.days >= 0.0) || !v.rest.days.is_finite() { return .None }
+    if !v.fit.ran.is_finite() || !v.fit.dived.is_finite() || !v.fit.weight.is_finite() || !v.chill.frost.is_finite() { return .None }
+    .Some(v)
+}
+
+test "a body comes back from its text as it was, and nonsense doesn't" {
+    let v = first_day(.HardSurvival,1234567890123)
+    wear(mut v,.Bone)
+    hurt(mut v,6.0,.Blow)
+    hurt_later(mut v,3.0,.Food,2.5)
+    time_passes(mut v,Around { time:200.0,days:day_share(200.0) },7)
+    let text = vitals_text(v)
+    let .Some(back) = read_vitals(text) else { assert false; return }
+    assert back == v
+    assert read_vitals("").is_none() && read_vitals("{}").is_none() && read_vitals(text.replace("\"version\":1","\"version\":9")).is_none()
+    v.health = 400.0
+    assert read_vitals(vitals_text(v)).is_none()
+    v.health = 50.0
+    assert read_vitals(text.replace("\"late\":[","\"late\":[{\"amount\":1},")).is_none()
+    v.worn.next = 10
+    assert read_vitals(vitals_text(v)).is_none()
+}

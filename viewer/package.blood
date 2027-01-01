@@ -1,0 +1,8 @@
+Package {
+    name: "viewer"
+    src: "."
+    entry: "viewer.main"
+    deps: [Dep { name: "forest.rules", source: .Path { path: "../rules" } }, Dep { name: "be.core", caps: [] }, Dep { name: "forest.host", source: .Path { path: "../runtime" }, caps: [.Clock,.Fs,.Stdio] }, Dep { name: "forest.unity", source: .Path { path: "../src" } }, Dep { name: "be.raster" }]
+    caps: [.Clock,.Fs,.Stdio,.Env,.Scheduler,.Process]
+    ffi: Ffi { symbols: ["X*","gl*","forest_*","@indirect","signal","alarm", "mallopt","memcpy","malloc_trim","strnlen","socket","connect","poll","send","recv","getsockopt","close","geteuid","access","statvfs","dlopen","dlsym","write","_exit"], linux: Link { libs: ["X11","Xrender","GL"] } }
+}

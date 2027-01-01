@@ -1,0 +1,18 @@
+/// Ported from PurrNet Cheetah, engine/include/purr/entity.h (MIT).
+namespace be.core
+
+/// Names an entity the same way on every machine: when it was born and what made it, never where
+/// it is stored. All zeros is the null entity, which is never alive.
+@derive(Copy, Eq, Ord)
+pub struct Entity {
+    pub birth: u64 = 0
+    pub lineage: u64 = 0
+}
+
+pub const Entity.NULL: Entity = Entity { birth: 0, lineage: 0 }
+
+@inline
+pub fn Entity.is_null(e: Entity) -> bool { (e.birth | e.lineage) == 0 }
+
+/// Adds the key to a hash chain.
+pub fn Entity.hash_into(e: Entity, h: u64) -> u64 { hash_word(hash_word(hash_word(h, 16), one_nan(e.birth)), one_nan(e.lineage)) }

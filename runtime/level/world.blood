@@ -1,0 +1,63 @@
+namespace forest.host
+
+fn xyz(v: Vec<f64>) -> be.core.Vec3 {
+    be.core.Vec3 { x: v[0].to_f32(), y: v[1].to_f32(), z: v[2].to_f32() }
+}
+
+fn local_matrix(t: forest.unity.Transform) -> be.core.Float4x4 {
+    let r = t.rotation
+    let q = be.core.Quat.new(r[0].to_f32(), r[1].to_f32(), r[2].to_f32(), r[3].to_f32())
+    be.core.Float4x4.trs_quat(xyz(t.position), q.normalize(), xyz(t.scale))
+}
+
+@derive(std.Json)
+pub struct Placement { transform: str, owner: str, position: Vec<f64> }
+
+// Walk each parent chain iteratively, caching resolved matrices in file order.
+fn world_matrices(nodes: Vec<forest.unity.Transform>) -> Vec<be.core.Float4x4> fails { std.Malformed } {
+    let ids = Map.new<str,u64>()
+    for i in 0..nodes.len() {
+        let id = nodes[i].id
+        if id == "0" || ids.contains(id) { fail std.Malformed { at: i } }
+        ids.insert(id.clone(), i)
+    }
+    let matrices = Vec.filled<be.core.Float4x4>(nodes.len(), be.core.Float4x4.IDENTITY)
+    let state = Vec.filled<u8>(nodes.len(), 0)
+    let chain = Vec.new<u64>()
+    for i in 0..nodes.len() {
+        let j = i
+        let base = be.core.Float4x4.IDENTITY
+        chain.clear()
+        loop {
+            if state[j] == 2 { base = matrices[j]; break }
+            if state[j] == 1 { fail std.Malformed { at: j } }
+            state[j] = 1
+            chain.push(j)
+            let parent = nodes[j].parent
+            if parent.file != 0 { fail std.Malformed { at: j } }
+            if parent.path == "0" { break }
+            let .Some(next) = ids.lookup(parent.path) else { fail std.Malformed { at: j } }
+            j = next
+        }
+        for k in 0..chain.len() {
+            let n = chain[chain.len()-1-k]
+            base = base.mul(local_matrix(nodes[n]))
+            matrices[n] = base
+            state[n] = 2
+        }
+        let p = matrices[i].c3
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() { fail std.Malformed { at: i } }
+    }
+    matrices
+}
+
+pub fn world(nodes: Vec<forest.unity.Transform>) -> Vec<Placement> fails { std.Malformed } {
+    let matrices = world_matrices(nodes)?
+    let result = Vec.new<Placement>()
+    for i in 0..nodes.len() {
+        let p = matrices[i].c3
+        result.push(Placement { transform: nodes[i].id.clone(), owner: nodes[i].owner.path.clone(),
+            position: [p.x.to_f64(), p.y.to_f64(), p.z.to_f64()] })
+    }
+    result
+}

@@ -1,0 +1,207 @@
+/// Quaternions: (x, y, z) is the vector part and w the scalar part. Products, rotations, spherical
+/// interpolation, look rotations, and the turn into and out of a matrix, in the operation order of
+/// Cheetah's math.h. Good quaternions are unit length; `normalize` makes them so.
+/// Ported from PurrNet Cheetah, engine/include/purr/math.h, the quaternions (MIT).
+namespace be.core
+
+@derive(Copy, Eq)
+pub struct Quat {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub w: f32 = 1.0
+}
+
+pub const Quat.IDENTITY: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+@inline
+pub fn Quat.new(x: f32, y: f32, z: f32, w: f32) -> Quat { Quat { x, y, z, w } }
+
+@inline
+priv fn Quat.as_float4(q: Quat) -> Float4 { Float4 { x: q.x, y: q.y, z: q.z, w: q.w } }
+
+@inline
+priv fn Quat.from_float4(v: Float4) -> Quat { Quat { x: v.x, y: v.y, z: v.z, w: v.w } }
+
+pub fn Quat.dot(a: Quat, b: Quat) -> f32 { a.as_float4().dot(b.as_float4()) }
+
+pub fn Quat.conjugate(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+pub fn Quat.inverse(q: Quat) -> Quat {
+    let s = 1.0 / q.as_float4().dot(q.as_float4())
+    Quat { x: -q.x * s, y: -q.y * s, z: -q.z * s, w: q.w * s }
+}
+
+/// The identity for a quaternion too short to normalize, where dividing by its length would give NaN:
+/// a zeroed one is no rotation, and the identity is the one that turns nothing.
+pub fn Quat.normalize(q: Quat) -> Quat {
+    let len = q.as_float4().dot(q.as_float4())
+    if len > FLT_MIN_NORMAL { Quat.from_float4(Float4.splat(rsqrt(len)).mul(q.as_float4())) } else { Quat.IDENTITY }
+}
+
+/// Hamilton product: the rotation b followed by a.
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z
+        z: a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn Quat.rotate(q: Quat, v: Vec3) -> Vec3 {
+    let u = Vec3 { x: q.x, y: q.y, z: q.z }
+    let t = Vec3.splat(2.0).mul(u.cross(v))
+    v.add(Vec3.splat(q.w).mul(t)).add(u.cross(t))
+}
+
+pub fn Quat.forward(q: Quat) -> Vec3 { q.rotate(Vec3 { x: 0.0, y: 0.0, z: 1.0 }) }
+pub fn Quat.up(q: Quat) -> Vec3 { q.rotate(Vec3 { x: 0.0, y: 1.0, z: 0.0 }) }
+pub fn Quat.right(q: Quat) -> Vec3 { q.rotate(Vec3 { x: 1.0, y: 0.0, z: 0.0 }) }
+
+/// Rotation of `angle` radians around a normalized axis.
+pub fn Quat.axis_angle(axis: Vec3, angle: f32) -> Quat {
+    let s = sin(0.5 * angle)
+    let c = cos(0.5 * angle)
+    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+}
+
+/// Euler angles in radians, applied Z first, then X, then Y (Unity's default order).
+pub fn Quat.euler(xyz: Vec3) -> Quat {
+    let x = Quat.axis_angle(Vec3 { x: 1.0, y: 0.0, z: 0.0 }, xyz.x)
+    let y = Quat.axis_angle(Vec3 { x: 0.0, y: 1.0, z: 0.0 }, xyz.y)
+    let z = Quat.axis_angle(Vec3 { x: 0.0, y: 0.0, z: 1.0 }, xyz.z)
+    y.mul(x).mul(z)
+}
+
+/// Between two quaternions that are both zero (fields nothing set), the identity, as normalizing gives.
+pub fn Quat.nlerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let bv = if a.dot(b) < 0.0 { b.as_float4().neg() } else { b.as_float4() }
+    Quat.from_float4(a.as_float4().lerp(bv, Float4.splat(t))).normalize()
+}
+
+pub fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dt = a.dot(b)
+    let bv = b.as_float4()
+    if dt < 0.0 {
+        dt = -dt
+        bv = bv.neg()
+    }
+    if dt < 0.9995 {
+        let angle = acos(dt)
+        // 1 / sin(angle)
+        let s = rsqrt(1.0 - dt * dt)
+        let w1 = sin(angle * (1.0 - t)) * s
+        let w2 = sin(angle * t) * s
+        return Quat.from_float4(a.as_float4().mul(Float4.splat(w1)).add(bv.mul(Float4.splat(w2))))
+    }
+    a.nlerp(Quat.from_float4(bv), t)
+}
+
+/// The angle in radians between two rotations: 0 when either is zero, as the identity that
+/// normalizing gives is no turn.
+pub fn Quat.angle(a: Quat, b: Quat) -> f32 {
+    let d = a.conjugate().mul(b).normalize()
+    let half = asin(Vec3 { x: d.x, y: d.y, z: d.z }.length())
+    half + half
+}
+
+/// A direction scaled so that every finite, nonzero one can be normalized, subnormals and
+/// directions whose length would overflow too. Zero for anything else.
+pub fn Vec3.fromto_unit(v: Vec3) -> Vec3 {
+    if !is_finite(v.x) || !is_finite(v.y) || !is_finite(v.z) { return Vec3.splat(0.0) }
+    let largest = v.abs().cmax()
+    if largest == 0.0 { return Vec3.splat(0.0) }
+    v.div(Vec3.splat(largest)).normalize()
+}
+
+/// The shortest rotation between directions, whatever their lengths. Opposite directions turn
+/// about the least-aligned cardinal axis (X, then Y on ties).
+pub fn Quat.from_to(from: Vec3, to: Vec3) -> Quat {
+    let a = from.fromto_unit()
+    let b = to.fromto_unit()
+    if a.dot(a) == 0.0 || b.dot(b) == 0.0 { return Quat.IDENTITY }
+    let d = clamp(a.dot(b), -1.0, 1.0)
+    let axis = a.cross(b)
+    if d >= 0.0 { return Quat { x: axis.x, y: axis.y, z: axis.z, w: 1.0 + d }.normalize() }
+    let largest = axis.abs().cmax()
+    // Also exact opposites: where the cross product's arithmetic was fused it leaves a small residual.
+    if largest == 0.0 || (a.x == -b.x && a.y == -b.y && a.z == -b.z) {
+        let absolute = a.abs()
+        let side = if absolute.x <= absolute.y && absolute.x <= absolute.z { Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+            else if absolute.y <= absolute.z { Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+            else { Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+        let perpendicular = a.cross(side).fromto_unit()
+        return Quat { x: perpendicular.x, y: perpendicular.y, z: perpendicular.z, w: 0.0 }
+    }
+    // Near pi, cos(half-angle) comes from the cross product: 1 + dot would lose the small angle.
+    let scaled = axis.div(Vec3.splat(largest))
+    let length = scaled.length()
+    let sine = std.f32.sqrt(0.5 * (1.0 - d))
+    let vector = scaled.mul(Vec3.splat(sine / length))
+    Quat { x: vector.x, y: vector.y, z: vector.z, w: (largest * length) / (2.0 * sine) }.normalize()
+}
+
+/// The rotation matrix of a normalized quaternion.
+pub fn Float3x3.from_quat(q: Quat) -> Float3x3 {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w)
+    let (x2, y2, z2) = (x + x, y + y, z + z)
+    let (xx, yy, zz) = (x * x2, y * y2, z * z2)
+    let (xy, xz, yz) = (x * y2, x * z2, y * z2)
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2)
+    Float3x3 {
+        c0: Vec3 { x: 1.0 - (yy + zz), y: xy + wz, z: xz - wy }
+        c1: Vec3 { x: xy - wz, y: 1.0 - (xx + zz), z: yz + wx }
+        c2: Vec3 { x: xz + wy, y: yz - wx, z: 1.0 - (xx + yy) }
+    }
+}
+
+/// The quaternion of a rotation matrix (Shepperd's method: branch on the largest term).
+pub fn Quat.from_matrix(m: Float3x3) -> Quat {
+    let (m00, m11, m22) = (m.c0.x, m.c1.y, m.c2.z)
+    let trace = m00 + m11 + m22
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0) * 2.0
+        return Quat { x: (m.c1.z - m.c2.y) / s, y: (m.c2.x - m.c0.z) / s, z: (m.c0.y - m.c1.x) / s, w: 0.25 * s }
+    }
+    if m00 > m11 && m00 > m22 {
+        let s = std.f32.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        return Quat { x: 0.25 * s, y: (m.c1.x + m.c0.y) / s, z: (m.c2.x + m.c0.z) / s, w: (m.c1.z - m.c2.y) / s }
+    }
+    if m11 > m22 {
+        let s = std.f32.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        return Quat { x: (m.c1.x + m.c0.y) / s, y: 0.25 * s, z: (m.c2.y + m.c1.z) / s, w: (m.c2.x - m.c0.z) / s }
+    }
+    let s = std.f32.sqrt(1.0 + m22 - m00 - m11) * 2.0
+    Quat { x: (m.c2.x + m.c0.z) / s, y: (m.c2.y + m.c1.z) / s, z: 0.25 * s, w: (m.c0.y - m.c1.x) / s }
+}
+
+/// The rotation whose +z is `forward` and whose +y is as near `up` as it can be. Neither need be unit
+/// length. A zero or nonfinite forward gives the identity. An up that is zero, nonfinite or within
+/// 1e-5 of forward's line gives the shortest turn from +z to forward, as Unity's LookRotation does.
+pub fn Quat.look_rotation(forward: Vec3, up: Vec3) -> Quat {
+    let f = forward.fromto_unit()
+    let side = up.fromto_unit().cross(f)
+    if side.dot(side) < 1.0e-10 { return Quat.from_to(Vec3 { x: 0.0, y: 0.0, z: 1.0 }, forward) }
+    let u = f.cross(side.normalize()).normalize()
+    Quat.from_matrix(Float3x3 { c0: u.cross(f), c1: u, c2: f }).normalize()
+}
+
+/// Translation, rotation and scale: scales, then rotates, then translates.
+pub fn Float4x4.trs_quat(t: Vec3, r: Quat, s: Vec3) -> Float4x4 { Float4x4.trs(t, Float3x3.from_quat(r), s) }
+
+/// The rotation matrix of a normalized quaternion, in f64.
+pub fn Double3x3.from_quat(q: Quat) -> Double3x3 {
+    let (x, y, z, w) = (q.x.to_f64(), q.y.to_f64(), q.z.to_f64(), q.w.to_f64())
+    let (x2, y2, z2) = (x + x, y + y, z + z)
+    let (xx, yy, zz) = (x * x2, y * y2, z * z2)
+    let (xy, xz, yz) = (x * y2, x * z2, y * z2)
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2)
+    Double3x3 {
+        c0: Double3 { x: 1.0 - (yy + zz), y: xy + wz, z: xz - wy }
+        c1: Double3 { x: xy - wz, y: 1.0 - (xx + zz), z: yz + wx }
+        c2: Double3 { x: xz + wy, y: yz - wx, z: 1.0 - (xx + yy) }
+    }
+}
+
+pub fn Double4x4.trs_quat(t: Double3, r: Quat, s: Double3) -> Double4x4 { Double4x4.trs(t, Double3x3.from_quat(r), s) }

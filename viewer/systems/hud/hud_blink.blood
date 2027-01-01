@@ -1,0 +1,75 @@
+namespace viewer
+
+// A warning pulses fifteen times a second while the world behind it may stand still. Then only the gauges are drawn again,
+// over a copy of what lay behind them.
+
+/// What lay behind the gauges when the whole picture was last shown.
+struct Behind { x:u64 = 0, y:u64 = 0, w:u64 = 0, h:u64 = 0, px:Vec<u32> = [] }
+
+/// Half of the gauges' square with its edges, in the HUD's units.
+const GAUGES_REACH:f32 = 90.0
+
+// Left, top, width and height of the gauges in a window.
+fn gauges_place(w:u64,h:u64) -> (u64,u64,u64,u64) {
+    let k = h.to_f32()/HUD_TALL
+    let left = std.num.max(w.to_f32()-(VITALS_IN+GAUGES_REACH)*k,0.0).to_u64()
+    let top = std.num.max(h.to_f32()-(VITALS_UP+GAUGES_REACH)*k,0.0).to_u64()
+    let side = be.core.ceil(2.0*GAUGES_REACH*k).to_u64()+1
+    (left,top,std.num.min(side,w-std.num.min(left,w)),std.num.min(side,h-std.num.min(top,h)))
+}
+
+/// Call when everything but the HUD is in the picture.
+fn keep_under_hud(t:be.raster.Target,mut b:Behind) {
+    let wide = t.w.to_u64()
+    let (x,y,w,h) = gauges_place(wide,t.h.to_u64())
+    b.x = x
+    b.y = y
+    b.w = w
+    b.h = h
+    b.px.clear()
+    for j in 0..h { for i in 0..w { b.px.push(t.color[(y+j)*wide+x+i]) } }
+}
+
+// Draw the gauges over what lay behind them, and give their pixels as the window takes them.
+fn redraw_gauges(mut t:be.raster.Target,mut hud:Hud,b:Behind,v:forest.rules.Vitals,now:u64) -> Vec<u32> {
+    let wide = t.w.to_u64()
+    for j in 0..b.h { for i in 0..b.w { t.color[(b.y+j)*wide+b.x+i] = b.px[j*b.w+i] } }
+    draw_hud(mut t,mut hud,v,now)
+    let out = Vec.with_capacity<u32>(b.w*b.h)
+    for j in 0..b.h { for i in 0..b.w { out.push(x11_pixel(t.color[(b.y+j)*wide+b.x+i])) } }
+    out
+}
+
+/// Show only the gauges again. False when that isn't enough, as with the breath's bar in the middle.
+fn blink_hud(mut ui:Ui,g:Game) -> bool needs { Display,std.sys.Clock } {
+    let (x,y,w,h) = gauges_place(ui.t.w.to_u64(),ui.t.h.to_u64())
+    let b = std.mem.replace(mut ui.hud.behind,Behind {})
+    if !ui.set.hud || care_dozes(g) || g.vitals.air.under || b.px.is_empty() || b.x != x || b.y != y || b.w != w || b.h != h { return false }
+    let pixels = redraw_gauges(mut ui.t,mut ui.hud,b,g.vitals,std.sys.Clock.now())
+    ui.hud.behind = b
+    defer hold_pixels(pixels)
+    let image = Display.image(ui.s.display,ui.s.visual,ui.s.depth,2,0,pixels,w.to_u32(),h.to_u32(),32,w.to_i32()*4)
+    if image == 0 { return false }
+    defer { let _ = Display.release(image) }
+    Display.put(ui.s.display,ui.s.window,ui.s.gc,image,0,0,x.to_i32(),y.to_i32(),w.to_u32(),h.to_u32())
+    let _ = Display.flush(ui.s.display)
+    true
+}
+
+test "gauges drawn again alone look as if all had been, at any window shape" {
+    let v = forest.rules.Vitals { health:10.0,goal:40.0,fullness:0.3,thirst:0.8,energy:20.0,stamina:5.0 }
+    let sizes:[(i32,i32);3] = [(1280,720),(1920,1080),(640,700)]
+    for (w,h) in sizes {
+        let hud = plain_hud()
+        let bare = be.raster.Target.new(w,h,1)
+        for k in 0..bare.color.len() { bare.color[k] = 0xff000000 | (k*7919%65536).to_u32() }
+        let b = Behind {}
+        keep_under_hud(bare,mut b)
+        let whole = be.raster.Target.new(w,h,1)
+        for k in 0..bare.color.len() { whole.color[k] = bare.color[k] }
+        draw_hud(mut whole,mut hud,v,300000000)
+        draw_hud(mut bare,mut hud,v,0)
+        let out = redraw_gauges(mut bare,mut hud,b,v,300000000)
+        assert bare.color == whole.color && out.len() == b.w*b.h
+    }
+}

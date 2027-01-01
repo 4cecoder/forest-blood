@@ -1,0 +1,71 @@
+namespace viewer
+
+// Flying through a level opened by its number, to examine it. No game runs here.
+
+/// Look around until the window closes or the title is asked for. The checkpoint is kept in `file`.
+fn inspect_level(mut ui:Ui,mut session:forest.host.Session,file:str) -> After needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    let world = world_target(ui)
+    forest.host.use_detail(mut session,ui.set.preset == 0)
+    let motions:[str;10] = ["j","l","i","k","w","s","a","d","q","e"]
+    let period = forest.host.tick_ns(session)
+    let deadline = std.sys.Clock.now()+period
+    let dirty = true
+    forest.host.set_view_angle(mut session,ui.set.fov.to_f32())
+    loop {
+        if dirty {
+            let title = forest.host.draw_session(session,mut world)
+            stretch(world,mut ui.t,ui.set)
+            show_frame(ui.s,ui.t,title)
+            dirty = false
+        }
+        let idle = moving(ui.keys) == 0 && !forest.host.ticking(session)
+        if !idle && Display.pending(ui.s.display) == 0 {
+            let now = std.sys.Clock.now()
+            if now < deadline { std.sys.Clock.sleep(std.time.nanos(deadline-now)) }
+        }
+        for i in 0..64 {
+            if !(idle && i == 0) && Display.pending(ui.s.display) == 0 { break }
+            let event = next_event(ui.s)
+            let key = press(mut ui.keys,event)
+            if key == "" || key == "move" || key == "click" { continue }
+            if key == "close" { return .Leave }
+            if key == "resize" {
+                if resize(mut ui,event.x,event.y) { world = world_target(ui); dirty = true }
+                continue
+            }
+            if key == "escape" {
+                match run_pause(mut ui) { .Resume => {}, .Title => { return .Title }, .Leave => { return .Leave } }
+                forest.host.use_detail(mut session,ui.set.preset == 0)
+                forest.host.set_view_angle(mut session,ui.set.fov.to_f32())
+                world = world_target(ui)
+                deadline = std.sys.Clock.now()+period
+                dirty = true
+                continue
+            }
+            if key == "v" {
+                let written = try std.sys.Fs.write_atomic(file,forest.host.save_session(session))
+                std.sys.Stdio.eprintln(if written.is_ok() { "Saved $file" } else { "Could not save $file" })
+                continue
+            }
+            if key == "b" {
+                let back:Option<()> = try forest.host.load_checkpoint(mut session,file)
+                std.sys.Stdio.eprintln(if back.is_some() { "Restored $file" } else { "Missing or incompatible $file" })
+                deadline = std.sys.Clock.now()+period
+                dirty = true
+                continue
+            }
+            if key == "redraw" || forest.host.control(mut session,look_key(key,ui.set.invert)) { dirty = true }
+        }
+        let mask = moving(ui.keys)
+        if mask == 0 && !forest.host.ticking(session) { continue }
+        let now = std.sys.Clock.now()
+        if idle { deadline = now+period }
+        for _ in 0..advance_period(mut deadline,now,period) {
+            for i in 0..motions.len() {
+                if (mask & (1 << i)) != 0 { let _ = forest.host.control(mut session,look_key(motions[i],ui.set.invert)) }
+            }
+            let _ = forest.host.tick(mut session)
+            dirty = true
+        }
+    }
+}

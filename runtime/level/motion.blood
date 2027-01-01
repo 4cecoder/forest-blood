@@ -1,0 +1,66 @@
+namespace forest.host
+
+@derive(Copy)
+struct Walker {
+    vertical:f32 = 0.0
+    grounded:bool = false
+    vx:f32 = 0.0
+    vz:f32 = 0.0
+}
+
+// Semi-implicit Euler, one fixed physics step. Gravity and timing come from
+// the loaded world. Contacts stop the camera envelope, without slide or bounce.
+fn gravity_step(mut walker:Walker,g:Gallery,solids:CollisionWorld,from:be.core.Vec3,
+                gravity:be.core.Vec3,dt:f32) -> be.core.Vec3 {
+    if dt <= 0.0 || !dt.is_finite() { return from }
+    let velocity = be.core.Vec3.new(walker.vx,walker.vertical,walker.vz).add(gravity.scale(dt))
+    let delta = velocity.scale(dt)
+    let target = from.add(delta)
+    if !velocity.lengthsq().is_finite() || !target.lengthsq().is_finite() ||
+        !delta.lengthsq().is_finite() { return from }
+    let next = sweep_meshes(g,from,move_camera(solids,from,target))
+    if next != target {
+        // A ceiling hit while moving against gravity is not support.
+        walker = Walker { grounded:delta.dot(gravity) > 0.0 }
+    } else {
+        walker = Walker { vx:velocity.x,vertical:velocity.y,vz:velocity.z }
+    }
+    next
+}
+
+test "gravity step integrates supplied axes, handles zero acceleration and respects pause" {
+    let s = gallery_fixture()
+    let w = Walker {}
+    let gravity = be.core.Vec3.new(1.0,-4.0,2.0)
+    let p = gravity_step(mut w,s.g,s.solids,be.core.Vec3.ZERO,gravity,0.5)
+    assert p == be.core.Vec3.new(0.25,-1.0,0.5)
+    assert w.vertical == -2.0 && !w.grounded
+    assert gravity_step(mut w,s.g,s.solids,p,gravity,0.0) == p
+    assert gravity_step(mut w,s.g,s.solids,p,be.core.Vec3.ZERO,0.5) == p.scale(2.0)
+}
+
+test "camera settles on a thin primitive and rises without remaining grounded" {
+    let s = gallery_fixture()
+    let w = Walker {}
+    let m = be.core.Float4x4.IDENTITY
+    add_solid(mut s.solids,m,[10.0,0.1,10.0],be.core.Vec3.ZERO)
+    let gravity = be.core.Vec3.new(0.0,-8.0,0.0)
+    let p = be.core.Vec3.new(0.0,3.0,0.0)
+    for k in 0..200 { p = gravity_step(mut w,s.g,s.solids,p,gravity,0.02) }
+    assert w.grounded && w.vertical == 0.0 && p.y >= 0.2 && p.y < 0.202
+    w.vertical = 4.0
+    assert gravity_step(mut w,s.g,s.solids,p,gravity,0.02).y > p.y
+    assert !w.grounded && w.vertical > 0.0
+}
+
+test "a triangle stops high velocity without tunnelling, with ceiling distinct from ground" {
+    let s = gallery_fixture()
+    let m = s.g.items[0].matrix
+    s.g.surfaces.push(Instance { mesh:0,matrix:m,bound:s.g.items[0].bound })
+    let w = Walker { vz:100.0 }
+    let gravity = be.core.Vec3.new(0.0,0.0,-1.0)
+    let p = gravity_step(mut w,s.g,s.solids,be.core.Vec3.ZERO,gravity,0.1)
+    assert p.z > 3.84 && p.z < 3.85 && !w.grounded && w.vz == 0.0
+    let q = gravity_step(mut w,s.g,s.solids,be.core.Vec3.ZERO,gravity.scale(-100.0),0.5)
+    assert q.z > 3.84 && q.z < 3.85 && w.grounded
+}

@@ -1,0 +1,47 @@
+namespace viewer
+
+// Lays the air over the finished world: how far the sun's beams go first, small, then all of it.
+
+struct AirCard { beam:Shade, air:Shade, beams:u32, target:u32 }
+
+fn make_air_card(mut made:Made) -> Option<AirCard> needs { Gl,std.sys.Stdio } {
+    let .Some(beam) = noted_shade(mut made,SKY_VERTEX,BEAM_PIXEL) else { return .None }
+    let .Some(air) = noted_shade(mut made,SKY_VERTEX,AIR_PIXEL) else { return .None }
+    for (id,name,unit) in [(beam.id,c"deep",1i32),(beam.id,c"far_sun",13i32),(air.id,c"seen",0i32),(air.id,c"deep",1i32),(air.id,c"beams",2i32)] {
+        Gl.use_program(id)
+        Gl.set_int(Gl.uniform(id,name),unit)
+    }
+    let p:[u32;1] = [0]
+    Gl.textures(1,mut p)
+    note(mut made.textures,p)
+    let t:[u32;1] = [0]
+    Gl.targets(1,mut t)
+    note(mut made.targets,t)
+    .Some(AirCard { beam,air,beams:p[0],target:t[0] })
+}
+
+fn size_air(c:AirCard,w:i32,h:i32) needs { Gl } {
+    Gl.bind_texture(TEX,c.beams)
+    Gl.image(TEX,0,0x8230,std.num.max((w+1)/2,1),std.num.max((h+1)/2,1),0,0x8227,FLOAT,.None)
+    for (name,value) in [(0x2801u32,0x2600i32),(0x2800u32,0x2600i32),(0x2802u32,0x812fi32),(0x2803u32,0x812fi32)] { Gl.option(TEX,name,value) }
+    Gl.bind_target(TARGET,c.target)
+    Gl.attach_texture(TARGET,0x8ce0,TEX,c.beams,0)
+}
+
+fn show_air(mut c:Card,frame:[f32;80]) needs { Gl } {
+    keep_behind(c)
+    Gl.bind_array(c.empty)
+    let (w,h) = (c.w.to_u32().cast_signed(),c.h.to_u32().cast_signed())
+    Gl.bind_target(TARGET,c.air.target)
+    Gl.view(0,0,(w+1)/2,(h+1)/2)
+    Gl.use_program(c.air.beam.id)
+    Gl.set_four(c.air.beam.frame,20,frame)
+    Gl.draw(TRIANGLES,0,3)
+    Gl.bind_target(TARGET,c.target)
+    Gl.view(0,0,w,h)
+    show_picture(2,c.air.beams)
+    Gl.use_program(c.air.air.id)
+    Gl.set_four(c.air.air.frame,20,frame)
+    Gl.draw(TRIANGLES,0,3)
+    c.calls += 2
+}

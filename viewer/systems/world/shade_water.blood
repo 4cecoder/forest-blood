@@ -1,0 +1,144 @@
+namespace viewer
+
+// Shaders of the sea and the lakes. Both bend the picture behind them, which is copied before they are drawn.
+
+/// What is behind the water: `seen` and `deep` are copies of the picture and its depths.
+const BEHIND:str = """
+uniform sampler2D seen; uniform sampler2D deep;
+float away(vec2 uv) { return f[3].w/max(textureLod(deep,uv,0.0).r,1e-7); }
+"""
+
+const SEA_VERTEX:str = """
+uniform vec4 waves[32];
+out vec3 world; out vec2 rest; out float crest;
+void main() {
+    // Rings round the eye, each a little wider than the last.
+    float ring = float(gl_InstanceID+(gl_VertexID & 1)); float a = float(gl_VertexID >> 1)*0.0327249235;
+    float r = 0.5*(pow(1.055,ring)-1.0);
+    rest = f[0].xz+vec2(cos(a),sin(a))*r;
+    float gap = 0.055*(r+0.5);
+    vec3 p = vec3(rest.x,0.0,rest.y);
+    for (int i = 0; i < 32; i++) {
+        float k = length(waves[i].xy); float w = smoothstep(2.0,4.0,6.2831853/(k*gap));
+        if (w <= 0.0) break;
+        float at = dot(waves[i].xy,rest)-waves[i].w*f[0].w;
+        p.y += w*waves[i].z*cos(at); p.xz -= w*waves[i].xy/k*waves[i].z*sin(at);
+    }
+    crest = p.y; p.y += f[9].x; world = p;
+    gl_Position = project(p);
+}
+"""
+
+/// As the top side of the original's sea has it. Its numbers are those of the original's scene: absorption .028 a metre, 15 times
+/// over; refraction 1.8; fresnel from .02 by the power 5; roughness .2 of .02; edges fading by 16.4 a metre.
+const SEA_PIXEL:str = """
+uniform vec4 waves[32];
+in vec3 world; in vec2 rest; in float crest; out vec4 result;
+void main() {
+    float l = distance(world,f[0].xyz); vec3 v = (f[0].xyz-world)/max(l,1e-4);
+    float dot_size = l*fwidth(gl_FragCoord.x)*1.2/float(textureSize(seen,0).y)/max(abs(v.y),0.08);
+    vec2 g = vec2(0.0); float lost = 0.0;
+    for (int i = 0; i < 32; i++) {
+        float k = length(waves[i].xy); float w = smoothstep(2.0,6.0,6.2831853/(k*dot_size)); float steep = waves[i].z*k;
+        lost += (1.0-w*w)*steep*steep*0.5;
+        if (w > 0.0) g -= w*waves[i].xy*waves[i].z*sin(dot(waves[i].xy,rest)-waves[i].w*f[0].w);
+    }
+    vec3 n = normalize(vec3(-g.x,1.0,-g.y));
+    bool under = f[0].y < world.y && dot(n,v) < 0.0;
+    if (under) n = -n;
+    vec2 size = vec2(textureSize(seen,0)); vec2 uv = gl_FragCoord.xy/size;
+    float here = dot(world-f[0].xyz,f[3].xyz);
+    vec2 bent = clamp(uv+n.xz*0.029*min(1.0,4.0/here),vec2(0.001),vec2(0.999));
+    if (away(bent) < here) bent = uv;
+    float far = away(bent);
+    vec3 floor_at = f[0].xyz+(world-f[0].xyz)*(far/here);
+    float d = mix(max(world.y-floor_at.y,0.0),max(far-here,0.0),0.2);
+    vec3 refracted = textureLod(seen,bent,0.0).rgb;
+    float nv = max(dot(n,v),0.0), nl = max(dot(n,f[4].xyz),0.0);
+    float mirror = clamp(0.98*pow(1.0-nv,5.0)+0.02,0.0,1.0);
+    if (under) { result = vec4(mix(refracted,vec3(0.0,0.03,0.045)*f[6].xyz,mirror),1.0); return; }
+    vec3 c = refracted*1.8*exp(-d*0.42);
+    float share = d/500.0;
+    c = mix(c,vec3(0.0,0.0065,0.0130),0.12*(1.0-exp(-share*share*323.0)));
+    float through = pow(max(dot(vec3(-n.x,n.y,-n.z),f[4].xyz),0.0),4.0)*pow(1.0-nv,2.0)*clamp(crest,0.0,1.0);
+    c += vec3(0.716,0.956,0.456)*0.5*exp(-max(crest,0.2)*0.28)*through*0.1;
+    vec3 h = normalize(f[4].xyz+v); float nh = clamp(dot(n,h),0.0,1.0); float rough = 0.004+2.0*lost;
+    float glint = f[4].y < 0.0 ? 0.0 : min(0.2*exp(-2.0*(1.0-nh*nh)/rough/(1.0+nh))/(12.5664*rough)*sqrt(max(nl,0.01)/max(nv,0.01)),4.0);
+    vec3 r = reflect(-v,n); r.y = abs(r.y);
+    c = c*(1.0-mirror)*(f[5].xyz*nl+around(n)*0.35)+f[5].xyz*glint+sky(r)*mirror;
+    float edge = clamp(1.0-2.0*exp(-max(away(uv)-here,0.0)*max(abs(v.y),0.15)*16.4),0.0,1.0);
+    result = vec4(mix(textureLod(seen,uv,0.0).rgb,c,edge),1.0);
+}
+"""
+
+const POOL_VERTEX:str = """
+layout(location=0) in vec3 place; layout(location=1) in vec3 normal;
+uniform vec4 pool[4];
+out vec3 world;
+void main() { world = pool[0].xyz*place.x+pool[1].xyz*place.y+pool[2].xyz*place.z+pool[3].xyz; gl_Position = project(world); }
+"""
+
+/// The original's `The Forest/Water`, with `n` and `q` holding a material's numbers and lists in the order of the reader's.
+const POOL_PIXEL:str = """
+in vec3 world; out vec4 result;
+uniform vec4 pool[4]; uniform float n[19]; uniform vec4 q[12]; uniform float local;
+uniform samplerCube cube; uniform sampler2D fog; uniform sampler2D ripple0; uniform sampler2D ripple1;
+vec3 joined(vec3 a,vec3 b) { return normalize(vec3(a.xy+b.xy,a.z*b.z)); }
+vec3 ripples(sampler2D map,int at,float bump,vec3 sum) {
+    for (int i = 0; i < int(n[15]+0.5); i++) {
+        float much = bump*q[at+3][i];
+        if (q[at][i] == 0.0 || much == 0.0) continue;
+        float a = radians(q[at+1][i]); vec2 p = world.xz;
+        vec2 uv = vec2(p.x*cos(a)-p.y*sin(a)+q[at+2][i]*f[0].w*n[18],p.x*sin(a)+p.y*cos(a))/q[at][i];
+        vec4 t = texture(map,uv); vec2 xy = t.ag*2.0-1.0;
+        sum = joined(normalize(vec3(xy*much,sqrt(1.0-min(dot(xy,xy),1.0)))),sum);
+    }
+    return sum;
+}
+void main() {
+    vec3 to = f[0].xyz-world; float l = length(to); vec3 v = to/l;
+    float facing = f[0].y > pool[3].y ? 1.0 : 0.0;
+    float far = clamp(l/n[11],0.0,1.0);
+    vec3 flat_n = ripples(ripple0,0,n[13],vec3(0.0,0.0,1.0));
+    if (n[16] > 1.0 && far < 0.7) flat_n = ripples(ripple1,4,n[14]*(1.0-clamp(far*2.85714-1.0,0.0,1.0)),flat_n);
+    vec3 up = vec3(flat_n.x,flat_n.z,flat_n.y);
+    vec2 size = vec2(textureSize(seen,0)); vec2 uv = gl_FragCoord.xy/size;
+    float here = dot(world-f[0].xyz,f[3].xyz);
+    vec2 bent = clamp(uv+clamp(flat_n.xy*n[3]*(facing > 0.5 ? 1.0 : 5.0)/here,vec2(-0.08),vec2(0.08)),vec2(0.001),vec2(0.999));
+    if (away(bent)-here < n[2]) bent = uv;
+    // What it mirrors: a picture of its own surroundings, as seen in a box around it.
+    vec3 level = v*vec3(-1.0,1.0,-1.0);
+    vec3 r = normalize(mix(level,reflect(-v,up),n[10]*0.025));
+    vec3 half_box = vec3(length(pool[0].xyz),length(pool[1].xyz),length(pool[2].xyz))*n[9];
+    vec3 hit = (pool[3].xyz+sign(r)*half_box-world)/(sign(r)*max(abs(r),1e-5));
+    vec3 mirrored = texture(cube,r*min(hit.x,min(hit.y,hit.z))+world-pool[3].xyz).rgb*n[4];
+    vec3 refracted = textureLod(seen,bent,0.0).rgb*(facing > 0.5 ? n[8] : 1.0);
+    refracted = mix(refracted,q[11].rgb,q[11].a);
+    float murk = 1.0-exp(-pow(max(away(bent)-here,0.0)*n[0],n[1]));
+    vec2 on = local > 0.5 ? (world.xz-pool[3].xz)/(vec2(length(pool[0].xyz),length(pool[2].xyz))*n[17])+0.5 : (world.xz-q[9].xz)/n[17];
+    vec3 depths = textureLod(fog,on,far*n[12]).rgb;
+    float nl = clamp(dot(up,f[4].xyz),0.0,1.0), nv = abs(dot(up,v)), nh = clamp(dot(up,normalize(f[4].xyz+v)),0.0,1.0);
+    vec3 sun = f[5].xyz*nl;
+    vec3 c = mix(refracted,depths*sun,murk*facing);
+    float mirror = clamp((1.0-n[6])*pow(1.0-min(nv,1.0),n[5])+n[6],0.0,1.0);
+    if (facing < 0.5) mirror *= 0.75;
+    float bright = clamp(2.0*dot(mirrored,vec3(0.0396819,0.458022,0.00609654)),0.0,1.0);
+    vec3 dim = q[8].x*f[6].xyz*mix(q[8].y,1.0,bright);
+    vec3 shine = mix(mirrored*sun,dim,clamp(pow(1.0-nl,max(q[8].z,0.0)),0.0,1.0)*(q[8].z > 0.0 ? 1.0 : 0.0));
+    c = c*(1.0-mirror)+shine*mirror+pow(nh,n[7]*128.0)*q[10].rgb*sun;
+    float shore = clamp((away(uv)-here)/n[2],0.0,1.0);
+    result = vec4(mix(textureLod(seen,uv,0.0).rgb,c,shore),1.0);
+}
+"""
+
+/// How far one sees under water. How thick and what colour is a guess at how the original's two kinds look from within.
+const MURK_PIXEL:str = """
+uniform vec4 murk;
+in vec2 at; out vec4 result;
+void main() {
+    vec2 uv = gl_FragCoord.xy/vec2(textureSize(seen,0));
+    float d = min(away(uv),400.0);
+    vec3 c = textureLod(seen,uv,0.0).rgb*exp(-d*murk.w*vec3(1.6,0.9,0.8));
+    result = vec4(mix(murk.rgb*(f[5].xyz*max(f[4].y,0.0)+f[6].xyz),c,exp(-d*murk.w)),1.0);
+}
+"""
