@@ -45,7 +45,20 @@ import fcntl, hashlib, json, math, os, random, re, shutil, signal, struct, subpr
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STEAM = os.path.expanduser("~/.local/share/Steam/steamapps/common/The Forest")
+
+
+def default_install():
+    roots = ("~/.local/share/Steam", "~/.steam/steam", "~/.steam/root",
+             "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+             "~/snap/steam/common/.local/share/Steam")
+    games = [os.path.join(os.path.expanduser(root), "steamapps/common/The Forest") for root in roots]
+    for game in games:
+        if os.path.isfile(os.path.join(game, "TheForest_Data/globalgamemanagers")):
+            return game
+    return games[0]
+
+
+STEAM = default_install()
 
 
 def read_xwd(raw):
