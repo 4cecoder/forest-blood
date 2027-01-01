@@ -1,0 +1,31 @@
+# What a change must pass, on GitHub's own Linux machines. It holds no secrets and publishes nothing: a stranger's pull request runs here.
+# The game isn't there, so nothing that needs it runs: tools/play smoke is for whoever has the game.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - name: Libraries of the window
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libx11-dev libxrender-dev libgl-dev
+      - name: No game files
+        run: |
+          if git ls-files | grep -iE '\.(png|jpe?g|ppm|tga|dds|wav|ogg|mp3|bank|assets|resS|resource|bundle|dll|exe|so)$'; then
+              echo "Files like these don't belong in the repository."; exit 1
+          fi
+      - name: Types, lint, tests and build
+        run: tools/play check

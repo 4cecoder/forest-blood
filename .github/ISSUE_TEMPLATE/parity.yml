@@ -1,0 +1,20 @@
+name: Missing or different from the original
+description: A system, rule or detail of the original that isn't here yet
+labels: [parity]
+body:
+  - type: textarea
+    id: original
+    attributes:
+      label: What does the original do?
+      description: In your own words, with numbers if you know them, and how you know
+    validations: { required: true }
+  - type: textarea
+    id: ours
+    attributes:
+      label: What does Forest Blood do?
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: Which system?
+      placeholder: building, care, bag, world, sound ...

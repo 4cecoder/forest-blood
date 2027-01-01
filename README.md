@@ -1,5 +1,7 @@
 # Forest Blood: a fan-made, open-source engine for The Forest, in Blood
 
+[![check](https://github.com/4cecoder/forest-blood/actions/workflows/check.yml/badge.svg)](https://github.com/4cecoder/forest-blood/actions/workflows/check.yml) [![MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+
 Forest Blood is a from-scratch re-creation of the engine of **The Forest** (2018, Unity 5.6) in the [Blood programming language](https://blood-lang.org/).
 It reads the copy of the game that you own, draws the island with OpenGL 4.6, and plays natively on Linux without Unity, Mono, Wine or Proton.
 
@@ -77,7 +79,9 @@ Each system (`care`, `building`, `story`, `world`, `sound` and so on) has its ow
 work at once: [docs/SYSTEMS.md](docs/SYSTEMS.md). More: [live coding](docs/LIVE.md) · [inspecting Unity files](docs/INSPECT.md) ·
 [mods](docs/mods.md) · [finding and keeping an installation](docs/desktop-host.md).
 
-Pull requests are welcome. Bring tests. Never add the game's files, pictures of it, its texts or decompiled code.
+Pull requests are welcome: the [roadmap](https://github.com/4cecoder/forest-blood/issues/21) lists what is missing and in which order,
+[docs/WIRING.md](docs/WIRING.md) shows how to build and join a system, and [CONTRIBUTING.md](CONTRIBUTING.md) says what goes in and what never does.
+Report security faults [privately](SECURITY.md).
 
 ## Credits
 
@@ -88,3 +92,8 @@ files follow the layouts in [UnityPy](https://github.com/K0lb3/UnityPy), [AssetS
 The game's sounds are read from its FMOD banks: what each event plays and how (after [FModBankParser](https://github.com/Masusder/FModBankParser), [Apache 2.0](licenses/FModBankParser-Apache-2.0.txt)) and the Vorbis samples, decoded by Blood code written from the public Vorbis I specification. FMOD leaves the codebooks out of its samples; the twelve sets that the game names were made with [libvorbis](https://github.com/xiph/vorbis) ([BSD](licenses/libvorbis-BSD.txt)). Sound goes to PulseAudio or PipeWire, else to ALSA, each opened while the game runs. `FOREST_SOUND=off` plays nothing, `FOREST_SOUND=file:PATH.wav` writes the mix down instead. Echoes, equalizers, snapshots and sends are not read.
 
 Crunched textures are unpacked by a Blood port of [Crunch](https://github.com/Unity-Technologies/crunch) ([licence](licenses/Crunch-LICENSE.txt)). The title's and the world's film look follows the formulas of Unity's [Post Processing Stack v1](https://github.com/Unity-Technologies/PostProcessing/tree/v1) ([MIT](licenses/PostProcessingStack-MIT.txt)) and the Academy's ACES 1.0.3, with the settings in your installed game. Edges are smoothed in the way of Timothy Lottes' FXAA.
+
+## Licence
+
+[MIT](LICENSE) for this project's own code. Ported and vendored parts keep their licences, in `licenses/` and `vendor/bloodengine/`. The licence covers
+nothing of The Forest itself, which belongs to Endnight Games.

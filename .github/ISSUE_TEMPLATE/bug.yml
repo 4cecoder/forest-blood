@@ -1,0 +1,26 @@
+name: Something is wrong
+description: A crash, a fault, or something that differs from the original
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what should have?
+      description: Please don't attach screenshots, saves of others, or files of the original game. Words are enough.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen?
+      description: The steps, or a `tools/play run ...` line
+    validations: { required: true }
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `tools/play doctor`
+      render: json
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      placeholder: git rev-parse --short HEAD
