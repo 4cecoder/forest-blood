@@ -31,6 +31,27 @@ Exit 0 means all selected checks passed, 1 indicates missing or differing data a
 request or unavailable input. An unsupported format limits the report to format checks.
 `python3 tests/parity_command.py` exercises a wrong timestep, missing files and incompatible data using a temporary inspector.
 
+## Smoke performance limits
+
+Run `tools/play smoke` with the matching viewer build. The JSON includes measurements under
+`runs` and identifies each violation under `failed`. Two games can share the machine during a run.
+
+| Measurement | Maximum | Scope |
+| --- | ---: | --- |
+| peak_mb | 3500 MiB | Linux process high-water mark over the entire run |
+| load_ms | 15000 ms | Final selection through the first completed until:world step |
+| frame_ms | 33.33 ms (1000/30) | Mean full world redraw time after the first draw |
+| idle | 5% by default | One second of process CPU, with explicit idle:15 steps for active worlds |
+
+The load measurement includes input handling and the first world draw. Frame samples start after
+the limiter's wait and end after presentation. They exclude simulation, HUD-only updates and
+idle time. The mean is a rendering cost, not a displayed frame rate. Check `frames` for the sample
+count. Menu-only runs do not require world timings. Missing required measurements fail the run.
+
+Use `python3 tests/smoke_budgets.py` to test the gates without graphics or a local installation.
+Use `tools/play leaks` separately to measure growth across repeated interactions. Staying below
+a peak memory limit does not establish that memory is released.
+
 ## Everything it can do
 
 ```text

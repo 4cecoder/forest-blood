@@ -49,6 +49,9 @@ fn paint_game(mut ui:Ui,mut g:Game,mut pace:Pace,mut world:be.raster.Target) nee
         if now+SECOND/500 < pace.shown+SECOND/60 { std.sys.Clock.sleep(std.time.nanos(pace.shown+SECOND/60-now)) }
         pace.shown = std.sys.Clock.now()
     }
+    // Measure full redraws only, after the frame limiter. Exclude idle HUD pulses.
+    let timed = ui.trace && pace.dirty
+    let started = if timed { std.sys.Clock.now() } else { 0 }
     let flicker = !pace.dirty && flames_wait(ui)
     g.due = pace.deadline
     if pace.dirty || flicker || !blink_hud(mut ui,g) {
@@ -59,6 +62,7 @@ fn paint_game(mut ui:Ui,mut g:Game,mut pace:Pace,mut world:be.raster.Target) nee
         keep_under_hud(ui.t,mut ui.hud.behind)
         if ui.set.hud && !care_dozes(g) { draw_hud(mut ui.t,mut ui.hud,g.vitals,std.sys.Clock.now()) }
         show_frame(ui.s,ui.t,"Forest Blood")
+        if timed { std.sys.Stdio.eprintln("FRAME_NS ${std.sys.Clock.now()-started}") }
     }
     pace.owed = ui.trace
     pace.dirty = false
