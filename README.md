@@ -65,6 +65,8 @@ If Blood warns about your Clang, name another with `BLOOD_CC=/path/to/clang`.
 | W A S D, mouse | Walk and look |
 | Space, Left Shift, Left Control | Jump, run, crouch |
 | E | Take, use |
+| G | Drop one carried log per press |
+| P | Toggle HUD gauges |
 | I | Inventory |
 | B | Survival guide |
 | C | Save |

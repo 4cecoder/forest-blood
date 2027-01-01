@@ -75,3 +75,63 @@ test "a thing that lies costs nothing more, and only old sticks far away go" {
     assert !step_dropped(mut d,-9.81,1.0,|_p| -50.0) && d.at == at
     assert stays_lying(true,59.0,500.0) && stays_lying(true,500.0,19.0) && !stays_lying(true,61.0,21.0) && stays_lying(false,5000.0,500.0)
 }
+
+test "two logs put down without moving land side by side even during a bounce" {
+    let forward = be.core.Vec3.new(0.0,0.0,1.0)
+    let log = Dropped { at:be.core.Vec3.new(0.0,3.0,2.5),along:be.core.Vec3.new(1.0,0.0,0.0),half:2.58,thick:0.4 }
+    let .Some(first) = log_space(log,forward,[]) else { assert false; return }
+    assert first.z == log.at.z
+    for resting in [true,false] {
+        let prior = log
+        prior.lies = resting
+        if resting { prior.at.y = prior.thick }
+        let .Some(next) = log_space(log,forward,[prior]) else { assert false; return }
+        assert next.x == first.x && be.core.abs(next.z-first.z) >= 0.8
+    }
+}
+
+// Separate the horizontal footprints before releasing another log. Count airborne
+// logs too, since they can reach the ground before the new one does.
+fn logs_cross(a:Dropped,b:Dropped) -> bool {
+    let d = a.at.sub(b.at)
+    let u = fall_way(a.along)
+    let v = fall_way(b.along)
+    let across = be.core.Vec3.new(u.z,0.0,-u.x)
+    let other = be.core.Vec3.new(v.z,0.0,-v.x)
+    for axis in [u,v,across,other] {
+        let span = a.half*be.core.abs(u.dot(axis))+b.half*be.core.abs(v.dot(axis))
+        if be.core.abs(d.dot(axis)) >= span+a.thick+b.thick+0.02 { return false }
+    }
+    true
+}
+
+/// Keep the usual drop point when clear. Search outwards in front of the
+/// player, never consuming a carried log when all nearby positions are blocked.
+pub fn log_space(log:Dropped,ahead:be.core.Vec3,others:Vec<Dropped>) -> Option<be.core.Vec3> {
+    let gap = be.core.max(0.25,2.0*log.thick+0.04)
+    for n in 0..5 {
+        let offset = ((n+1)/2).to_f32()*gap*(if n%2 == 0 { -1.0 } else { 1.0 })
+        if offset < -1.25 || offset > 2.5 { continue }
+        for side in [0.0f32,1.0f32,-1.0f32] {
+            let candidate = log
+            candidate.at = log.at.add(ahead.scale(offset)).add(log.along.scale(side*gap))
+            let clear = true
+            for other in others {
+                if be.core.abs(candidate.at.y-other.at.y) < 6.0 && logs_cross(candidate,other) { clear = false; break }
+            }
+            if clear { return .Some(candidate.at) }
+        }
+    }
+    .None
+}
+
+test "a crossed pile blocks a drop while a distant log leaves it unchanged" {
+    let forward = be.core.Vec3.new(0.0,0.0,1.0)
+    let log = Dropped { at:be.core.Vec3.ZERO,along:be.core.Vec3.new(1.0,0.0,0.0),half:2.58,thick:0.4 }
+    let cross = log
+    cross.along = forward
+    assert log_space(log,forward,[cross]).is_none()
+    cross.at.x = 10.0
+    let .Some(p) = log_space(log,forward,[cross]) else { assert false; return }
+    assert p.length() == 0.0
+}
