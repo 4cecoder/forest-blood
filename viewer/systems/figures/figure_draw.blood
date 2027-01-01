@@ -39,8 +39,6 @@ fn figure_bind() -> Vec<be.core.Float4x4> {
     let one = be.core.Vec3 { x:1.0, y:1.0, z:1.0 }
     let root = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:0.95, z:0.0 }, be.core.Quat.IDENTITY, one)
     let torso = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:0.45, z:0.0 }, be.core.Quat.IDENTITY, one)
-    let arm = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:0.4, z:0.0 }, be.core.Quat.IDENTITY, one)
-    let leg = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:-0.05, z:0.0 }, be.core.Quat.IDENTITY, one)
     [root, be.core.Float4x4.mul(root, torso),
      be.core.Float4x4.mul(be.core.Float4x4.mul(root, torso), be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.28, y:0.4, z:0.0 }, be.core.Quat.IDENTITY, one)),
      be.core.Float4x4.mul(be.core.Float4x4.mul(root, torso), be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.28, y:0.4, z:0.0 }, be.core.Quat.IDENTITY, one)),
