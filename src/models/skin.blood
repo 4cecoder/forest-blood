@@ -22,7 +22,10 @@ fn skin_buffers(b:[u8],mut c:Cursor) -> MeshSkin fails { std.Malformed } {
     let poses = Vec.new<[f32;16]>()
     for i in 0..count {
         let matrix:[f32;16] = [0.0;16]
-        for j in 0..16 { matrix[j] = float32(b,mut c)? }
+        for j in 0..16 {
+            matrix[j] = float32(b,mut c)?
+            if !matrix[j].is_finite() { fail std.Malformed { at:c.pos-4 } }
+        }
         poses.push(matrix)
     }
     let hashes = Vec.new<u32>()
@@ -34,6 +37,7 @@ fn skin_buffers(b:[u8],mut c:Cursor) -> MeshSkin fails { std.Malformed } {
     if compression > 3 { fail std.Malformed { at:c.pos } }
     advance(mut c,3)?
     let size = number(b,mut c,4)?
+    if size % 2 != 0 || size > 8388608 { fail std.Malformed { at:c.pos } }
     advance(mut c,size)?
     advance(mut c,(4-c.pos%4)%4)?
     let total = records(b,mut c,32)?
@@ -162,4 +166,20 @@ pub fn skin_report(b:[u8]) -> SkinReport fails { std.Malformed } {
         }
     }
     r
+}
+
+test "skin rejects an infinite bind matrix element" {
+    let b:[u8;96] = [0;96]
+    b[0]=1
+    b[6]=128
+    b[7]=127
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    assert (try skin_buffers(b,mut c)).is_err()
+}
+
+test "skin rejects an odd byte count for 16 bit indices" {
+    let b:[u8;40] = [0;40]
+    b[16]=1
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    assert (try skin_buffers(b,mut c)).is_err()
 }
