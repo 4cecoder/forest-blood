@@ -39,6 +39,7 @@ fn paint_world(mut ui:Ui,mut g:Game,mut world:be.raster.Target) needs { Gl,std.s
     let aspect = world.w.to_f32()/world.h.to_f32()
     let (s,time) = scene_sight(ui,g,aspect) ?? (sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),aspect),g.run.time)
     ui.cards[0].looks = ui.set.looks
+    ui.cards[0].figures.anchor = preview_anchor(ui.preview_figure,ui.cards[0].figures.anchor,s)
     draw_outdoors(mut ui.cards[0],s,time,std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world)
 }
 

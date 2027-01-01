@@ -9,6 +9,7 @@ struct Ui {
     back:Vec<u32> = [], born:u64 = 0, cave:Vec<u32> = [], cave_w:u64 = 0, thumbs:Vec<Art> = [], mat:Option<Mat> = .None, book:Option<Book> = .None,
     /// Print each settled screen as a line of JSON, for tools/play.
     trace:bool = false,
+    preview_figure:bool = false,
     /// The open world on the graphics card, while one is loaded, and whether the card can be used at all.
     cards:Vec<Card> = [], gl:bool = false, sound:Sound = Sound {},
     /// The saved keys while the key-binding tab holds unsaved ones in `set`; empty otherwise.
