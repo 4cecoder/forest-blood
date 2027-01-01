@@ -2,11 +2,12 @@
 
 State of 1 January 2027. Each line links to an issue with the details, where the code goes and when it's done. The order of work is in the
 [roadmap](https://github.com/4cecoder/forest-blood/issues/21).
+Character likenesses, recorded performances and opening choreography are tracked separately in [content review #34](https://github.com/4cecoder/forest-blood/issues/34).
 
 | System | Works | Missing | Issues |
 | --- | --- | --- | --- |
-| People and animals | nothing is drawn yet | bodies, arms in view, other players, enemies, animals | [1](https://github.com/4cecoder/forest-blood/issues/1) [2](https://github.com/4cecoder/forest-blood/issues/2) [3](https://github.com/4cecoder/forest-blood/issues/3) [4](https://github.com/4cecoder/forest-blood/issues/4) [5](https://github.com/4cecoder/forest-blood/issues/5) |
-| Opening | flight, crash, waking | Timmy, passengers, some sounds, the storm | [6](https://github.com/4cecoder/forest-blood/issues/6) |
+| People and animals | skin weights, bind poses and clip curves can be read | drawing bodies, arms in view, other players, enemies, animals | [1](https://github.com/4cecoder/forest-blood/issues/1) [2](https://github.com/4cecoder/forest-blood/issues/2) [3](https://github.com/4cecoder/forest-blood/issues/3) [4](https://github.com/4cecoder/forest-blood/issues/4) [5](https://github.com/4cecoder/forest-blood/issues/5) |
+| Opening | flight, crash, waking | actor and prop playback, timed sound and weather changes | [6](https://github.com/4cecoder/forest-blood/issues/6) |
 | Trees | felling trees, carrying logs, cutting bushes | harm from falling trees, sap, rolling logs, loose sticks after loading | [7](https://github.com/4cecoder/forest-blood/issues/7) |
 | Luggage and litter | cases open and stay open; litter over the island | the original's exact places, cloth's model, caves | [8](https://github.com/4cecoder/forest-blood/issues/8) |
 | Building | walls, fences, floors, roofs, stairs, shelters, fires, storage | plans drawn from points; dock, garden, bridge; legs and tree houses; working traps; damage; rafts | [9](https://github.com/4cecoder/forest-blood/issues/9) [22](https://github.com/4cecoder/forest-blood/issues/22) [23](https://github.com/4cecoder/forest-blood/issues/23) [24](https://github.com/4cecoder/forest-blood/issues/24) [25](https://github.com/4cecoder/forest-blood/issues/25) |

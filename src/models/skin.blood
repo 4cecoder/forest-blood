@@ -1,0 +1,185 @@
+namespace forest.unity
+
+pub struct Influence { pub weights:[f32;4], pub bones:[u32;4] }
+pub struct MeshSkin {
+    /// Unity column-major inverse bind transforms in palette order.
+    pub poses:Vec<[f32;16]>, pub hashes:Vec<u32>, pub root:u32,
+    pub vertices:Vec<Influence>
+}
+
+/// Read Unity 5.6 skin buffers separately so static geometry needs no palette allocation.
+pub fn mesh_skin_at(b:[u8], entry:Entry) -> MeshSkin fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if b.len() < 17 || entry.class_id != 43 { fail std.Malformed { at:entry.offset } }
+    let c = Cursor { pos:entry.offset,end:entry.offset+entry.size,be:b[16]==1 }
+    let _ = mesh_sections(b,mut c)?
+    skin_buffers(b,mut c)?
+}
+
+fn skin_buffers(b:[u8],mut c:Cursor) -> MeshSkin fails { std.Malformed } {
+    let count = records(b,mut c,64)?
+    if count > 65536 { fail std.Malformed { at:c.pos } }
+    let poses = Vec.new<[f32;16]>()
+    for i in 0..count {
+        let matrix:[f32;16] = [0.0;16]
+        for j in 0..16 {
+            matrix[j] = float32(b,mut c)?
+            if !matrix[j].is_finite() { fail std.Malformed { at:c.pos-4 } }
+        }
+        poses.push(matrix)
+    }
+    let hashes = Vec.new<u32>()
+    let n = records(b,mut c,4)?
+    if n != 0 && n != count { fail std.Malformed { at:c.pos } }
+    for i in 0..n { hashes.push(word32(b,mut c)?) }
+    let root = word32(b,mut c)?
+    let compression = number(b,mut c,1)?
+    if compression > 3 { fail std.Malformed { at:c.pos } }
+    advance(mut c,3)?
+    let size = number(b,mut c,4)?
+    if size % 2 != 0 || size > 8388608 { fail std.Malformed { at:c.pos } }
+    advance(mut c,size)?
+    advance(mut c,(4-c.pos%4)%4)?
+    let total = records(b,mut c,32)?
+    if total > 65536 { fail std.Malformed { at:c.pos } }
+    let vertices = Vec.new<Influence>()
+    for i in 0..total {
+        let weights:[f32;4] = [0.0;4]
+        let bones:[u32;4] = [0;4]
+        for j in 0..4 {
+            let w = float32(b,mut c)?
+            if !(w >= 0.0 && w <= 1.0) { fail std.Malformed { at:c.pos } }
+            weights[j] = w
+        }
+        for j in 0..4 {
+            let bone = word32(b,mut c)?
+            if weights[j] > 0.0 {
+                if bone.to_u64() >= count { fail std.Malformed { at:c.pos } }
+                bones[j] = bone
+            }
+        }
+        vertices.push(Influence { weights,bones })
+    }
+    advance(mut c,4)?
+    let length = number(b,mut c,4)?
+    if total != 0 && total != length { fail std.Malformed { at:c.pos } }
+    if compression != 0 {
+        let channels = number(b,mut c,4)?
+        if size != 0 || length != 0 || channels > 32 { fail std.Malformed { at:c.pos } }
+        advance(mut c,channels*4)?
+        if number(b,mut c,4)? != 0 { fail std.Malformed { at:c.pos } }
+        let xyz = packed_vector(b,mut c,true)?
+        if xyz.count == 0 || xyz.count % 3 != 0 || xyz.count > 65536*3 { fail std.Malformed { at:c.pos } }
+        for i in 0..3 { packed_vector(b,mut c,true)? }
+        let w = packed_vector(b,mut c,false)?
+        for i in 0..2 { packed_vector(b,mut c,false)? }
+        packed_vector(b,mut c,true)?
+        let ids = packed_vector(b,mut c,false)?
+        unpack_skin(b,w,ids,xyz.count/3,count,mut vertices)?
+    }
+    MeshSkin { poses,hashes,root,vertices }
+}
+
+test "one bone with a translated bind pose and one fully weighted vertex" {
+    let b:[u8;136] = [0;136]
+    b[0]=1
+    b[55]=64
+    b[68]=1
+    b[72]=42
+    b[76]=9
+    b[88]=1
+    b[94]=128
+    b[95]=63
+    b[128]=1
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    let skin = skin_buffers(b,mut c)?
+    assert skin.poses[0][12] == 2.0
+    assert skin.hashes[0] == 42 && skin.root == 9
+    assert skin.vertices[0].weights[0] == 1.0
+    b[108]=1
+    c.pos=0
+    assert (try skin_buffers(b,mut c)).is_err()
+}
+
+// Each vertex consumes up to three explicit weights. The fourth fills the remainder to 31.
+fn unpack_skin(b:[u8],w:Packed,ids:Packed,length:u64,count:u64,mut out:Vec<Influence>) fails { std.Malformed } {
+    if w.count == 0 && ids.count == 0 { return }
+    let wi:u64 = 0
+    let bi:u64 = 0
+    for i in 0..length {
+        let weights:[f32;4] = [0.0;4]
+        let bones:[u32;4] = [0;4]
+        let left:u64 = 31
+        for j in 0..4 {
+            if left == 0 { break }
+            let value = left
+            if j < 3 {
+                if wi >= w.count { fail std.Malformed { at:w.data } }
+                value = packed_uint(b,w,wi)
+                wi += 1
+            }
+            if value > left || bi >= ids.count { fail std.Malformed { at:ids.data } }
+            let bone = packed_uint(b,ids,bi)
+            if bone >= count { fail std.Malformed { at:ids.data } }
+            weights[j] = value.to_f32()/31.0
+            bones[j] = bone.to_u32()
+            left -= value
+            bi += 1
+        }
+        out.push(Influence { weights,bones })
+    }
+    if wi != w.count || bi != ids.count { fail std.Malformed { at:w.data } }
+}
+
+test "packed weights complete the fourth influence before the next vertex" {
+    let b:[u8;9] = [10,9,8,31,0,1,2,3,1]
+    let w = Packed { count:4,bits:8,data:0,origin:0.0,step:0.0 }
+    let ids = Packed { count:5,bits:8,data:4,origin:0.0,step:0.0 }
+    let out = Vec.new<Influence>()
+    unpack_skin(b,w,ids,2,4,mut out)?
+    assert out[0].weights[3] == 4.0/31.0 && out[0].bones[3] == 3
+    assert out[1].weights[0] == 1.0 && out[1].bones[0] == 1
+    b[0]=32
+    assert (try unpack_skin(b,w,ids,2,4,mut out)).is_err()
+}
+
+@derive(std.Json)
+pub struct SkinReport { pub meshes:u64, pub weighted:u64, pub vertices:u64, pub rejected:Vec<u64> }
+
+/// Summarise compatibility without exporting mesh data.
+pub fn skin_report(b:[u8]) -> SkinReport fails { std.Malformed } {
+    let dir = serialized(b)?
+    if dir.version != 17 || !player56(dir.engine) { fail std.Malformed { at:0 } }
+    let r = SkinReport { meshes:0,weighted:0,vertices:0,rejected:Vec.new<u64>() }
+    for i in 0..dir.entries.len() {
+        let entry = dir.entries[i]
+        if entry.class_id != 43 { continue }
+        r.meshes += 1
+        match try mesh_skin_at(b,entry) {
+            .Ok(skin) => {
+                if skin.vertices.len() != 0 {
+                    r.weighted += 1
+                    r.vertices += skin.vertices.len()
+                }
+            }
+            .Err(_) => { r.rejected.push(i) }
+        }
+    }
+    r
+}
+
+test "skin rejects an infinite bind matrix element" {
+    let b:[u8;96] = [0;96]
+    b[0]=1
+    b[6]=128
+    b[7]=127
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    assert (try skin_buffers(b,mut c)).is_err()
+}
+
+test "skin rejects an odd byte count for 16 bit indices" {
+    let b:[u8;40] = [0;40]
+    b[16]=1
+    let c = Cursor { pos:0,end:b.len(),be:false }
+    assert (try skin_buffers(b,mut c)).is_err()
+}

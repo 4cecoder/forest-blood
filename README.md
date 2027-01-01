@@ -37,10 +37,26 @@ in `~/.blood`, Clang 22, the Xlib, Xrender and GL development files, and The For
 ```sh
 git clone https://github.com/4cecoder/forest-blood
 cd forest-blood
-tools/inspector.sh build viewer.main --release -o "$PWD/forest-view"
-./forest-view                    # finds the game in your Steam libraries, or give its folder
-tools/play doctor                # if something doesn't work: what is missing, and how to mend it
+./forest build viewer
+./forest                         # finds the game in Steam libraries
+./forest play "/path/to/The Forest"
+./forest doctor --plain
 ```
+
+The Linux launcher runs the standalone `forest-view` binary. It uses Steam library
+manifests, including Flatpak and Snap locations. An explicit install folder wins.
+The inspector has a separate build and runs without opening a game window.
+
+```sh
+./forest build inspector
+./forest inspect preflight
+./forest inspect skin-report "/path/to/The Forest/TheForest_Data/resources.assets"
+```
+
+For development, `./forest live` delegates to `tools/play live`, which builds
+its own host and reloadable viewer. See [live development](docs/LIVE.md).
+Run `python3 tests/launcher.py` to check dispatch and `python3 tests/linux_steam.py`
+after building the inspector to check Steam discovery with temporary libraries.
 
 If Blood warns about your Clang, name another with `BLOOD_CC=/path/to/clang`.
 

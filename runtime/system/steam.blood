@@ -90,7 +90,8 @@ pub fn steam_roots(home:str) -> Vec<str> needs { std.sys.Fs } {
     let roots:Vec<str> = []
     if !library_path(home) { return roots }
     let defaults:Vec<str> = ["$home/.local/share/Steam","$home/.steam/steam","$home/.steam/root",
-        "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam","$home/Library/Application Support/Steam"]
+        "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+        "$home/snap/steam/common/.local/share/Steam","$home/Library/Application Support/Steam"]
     let checked = Set.new<str>()
     let candidates = defaults.clone()
     for base in defaults {
