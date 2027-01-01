@@ -26,11 +26,38 @@ fn draw_hints(mut ui:Ui,g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks
     ui.mat = .Some(mat)
 }
 
-/// What is heard at a moment of the opening. Only the crash has a cue yet; the sound system can take the rest from here.
+// The cabin engine owns a tag so the crash can stop it without interrupting the other effects.
+const ENGINE_TAG:u64 = 5
+
+fn start_cabin_audio(mut ui:Ui) {
+    ui.sound.world = .None
+    order(mut ui,.Clear)
+    order(mut ui,.Hush { on:false })
+}
+
+fn cabin_effect(mut ui:Ui,cue:Cue,tag:u64) {
+    ui.sound.last = .Some(cue)
+    ui.sound.cues += 1
+    order(mut ui,.Play { tag,path:cue_sound(cue).path,place:.None,values:[],over:false })
+}
+
 fn scene_noise(mut ui:Ui,sound:forest.rules.OpeningSound) {
     match sound {
-        .Ground => play_cue(mut ui,.Crash),
-        .Flight | .Book | .Attendant | .Fall | .Blow | .Taken | .Stand | .Hush => {}
+        .Flight => cabin_effect(mut ui,.Cabin,ENGINE_TAG),
+        .Book => cabin_effect(mut ui,.CabinBook,6),
+        .Attendant => cabin_effect(mut ui,.Attendant,7),
+        .Fall => cabin_effect(mut ui,.Breakup,8),
+        .Ground => {
+            order(mut ui,.Stop { tag:ENGINE_TAG,fade:false })
+            cabin_effect(mut ui,.Crash,9)
+            cabin_effect(mut ui,.Slide,10)
+        }
+        .Blow => cabin_effect(mut ui,.HeadImpact,11),
+        .Taken => cabin_effect(mut ui,.Crawl,12),
+        .Stand => cabin_effect(mut ui,.Stand,13),
+        .Hush => {
+            for tag in ENGINE_TAG..14 { order(mut ui,.Stop { tag,fade:false }) }
+        }
     }
 }
 

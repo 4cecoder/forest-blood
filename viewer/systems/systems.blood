@@ -19,7 +19,7 @@ fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.
 /// `dt` seconds have passed and the player has walked. True when the world has to be drawn again.
 fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let moved = step_scene(mut ui,mut g,dt)
-    if scene_busy(g) { step_noises(mut ui,mut g,dt); return true }
+    if scene_busy(g) { return true }
     moved = step_bag(mut ui,mut g,dt) || moved
     moved = step_care(mut ui,mut g,dt) || moved
     moved = step_felling(mut ui,mut g,dt) || moved // before the building, which takes the same key

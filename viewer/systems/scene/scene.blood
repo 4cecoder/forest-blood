@@ -27,6 +27,7 @@ fn begin_scene(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,s
     if ui.cards[0].flight.is_none() { std.sys.Stdio.eprintln("Can't draw the opening; starting in the wreck") }
     if base != "" || ui.cards[0].flight.is_none() { end_scene(mut ui,mut g); return }
     g.scene.o = forest.rules.new_opening()
+    start_cabin_audio(mut ui)
     g.scene.site = g.run.site
     g.scene.feet = forest.host.feet(g.session)
     g.scene.yaw = g.session.eye.yaw
