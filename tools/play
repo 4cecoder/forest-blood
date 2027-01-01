@@ -652,7 +652,7 @@ SMOKE = {
     # A tree felled with the plane axe: its sides, its fall, its logs; one carried and put down; all there after loading.
     # Keep the approach reproducible. Random crash sites can strand the test walker before its first swing.
     "trees": ["site:3", "give:80:1"] + NEW + ["wait:1", "hold:w:4", "i", 'until:"open": true', "at:80", "wait:0.4", "press:1", 'until:"hands": [80]', 'until:"open": false', "wait:1", "stem:tree", 'strike:"begun": {', 'strike:"falling": 1', 'until:"falling": 0', 'expect:"felled": 1', "stem:78", "e", 'until:"carried_logs": 1',
-                    "g", 'until:"carried_logs": 0', "wait:2", "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE",
+                    "shot:carrying", "g", 'until:"carried_logs": 0', "wait:2", "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE",
                     "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", 'until:"felled": 1', 'expect:"drops": [[78,'],
     # The graphics tab from the pause menu: each row that works is changed and shown, and the world is drawn with it.
     "settings": NEW + ["wait:1", "look:400,0", "hold:w:1", "wait:1", "shot:as-it-was", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:DISPLAY SETTINGS", "click:270,94", "until:GRAPHIC SETTINGS",

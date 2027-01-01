@@ -107,10 +107,16 @@ fn shoulder_less(ui:Ui,mut g:Game) -> bool {
 // The original lays it two metres behind its place on the shoulder's front and turns it across (LogControler.PutDown).
 fn put_log_down(mut ui:Ui,mut g:Game) {
     let .Some(kind) = log_kind(ui) else { return }
-    if !shoulder_less(ui,mut g) { return }
     let ahead = flat_ahead(g)
     let at = forest.host.feet(g.session).add(ahead.scale(LOG_AHEAD)).add(be.core.Vec3.new(0.0,LOG_UP,0.0))
-    lay_drop(mut ui,mut g,kind,at,be.core.Vec3.new(ahead.z,0.0,-ahead.x),false)
+    let along = be.core.Vec3.new(ahead.z,0.0,-ahead.x)
+    let k = ui.cards[0].out.trees.drops[kind]
+    let log = forest.rules.Dropped { at,along,half:k.half,thick:k.thick }
+    let others:Vec<forest.rules.Dropped> = []
+    for l in g.trees.lying { if l.kind == kind { others.push(l.drop) } }
+    let .Some(place) = forest.rules.log_space(log,ahead,others) else { return }
+    if !shoulder_less(ui,mut g) { return }
+    lay_drop(mut ui,mut g,kind,place,along,false)
     play_cue(mut ui,.Drop)
 }
 /// Where a log is let go, from the feet. Guesses.
@@ -140,7 +146,20 @@ fn draw_trees(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
         bag_stamp(mut ui,mut mat,ITEM_KEYS+forest.rules.LOG,ui_wide(ui)*0.5+0.3*half,(-0.45+0.22*n.to_f32())*half+side*0.5,side,side,.None,1.0)
     }
     ui.mat = .Some(mat)
+    if ui.set.hud && g.trees.shoulder.logs > 0 {
+        let label = log_hint(g.trees.shoulder.logs,ui.set.keys[ACT_DROP])
+        hint(mut ui,label,MARKS_UP-72.0,WHITE)
+    }
 }
+
+fn log_hint(count:u64,sym:u32) -> str {
+    if count == 0 { return "" }
+    let carried = if count == 1 { "1 LOG" } else { "$count LOGS" }
+    if sym == 0 { return "$carried     BIND DROP IN CONTROLS" }
+    let action = if count == 1 { "DROP" } else { "DROP ONE" }
+    "$carried     ${key_name(sym)}  $action"
+}
+
 const LOG_SIDE:f32 = 0.7
 
 // The nearest logs and sticks that lie: item, and where.
@@ -154,4 +173,12 @@ fn trace_lying(ui:Ui,g:Game) -> str {
         n += 1
     }
     out
+}
+
+test "the drop hint uses the current key and says one log per press" {
+    let keys = forest.host.default_keys()
+    assert log_hint(0,keys[ACT_DROP]) == ""
+    assert log_hint(1,keys[ACT_DROP]) == "1 LOG     G  DROP"
+    assert log_hint(2,0x78) == "2 LOGS     X  DROP ONE"
+    assert log_hint(1,0) == "1 LOG     BIND DROP IN CONTROLS"
 }
