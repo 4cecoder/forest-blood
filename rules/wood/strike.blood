@@ -130,3 +130,21 @@ test "a blow meets the nearest thing along the gaze, within reach and not behind
     assert met([false,true,false,false],5.0) == .Some(0)
     assert met([false,true,false,false],4.4).is_none() && met([true,true,true,false],5.0).is_none()
 }
+
+test "a tired swing does less harm: slower, later, and draining makes the next one tired" {
+    let fresh = Swing {}
+    let v = Vitals { stamina:100.0,energy:100.0 }
+    assert begin_swing(mut fresh,mut v,axe())
+    let tired = Swing {}
+    let v2 = Vitals { stamina:20.0,energy:100.0 }
+    assert begin_swing(mut tired,mut v2,axe())
+    assert tired.rate < fresh.rate
+    // Drain: swing at 35 stamina costs 6, next swing starts below TIRED_BELOW.
+    let s = Swing {}
+    let v3 = Vitals { stamina:35.0,energy:100.0 }
+    assert begin_swing(mut s,mut v3,axe())
+    assert v3.stamina < 30.0
+    let s2 = Swing {}
+    assert begin_swing(mut s2,mut v3,axe())
+    assert s2.rate < s.rate
+}
