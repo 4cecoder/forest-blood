@@ -137,16 +137,6 @@ fn read_passengers(s:Stock,mut w:Work,mut rig:Rig,c:Cast) {
         let .Some(slots) = skin_slots(c,rig,r.bones) else { gap(mut w.out.figures,"B103",a.name,r.owner,"resolve passenger bone links"); continue }
         let .Some(part) = skin_model(s,mut w,0,r,slots,.Always,"passenger") else { gap(mut w.out.figures,"M102",a.name,r.owner,"check passenger mesh, bind count and material slots"); continue }
         for j in part.slots { use_joint(mut rig.flight,j) }
-        // Empty seats in the player's row and the row ahead use the installed seated rig.
-        // The entries are renderer owner, occupied belt, and empty belt in this scene.
-        for (who,source,target) in [("34428","4745","41665"),("26619","33540","45115"),("45088","32585","44106"),("26619","33540","9379")] {
-            if r.owner != who { continue }
-            let .Some(origin) = rig.at.lookup(source) else { continue }
-            let .Some(seat) = rig.at.lookup(target) else { continue }
-            use_joint(mut rig.flight,origin)
-            use_joint(mut rig.flight,seat)
-            rig.flight.seating.push((part.model,origin,seat))
-        }
         rig.flight.skins.push(part)
     }
 }

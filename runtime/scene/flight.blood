@@ -31,7 +31,6 @@ pub struct FlightPoints { pub top:u32 = 0, pub hull:u32 = 0, pub seat:u32 = 0, p
 
 pub struct Flight {
     pub skins:Vec<SkinPart> = [],
-    pub seating:Vec<(u32,u32,u32)> = [],
     /// Only the models, their covers and pictures are filled in here.
     pub out:Outdoors,
     joints:Vec<Joint>, clips:Vec<Option<forest.unity.Clip>>, leads:Vec<Vec<Lead>>, shakes:Vec<Option<forest.unity.Jolts>>,
@@ -290,7 +289,7 @@ fn read_flight(s:Stock,mut w:Work,casts:[Option<Cast>]) -> Vec<(u64,str)> fails 
     r.flight.points.hips = find_joint(mut r,HIPS)?
     for l in r.flight.out.figures.report.links { w.out.figures.report.links.push(l.clone()) }
     for issue in r.flight.out.figures.report.gaps { w.out.figures.report.gaps.push(issue.clone()) }
-    w.out.figures.report.passengers = r.flight.skins.len()+r.flight.seating.len()
+    w.out.figures.report.passengers = r.flight.skins.len()
     let done = move r.flight
     w.out.flight.push(done)
     asked
