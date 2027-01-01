@@ -33,7 +33,7 @@ fn draw_things(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.
     let half = TALL*0.5
     for i in 0..g.things.balls.len() {
         if g.things.gone[i] || g.things.balls[i].at.sub(e.pos).length() > MARK_FAR+1.0 { continue }
-        let over = g.things.balls[i].at.add(be.core.Vec3.new(0.0,MARK_OVER,0.0))
+        let over = ui.cards[0].out.props.spots[i].marker ?? g.things.balls[i].at.add(be.core.Vec3.new(0.0,MARK_OVER,0.0))
         let away = over.sub(e.pos).length()
         let strong = mark_strength(away)
         let .Some((x,y,z)) = on_screen(s,over) else { continue }
@@ -41,7 +41,7 @@ fn draw_things(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.
         if strong <= 0.01 || size < 2.0 { continue }
         let near = g.things.focus == .Some(i)
         let cx = ui_wide(ui)*0.5+x*half
-        let cy = y*half
+        let cy = y*half+if ui.cards[0].out.props.spots[i].marker.is_some() { 28.0 } else { 0.0 }
         bag_stamp(mut ui,mut mat,ITEM_KEYS+ui.cards[0].out.props.spots[i].what.item,cx-size,cy+size,size*2.0,size*2.0,.Some(MARK_INK),strong*(if near { 0.4 } else { 0.2 }))
         if near { key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),cx,cy,g.things.held/HOLD_FOR) }
     }

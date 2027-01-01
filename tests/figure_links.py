@@ -28,6 +28,7 @@ def main():
             matches = [link for link in report["links"] if link["role"] == role]
             assert matches and all(link["bones"] == link["linked_bones"] > 0 for link in matches)
         assert report["arms"] and report["axe"], report
+        assert report["attendant"] and report["weapon_socket"] and report["wreck_markers"] > 0, report
         assert report["animal_models"] > 0 and report["animal_instances"] > 0, report
         assert panel["passenger_draws"] == report["passengers"] > 0, report
         assert awake["passenger_draws"] == 0
