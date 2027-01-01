@@ -19,13 +19,14 @@ const ACT_REST:u64 = 11
 const ACT_SAVE:u64 = 12
 const ACT_LIGHTER:u64 = 13
 const ACT_CRAFT:u64 = 14
+const ACT_UTILITY:u64 = 15
 const ACT_ROTATE:u64 = 22
 const ACT_BUILD:u64 = 23
 
 const KEY_COLUMNS:[f32;3] = [-183.0,202.0,587.0]
 
 /// Actions that do something. The rest keep their keys for the day they do.
-fn works(action:u64) -> bool { action == ACT_INVENTORY || action == ACT_BOOK || (action >= ACT_AHEAD && action <= ACT_DROP) || action == ACT_REST || action == ACT_LIGHTER || action == ACT_CRAFT || action == ACT_ROTATE || action == ACT_BUILD || action == ACT_SAVE }
+fn works(action:u64) -> bool { action == ACT_INVENTORY || action == ACT_BOOK || (action >= ACT_AHEAD && action <= ACT_DROP) || action == ACT_REST || action == ACT_LIGHTER || action == ACT_CRAFT || action == ACT_ROTATE || action == ACT_BUILD || action == ACT_SAVE || action == ACT_UTILITY }
 
 fn actions() -> Vec<Action> {
     let rows:[(str,u64,f32);25] = [("INVENTORY",0,149.0),("SURVIVAL GUIDE",0,99.0),("    FORWARD",0,1.0),("    BACKWARD",0,-49.0),
@@ -79,6 +80,7 @@ test "every action has a default key with a name, and a clash is found, kept or 
     let all = actions()
     assert all.len() == forest.host.ACTIONS && keys.len() == all.len()
     for k in keys { assert key_name(k) != "" && !key_name(k).starts_with("KEY ") }
+    assert works(ACT_UTILITY) && !works(16) && works(ACT_BUILD)
     assert key_name(keys[ACT_RUN]) == "LEFT SHIFT" && key_name(keys[ACT_JUMP]) == "SPACE" && key_name(0xffbe) == "F1" && key_name(0x31) == "1"
     assert all[ACT_SAVE].name == "SAVE" && all[ACT_CROUCH].name == "CROUCH" && all[ACT_INVENTORY].name == "INVENTORY" && all[ACT_RIGHT].name == "RIGHT"
     assert clashes(keys,ACT_JUMP,0x77) == "FORWARD" && clashes(keys,ACT_JUMP,0x63) == "SAVE, CRAFT" && clashes(keys,ACT_AHEAD,0x77) == "" && clashes(keys,ACT_JUMP,0) == ""

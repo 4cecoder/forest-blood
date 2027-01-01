@@ -154,6 +154,12 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
                 if resize(mut ui,event.x,event.y) { world = world_target(ui); pace.dirty = true }
                 continue
             }
+            if g.hands.fresh & bit(ACT_UTILITY) != 0 {
+                ui.set.hud = !ui.set.hud
+                g.hands.fresh = g.hands.fresh & ~bit(ACT_UTILITY)
+                pace.dirty = true
+                continue
+            }
             let fresh = g.hands.fresh & SCREEN_KEYS & ~busy_keys(g)
             if key != "escape" && fresh == 0 { continue }
             g.hands.fresh = g.hands.fresh & ~fresh
