@@ -110,7 +110,13 @@ nothing of The Forest itself, which belongs to Endnight Games.
 A world load writes `figure-report.json` in the save directory, normally
 `~/.local/share/forest-blood/`. A brief warning appears when links are missing.
 Press **F8** during play to toggle the details. The cabin counter compares
-submitted passengers with loaded meshes. An animal placement is a zone marker
+submitted passengers with seated instances. Four extra seats reuse installed
+passenger rigs. The link report counts each source separately.
+
+Run `python3 tests/cabin.py` with a local install and built viewer to check
+passenger draws, cabin effects, skip cleanup and outdoor audio after waking.
+
+An animal placement is a zone marker
 with a model and does not indicate movement or AI.
 Each entry in `links` identifies the owning object, source archive and mesh,
 vertex and material counts, and how many renderer bones were linked.

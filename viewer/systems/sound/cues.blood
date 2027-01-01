@@ -4,7 +4,7 @@ namespace viewer
 
 @derive(Copy, Eq, Show)
 enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, Craft, Eat, Drink, Swing, HitWood, HitPlant, HitStone, HitFlesh, TreeFalls, TreeLands,
-    PlacePlan, AddPiece, Built, LightFire, Hurt, Die, Crash }
+    PlacePlan, AddPiece, Built, LightFire, Hurt, Die, Crash, Cabin, CabinBook, Attendant, Breakup, Slide, HeadImpact, Crawl, Stand }
 
 /// A cue's name as the trace gives it.
 fn cue_name(c:Cue) -> str { bare_name("$c") }
@@ -48,6 +48,14 @@ fn cue_sound(c:Cue) -> CueSound {
         .LightFire => CueSound { path:"event:/fire/fire_built_start" }
         .Hurt => CueSound { path:"event:/player/foley/breathing/vox_damage" }
         .Die => CueSound { path:"event:/music/death",over:true }
+        .Cabin => CueSound { path:"event:/ambient/plane_start/plane_flying_int_loop" }
+        .CabinBook => CueSound { path:"event:/ambient/plane_start/notebook_plane_sequence" }
+        .Attendant => CueSound { path:"event:/ambient/plane_start/flight_attendant" }
+        .Breakup => CueSound { path:"event:/ambient/plane_start/plane_explosion_fall" }
+        .Slide => CueSound { path:"event:/ambient/plane_start/plane_crash_slide" }
+        .HeadImpact => CueSound { path:"event:/ambient/plane_start/hit_screen" }
+        .Crawl => CueSound { path:"event:/ambient/plane_start/player_crawl" }
+        .Stand => CueSound { path:"event:/ambient/plane_start/player_stand" }
         .Crash => CueSound { path:"event:/ambient/plane_start/hit_ground" }
     }
 }
