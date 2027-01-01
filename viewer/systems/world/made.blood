@@ -27,6 +27,7 @@ fn free_made(move made:Made) needs { Gl } {
 
 /// Give back all that a world holds on the card. Its own memory goes with it.
 fn free_card(move c:Card) needs { Gl } {
+    free_flight(mut c)
     free_made(std.mem.take(mut c.figures.made))
     free_made(std.mem.take(mut c.made))
 }

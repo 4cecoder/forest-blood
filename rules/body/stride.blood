@@ -1,0 +1,158 @@
+namespace forest.rules
+
+// How the feet drive the body: speeds, what changes them in one fixed step, the ground's hold and the jump. Numbers are
+// the original's own (FirstPersonCharacter's code and the player's serialized fields), its unit and its step of 1/60 s.
+
+pub const WALK_PACE:f32 = 6.5
+pub const RUN_PACE:f32 = 13.5
+pub const CROUCH_PACE:f32 = 4.5
+const CROUCH_RUN_GAIN:f32 = 1.75
+/// Sand and snow slow a walk, but not a run.
+const SOFT_GROUND:f32 = 0.85
+/// Most that the speed along either axis of the world changes in one step.
+const GRIP_MOST:f32 = 4.0
+/// Sideways and ahead together count for more than one of them, but only this much.
+const STICK_MOST:f32 = 1.1
+const STICK_LEAST:f32 = 0.1
+/// Downward: the world's 16 and the player's own 10.
+pub const WEIGHT:f32 = 26.0
+/// Moving feet are pressed to the ground by this times their speed, as acceleration.
+const TREAD:f32 = 7.0
+/// Friction while moving, and while standing: the mean of 1 and Unity's usual 0.6 for what has no material of its own.
+const RUB_MOVING:f32 = 0.2
+const RUB_STANDING:f32 = 0.8
+const SPEED_MOST:f32 = 55.0
+/// Of a jump 8 high against the player's own 10: the root of 2 * 8 * 10. The world's 16 makes it lower than 8.
+pub const JUMP_RISE:f32 = 12.649111
+/// For this long after the jump the feet can't steer.
+pub const JUMP_HOLD:f32 = 0.2
+/// Leaving an edge, one can still jump for this long.
+pub const JUMP_LATE:f32 = 0.21
+/// Running starts from two fifths of the animations' top speed, 5.7.
+const RUN_FROM:f32 = 2.28
+/// Upward part of the normal of the steepest ground that can be stood on: 65 degrees.
+pub const STEEP:f32 = 0.42261826
+
+/// What the keys ask for, across and ahead.
+pub fn stick(side:f32,ahead:f32) -> be.core.Vec3 {
+    let v = be.core.Vec3.new(side,0.0,ahead)
+    let size = v.length()
+    if !(size >= STICK_LEAST) { be.core.Vec3.ZERO } else if size > STICK_MOST { v.scale(STICK_MOST/size) } else { v }
+}
+
+/// What goes with the pace: how the body stands and on what, and what fitness adds to a run upright and crouched.
+@derive(Copy)
+pub struct Going { pub running:bool = false, pub low:bool = false, pub soft:bool = false, pub gain:f32 = 0.0, pub low_gain:f32 = 0.0 }
+
+/// The speed that the feet aim at.
+pub fn pace_of(f:Going) -> f32 {
+    if f.low { return CROUCH_PACE*(if f.running { CROUCH_RUN_GAIN*(1.0+f.low_gain) } else { 1.0 }) }
+    if f.running { RUN_PACE*(1.0+f.gain) } else if f.soft { WALK_PACE*SOFT_GROUND } else { WALK_PACE }
+}
+
+/// Whether the body goes fast enough to break into a run.
+pub fn may_run(speed:be.core.Vec3) -> bool { be.core.Vec3.new(speed.x,0.0,speed.z).length() > RUN_FROM }
+
+/// What one step changes of the level speed, towards `goal`.
+pub fn urge(goal:be.core.Vec3,speed:be.core.Vec3) -> be.core.Vec3 {
+    be.core.Vec3.new(be.core.clamp(goal.x-speed.x,-GRIP_MOST,GRIP_MOST),0.0,be.core.clamp(goal.z-speed.z,-GRIP_MOST,GRIP_MOST))
+}
+
+/// No faster than `most`.
+pub fn limit_speed(v:be.core.Vec3,most:f32) -> be.core.Vec3 {
+    let fast = v.length()
+    if fast > most { v.scale(most/fast) } else { v }
+}
+
+/// A step's weight, pressing and rubbing on ground with this normal.
+pub fn rest_on(speed:be.core.Vec3,normal:be.core.Vec3,moving:bool,dt:f32) -> be.core.Vec3 {
+    let v = limit_speed(speed,SPEED_MOST)
+    v.y -= (WEIGHT+(if moving { TREAD*v.length() } else { 0.0 }))*dt
+    let into = -v.dot(normal)
+    if into <= 0.0 { return v }
+    v = v.add(normal.scale(into))
+    let rub = into*(if moving { RUB_MOVING } else { RUB_STANDING })
+    let along = v.length()
+    // The original leaves a standing body asleep; what is left of its speed here would be a slow creep downhill.
+    if along <= rub || (!moving && along-rub < 0.15) { be.core.Vec3.ZERO } else { v.scale(1.0-rub/along) }
+}
+
+/// How much of the steering is left in the air: it fades from 1, a share a second.
+pub fn fade_touch(touch:f32,dt:f32) -> f32 { touch*(1.0-dt) }
+
+/// A step in the air. The original eases twice towards nine tenths of the change, the first time by `touch`.
+pub fn steer_air(speed:be.core.Vec3,change:be.core.Vec3,touch:f32,dt:f32) -> be.core.Vec3 {
+    let ease = 10.0*dt
+    let share = 0.9*(ease*touch*(1.0-ease)+ease)
+    let v = limit_speed(speed.add(change.scale(share)),SPEED_MOST)
+    be.core.Vec3.new(v.x,v.y-WEIGHT*dt,v.z)
+}
+
+const FLAT:be.core.Vec3 = be.core.Vec3.new(0.0,1.0,0.0)
+const STEP:f32 = 0.016666667
+
+// Steps on a slope that falls towards -x, and what the speed was after each.
+priv fn strides(goal:f32,normal:be.core.Vec3,count:u64,from:be.core.Vec3) -> Vec<be.core.Vec3> {
+    let out:Vec<be.core.Vec3> = []
+    let v = from
+    for _ in 0..count {
+        v = rest_on(v.add(urge(be.core.Vec3.new(goal,0.0,0.0),v)),normal,goal != 0.0,STEP)
+        out.push(v)
+    }
+    out
+}
+
+test "a walk starts in two steps and stops in two, as the original's ±4 a step gives" {
+    let go = strides(WALK_PACE,FLAT,30,be.core.Vec3.ZERO)
+    // 4 less a fifth of (26 + 7 * 4) / 60; then 6.5 less a fifth of (26 + 7 * 6.5) / 60.
+    assert be.core.abs(go[0].x-3.82) < 0.001 && be.core.abs(go[1].x-6.26167) < 0.001 && be.core.abs(go[29].x-6.26167) < 0.001
+    let stop = strides(0.0,FLAT,3,go[29])
+    // 6.26 less 4, less four fifths of 26 / 60.
+    assert be.core.abs(stop[0].x-1.915) < 0.001 && stop[1] == be.core.Vec3.ZERO
+}
+
+test "a run takes four steps and the ground holds it a little under its pace" {
+    let go = strides(RUN_PACE,FLAT,10,be.core.Vec3.ZERO)
+    assert go[1].x < 7.8 && go[2].x < 11.7 && be.core.abs(go[3].x-13.098) < 0.01 && be.core.abs(go[9].x-13.098) < 0.01
+}
+
+test "uphill is slower, downhill faster, and a standing body stays" {
+    let up = strides(WALK_PACE,be.core.Vec3.new(-0.70710677,0.70710677,0.0),60,be.core.Vec3.ZERO)
+    let down = strides(WALK_PACE,be.core.Vec3.new(0.70710677,0.70710677,0.0),60,be.core.Vec3.ZERO)
+    // Along the slope u(1 - sin²) = 6.5 cos ∓ (26 + 7u)(sin ± 0.2 cos)/60, where u is the speed just before the contact.
+    assert up[59].x > 4.3 && up[59].x < 5.0 && be.core.abs(up[59].x-up[59].y) < 0.001
+    assert down[59].x > 7.0 && down[59].x < 8.5 && be.core.abs(down[59].x+down[59].y) < 0.001
+    assert strides(0.0,be.core.Vec3.new(-0.5,0.8660254,0.0),60,be.core.Vec3.ZERO)[59] == be.core.Vec3.ZERO
+}
+
+test "a jump rises three units and lasts just under a second" {
+    let v = be.core.Vec3.new(0.0,JUMP_RISE,0.0)
+    let y:f32 = 0.0
+    let top:f32 = 0.0
+    let steps:f32 = 0.0
+    while y >= 0.0 { v = steer_air(v,be.core.Vec3.ZERO,1.0,STEP); y += v.y*STEP; top = be.core.max(top,y); steps += 1.0 }
+    // 12.649² / 52 is 3.077, less half a step's rise because Unity moves after it slows; 2 * 12.649 / 26 is 0.973.
+    assert be.core.abs(top-2.972) < 0.01 && be.core.abs(steps*STEP-0.9667) < 0.02
+}
+
+test "steering in the air closes over a quarter of the gap a step, and less as the jump goes on" {
+    let v = steer_air(be.core.Vec3.ZERO,be.core.Vec3.new(2.0,0.0,0.0),1.0,STEP)
+    assert be.core.abs(v.x-0.55) < 0.0001
+    let late = steer_air(be.core.Vec3.ZERO,be.core.Vec3.new(2.0,0.0,0.0),0.0,STEP)
+    assert be.core.abs(late.x-0.3) < 0.0001
+    let touch:f32 = 1.0
+    for _ in 0..60 { touch = fade_touch(touch,STEP) }
+    assert be.core.abs(touch-0.3647) < 0.001
+}
+
+test "two keys at once are a tenth faster than one, a touch of a stick is nothing" {
+    assert be.core.abs(stick(1.0,1.0).length()-1.1) < 0.0001 && stick(0.0,1.0).z == 1.0 && stick(0.05,0.05) == be.core.Vec3.ZERO
+    assert stick(0.0/0.0,0.0) == be.core.Vec3.ZERO
+}
+
+test "paces: fitness helps runs, soft ground slows walks only, crouched runs are their own" {
+    assert pace_of(Going {}) == 6.5 && be.core.abs(pace_of(Going { soft:true })-5.525) < 0.0001
+    assert pace_of(Going { running:true,soft:true }) == 13.5 && be.core.abs(pace_of(Going { running:true,gain:0.3 })-17.55) < 0.0001
+    assert pace_of(Going { low:true,soft:true }) == 4.5 && be.core.abs(pace_of(Going { low:true,running:true,low_gain:1.0 })-15.75) < 0.0001
+    assert !may_run(be.core.Vec3.new(2.2,9.0,0.0)) && may_run(be.core.Vec3.new(1.8,0.0,1.8))
+}

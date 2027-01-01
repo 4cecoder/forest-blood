@@ -138,4 +138,4 @@ test "crickets by night, birds by day" {
 }
 
 /// A walk's or a run's speed as footsteps are given it: -1 creeping, 0 walking, 1 running.
-pub fn step_pace(speed:f32) -> f32 { forest.rules.step_speed(speed,CROUCH_SPEED,WALK_SPEED,RUN_SPEED) }
+pub fn step_pace(speed:f32) -> f32 { forest.rules.step_speed(speed,forest.rules.CROUCH_PACE,forest.rules.WALK_PACE,forest.rules.RUN_PACE) }

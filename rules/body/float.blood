@@ -1,0 +1,135 @@
+namespace forest.rules
+
+// The body in water. The original's Buoyancy lifts sixteen small boxes of the player, in four layers; its player swims
+// by easing towards the keys, and dives where the eyes point. Numbers are from both scripts' code and fields.
+
+const SWIM_PACE:f32 = 3.75
+const SWIM_RUN:f32 = 2.2
+/// Diving at a walk is slower than on the surface.
+const DIVE_WALK:f32 = 0.8
+const SWIM_EASE:f32 = 8.0
+/// Most on the surface with the head out, and elsewhere in water.
+const FLOAT_MOST:f32 = 3.0
+const DIVE_MOST:f32 = 7.0
+/// Speed up and down that looking up and down gives in a second. The eyes give all of it from 45 degrees.
+const DIVE_UP:f32 = 18.0
+const DIVE_DOWN:f32 = 13.5
+const DIVE_FULL:f32 = 0.7853982
+/// How far down one looks to dive forward, of those 45 degrees.
+const DIVE_LOOK:f32 = 0.65
+/// Force 50 for each unit of speed, on a mass of 7.
+const DIVE_DRAG:f32 = 7.142857
+/// Out of the water: the root of (8 / 2) * 10, once a second.
+pub const WATER_RISE:f32 = 6.3245553
+pub const WATER_AGAIN:f32 = 1.0
+/// Against a bank or a boat: half as fast again as a jump on land.
+pub const BANK_RISE:f32 = 18.973667
+/// Heights of the layers from the middle of the body, half a box's height, and what one layer lifts by.
+const LAYERS:[f32;4] = [-4.2361169,-1.5696275,0.8005853,4.059628]
+const BOX_HALF:f32 = 0.17399873
+const LAYER_LIFT:f32 = 8.888889
+/// Slowing for each layer under water, a share a second: 0.15 for each of its four boxes.
+const LAYER_DRAG:f32 = 0.6
+/// The middle of the body stands this far over the feet, and floats once this far under the surface; it touches ground
+/// again when less than the second is over it.
+pub const BODY_MIDDLE:f32 = 2.35
+const SWIM_FROM:f32 = 0.5
+const SWIM_UNTIL:f32 = 0.25
+
+/// Whether the body swims, when `level` is the height of the water over the feet.
+pub fn afloat(level:f32,was:bool) -> bool { level-BODY_MIDDLE > (if was { SWIM_UNTIL } else { SWIM_FROM }) }
+
+/// Whether the body is under, with `over` the water over the eyes. `pitch` is up, in radians.
+pub fn dives(was:bool,over:f32,pitch:f32,ahead:f32) -> bool {
+    over > (if was { 0.0 } else { 0.25 }) || (pitch < -DIVE_LOOK*DIVE_FULL && ahead > 0.0)
+}
+
+pub fn swim_pace(running:bool,diving:bool) -> f32 { if running { if diving { SWIM_PACE } else { SWIM_PACE*SWIM_RUN } } else if diving { SWIM_PACE*DIVE_WALK } else { SWIM_PACE } }
+
+/// The water's lift on the body and how much it slows it: speed gained in a second, and the share lost in one.
+pub fn water_lift(level:f32) -> (f32,f32) {
+    if level-BODY_MIDDLE <= SWIM_FROM { return (0.0,0.0) }
+    let lift:f32 = 0.0
+    let drag:f32 = 0.0
+    for y in LAYERS {
+        let over = level-BODY_MIDDLE-y
+        if over <= -BOX_HALF { continue }
+        lift += LAYER_LIFT*std.f32.sqrt(be.core.clamp(over/(2.0*BOX_HALF)+0.5,0.0,1.0))
+        drag += LAYER_DRAG
+    }
+    (lift,drag)
+}
+
+/// A step of floating with the head out. `free` is a moment after a jump, which the surface doesn't hold.
+pub fn float_step(speed:be.core.Vec3,change:be.core.Vec3,level:f32,swims:bool,free:bool,dt:f32) -> be.core.Vec3 {
+    let v = speed.add(change.scale(SWIM_EASE*dt))
+    if swims && !free { v = limit_speed(v,FLOAT_MOST) }
+    let (lift,drag) = water_lift(level)
+    v = v.scale(1.0-drag*dt)
+    v.y += (lift-WEIGHT)*dt
+    v
+}
+
+/// A step under water, where the body weighs nothing.
+pub fn dive_step(speed:be.core.Vec3,change:be.core.Vec3,pitch:f32,wish:be.core.Vec3,dt:f32) -> be.core.Vec3 {
+    let v = speed.add(change.scale(SWIM_EASE*dt))
+    let asks = wish != be.core.Vec3.ZERO
+    let look = if asks { be.core.clamp(pitch/DIVE_FULL,-1.0,1.0) } else { 0.0 }
+    let push = look*(if look < 0.0 { DIVE_DOWN } else { DIVE_UP })
+    if wish.z < 0.0 { push = -push }
+    if v.length() > 0.05 { v = limit_speed(v,DIVE_MOST) } else { push = 0.0 }
+    v.y += (push-v.y*DIVE_DRAG*(1.0-be.core.abs(look)))*dt
+    v
+}
+
+const WET_STEP:f32 = 0.016666667
+
+// Float for a while from a height and a speed. The water's surface is at 0; gives the feet.
+priv fn bob(mut y:f32,mut v:be.core.Vec3,push:f32,steps:u64) {
+    for _ in 0..steps {
+        v = float_step(v,urge(be.core.Vec3.new(0.0,0.0,push),v),-y,afloat(-y,true),false,WET_STEP)
+        y += v.y*WET_STEP
+    }
+}
+
+test "a body floats with its middle 0.92 under, and the eyes a unit over the water" {
+    let y:f32 = -2.9
+    let v = be.core.Vec3.ZERO
+    bob(mut y,mut v,0.0,1800)
+    // Three layers lift 26.67 and the weight is 26: the third is in by (26 - 17.78)² / 8.89² = 0.855 of the way.
+    assert be.core.abs(y+3.2743) < 0.005 && be.core.abs(v.y) < 0.01
+}
+
+test "swimming reaches three units a second" {
+    let y:f32 = -3.2743
+    let v = be.core.Vec3.ZERO
+    bob(mut y,mut v,SWIM_PACE,20)
+    assert v.z > 2.3 && v.z < 3.0
+    bob(mut y,mut v,SWIM_PACE,120)
+    assert v.z > 2.85 && v.z <= 3.0
+}
+
+test "a fall into water ends at its surface, and the body comes up again" {
+    let y:f32 = -3.0
+    let v = be.core.Vec3.new(0.0,-20.0,0.0)
+    bob(mut y,mut v,0.0,1)
+    assert v.length() < 3.1
+    bob(mut y,mut v,0.0,1800)
+    assert be.core.abs(y+3.2743) < 0.01
+}
+
+test "the eyes steer a dive, backwards the other way, and water stops what isn't asked" {
+    let ahead = be.core.Vec3.new(0.0,0.0,1.0)
+    let v = be.core.Vec3.ZERO
+    for _ in 0..60 { v = dive_step(v,urge(ahead.scale(3.0),v),-0.9,ahead,WET_STEP) }
+    assert v.y < -6.0 && v.length() < 7.3
+    let back = dive_step(be.core.Vec3.new(0.0,0.0,-1.0),be.core.Vec3.ZERO,-0.9,ahead.scale(-1.0),WET_STEP)
+    assert be.core.abs(back.y-0.225) < 0.001
+    for _ in 0..60 { v = dive_step(v,urge(be.core.Vec3.ZERO,v),-0.9,be.core.Vec3.ZERO,WET_STEP) }
+    assert be.core.abs(v.y) < 0.01
+}
+
+test "swimming begins deeper than it ends, and diving by the eyes or by depth" {
+    assert !afloat(2.8,false) && afloat(2.8,true) && afloat(2.9,false) && !afloat(2.5,true)
+    assert dives(false,-1.0,-0.6,1.0) && !dives(false,-1.0,-0.6,0.0) && !dives(false,-1.0,-0.5,1.0) && !dives(false,0.1,0.0,0.0) && dives(true,0.1,0.0,0.0)
+}

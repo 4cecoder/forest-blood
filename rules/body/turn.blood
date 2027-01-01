@@ -1,0 +1,48 @@
+namespace forest.rules
+
+// How the mouse turns the view: the original's SimpleMouseRotator and its options.
+
+/// Radians of turn for each pixel at a sensitivity of 1. The mouse's axis counts a tenth of half a pixel: the half is what
+/// Unity makes of a pixel on Windows by all accounts, not read in the original itself. The turning speeds are 5 and 4.
+const TURN_ACROSS:f32 = 0.004363323
+const TURN_UP:f32 = 0.0034906585
+/// How far up and down one can look: half of 135 degrees.
+pub const LOOK_MOST:f32 = 1.1780972
+/// After a hard landing the view turns sideways at 0.55 instead of 5.
+pub const DAZED:f32 = 0.11
+
+/// The options' sliders go from a quarter to three times.
+fn keenness(percent:u64) -> f32 { 0.25+2.75*percent.to_f32()/100.0 }
+
+/// Turn for a move of the mouse in pixels, right and down; gives right and up.
+pub fn mouse_turn(across:i32,down:i32,keen_x:u64,keen_y:u64,invert:bool) -> [f32;2] {
+    [across.to_f32()*TURN_ACROSS*keenness(keen_x),-down.to_f32()*TURN_UP*keenness(keen_y)*(if invert { -1.0 } else { 1.0 })]
+}
+
+/// The part of `owed` to turn in `dt` seconds. Smoothing of 100 is a tenth of a second.
+pub fn smooth_turn(mut owed:f32,mut rate:f32,smooth:u64,dt:f32) -> f32 {
+    let all = owed
+    let time = smooth.to_f32()*0.001
+    if time < 0.0005 || dt <= 0.0 || be.core.abs(owed) < 0.00001 { owed = 0.0; rate = 0.0; return all }
+    let (left,fast) = spring_to(owed,0.0,rate,time,dt)
+    owed = left
+    rate = fast
+    all-left
+}
+
+test "the mouse turns 0.41 degrees a pixel across and 0.33 up at first" {
+    let t = mouse_turn(100,10,50,50,false)
+    assert be.core.abs(t[0]-0.70904) < 0.0001 && be.core.abs(t[1]+0.05672) < 0.0001
+    assert mouse_turn(0,10,50,50,true)[1] > 0.0 && be.core.abs(mouse_turn(1,0,100,0,false)[0]-0.01309) < 0.0001
+}
+
+test "smoothing turns the whole way at any frame rate, and the first setting within two frames" {
+    for fps in [30.0f32,60.0,144.0] {
+        let (owed,rate,sum) = (1.0f32,0.0f32,0.0f32)
+        let first = smooth_turn(mut owed,mut rate,10,1.0/fps)
+        assert first > 0.35
+        sum += first
+        for _ in 0..40 { sum += smooth_turn(mut owed,mut rate,10,1.0/fps) }
+        assert be.core.abs(sum-1.0) < 0.0001 && owed == 0.0
+    }
+}

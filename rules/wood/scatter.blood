@@ -1,0 +1,85 @@
+namespace forest.rules
+
+// Where a zone's things lie: the same in one game on every machine. The zone's own numbers come from the installation;
+// the order of the dice is ours.
+
+/// One thing of a zone: which of its kinds, where from the zone's middle, and how it's turned, in radians.
+@derive(Copy)
+pub struct Lie { pub kind:u64, pub x:f32, pub z:f32, pub turn:[f32;3] }
+
+/// How many lie there. Both ends can come up.
+pub fn lie_count(least:u64,most:u64,seed:u64) -> u64 {
+    if most <= least { return least }
+    least+be.core.hash_end(be.core.hash_word(be.core.HASH_START,seed))%(most-least+1)
+}
+
+// A share from 0 up to 1 for one question about one thing.
+fn lie_dice(seed:u64,n:u64,ask:u64) -> f32 {
+    (be.core.hash_end(be.core.hash_word(be.core.hash_word(be.core.hash_word(be.core.HASH_START,seed),n),ask)) >> 40).to_f32()/16777216.0
+}
+
+/// Which kind comes up at a share of all chances together. None if nothing has a chance.
+pub fn kind_at(chances:Vec<u64>,share:f32) -> Option<u64> {
+    let all:u64 = 0
+    for c in chances { all += c }
+    if all == 0 { return .None }
+    let left = std.num.min((share*all.to_f32()).to_u64(),all-1)
+    for i in 0..chances.len() { if left < chances[i] { return .Some(i) }; left -= chances[i] }
+    .None
+}
+
+/// The `n`th thing of a zone, at its `go`th try: a place that won't do is thrown again.
+pub fn lie_at(chances:Vec<u64>,turns:Vec<[bool;3]>,radius:f32,seed:u64,n:u64,go:u64) -> Option<Lie> {
+    let .Some(kind) = kind_at(chances,lie_dice(seed,n,0)) else { return .None }
+    let away = radius*std.f32.sqrt(lie_dice(seed,n,10+go*2))
+    let way = lie_dice(seed,n,11+go*2)*6.2831853
+    let turn:[f32;3] = [0.0;3]
+    for k in 0..3 { if turns[kind][k] { turn[k] = lie_dice(seed,n,1+k)*6.2831853 } }
+    .Some(Lie { kind,x:away*be.core.cos(way),z:away*be.core.sin(way),turn })
+}
+
+/// Which of a case's possible things it holds.
+pub fn lot_of(lots:u64,seed:u64,n:u64) -> Option<u64> { if lots == 0 { .None } else { .Some(std.num.min((lie_dice(seed,n,5)*lots.to_f32()).to_u64(),lots-1)) } }
+
+test "a zone's things stay within it, use every kind by its chance, and come out the same again" {
+    let chances:Vec<u64> = [300,0,100]
+    let turns:Vec<[bool;3]> = [[false,true,false],[true,true,true],[true,true,true]]
+    let seen:[u64;3] = [0;3]
+    let far:u64 = 0
+    for n in 0..2000 {
+        let .Some(a) = lie_at(chances,turns,20.0,7,n,0) else { assert false; return }
+        let away = std.f32.sqrt(a.x*a.x+a.z*a.z)
+        assert away <= 20.001
+        if away > 14.142 { far += 1 }
+        seen[a.kind] += 1
+        if a.kind == 0 { assert a.turn[0] == 0.0 && a.turn[2] == 0.0 }
+        let .Some(b) = lie_at(chances,turns,20.0,7,n,0) else { assert false; return }
+        assert a.x == b.x && a.turn == b.turn
+    }
+    assert seen[1] == 0 && seen[0] > 1400 && seen[0] < 1600
+    // Half the disc's area lies beyond 0.707 of its radius.
+    assert far > 920 && far < 1080
+}
+
+test "another try moves a thing and leaves its kind and turn, and another seed moves all" {
+    let one = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,3,4,0)
+    let two = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,3,4,1)
+    let other = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,4,4,0)
+    let (.Some(a),.Some(b),.Some(c)) = (one,two,other) else { assert false; return }
+    assert a.kind == b.kind && a.turn == b.turn && a.x != b.x && a.x != c.x
+}
+
+test "counts and lots reach both ends and nothing beyond" {
+    let least:u64 = 99
+    let most:u64 = 0
+    let lots:[u64;3] = [0;3]
+    for s in 0..300 {
+        let n = lie_count(2,5,s)
+        least = std.num.min(least,n)
+        most = std.num.max(most,n)
+        if lot_of(3,s,1) is .Some(k) { lots[k] += 1 }
+    }
+    assert least == 2 && most == 5 && lie_count(8,8,1) == 8 && lie_count(8,0,1) == 8
+    assert lots[0] > 60 && lots[1] > 60 && lots[2] > 60 && lot_of(0,1,1).is_none()
+    assert kind_at([],0.5).is_none() && kind_at([0,0],0.5).is_none() && kind_at([1,1],1.0) == .Some(1)
+}

@@ -1,0 +1,109 @@
+namespace viewer
+
+// Using a tool on the forest. What a swing costs and when it lands is in rules/wood; what it can hit joins in `land_blow`.
+
+struct Wood {
+    swing:forest.rules.Swing = forest.rules.Swing {},
+    /// What the right hand holds, and what that does when it's swung. Read once for each thing taken up.
+    item:u64 = 0, tool:Option<forest.unity.Weapon> = .None,
+    swings:u64 = 0, blows:u64 = 0
+}
+
+@derive(std.Json)
+struct WoodFile { version:u64, opened:Vec<u64> }
+
+fn read_wood(text:str,cases:u64) -> Option<WoodFile> {
+    let .Ok(f) = (try std.json.decode<WoodFile>(text)) else { return .None }
+    if f.version != 1 || f.opened.len() > cases { return .None }
+    for i in f.opened { if i >= cases { return .None } }
+    .Some(f)
+}
+
+fn begin_wood(mut ui:Ui,mut g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    if ui.cards.is_empty() { return }
+    forest.host.strew(mut ui.cards[0].out,g.run.site%std.num.max(ui.cards[0].out.sites.len(),1)) // one crash site, one layout
+    if base == "" { return }
+    let path = "$base.wood.json"
+    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,131072)) else { return }
+    let text = (try raw.into_vec().to_str()).ok() ?? ""
+    let .Some(f) = read_wood(text,ui.cards[0].out.litter.cases.len()) else { std.sys.Stdio.eprintln("$path is damaged: every case is shut again"); return }
+    for i in f.opened { let _ = forest.host.open_case(mut ui.cards[0].out,i) }
+}
+
+fn save_wood(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
+    if ui.cards.is_empty() { return }
+    let opened:Vec<u64> = []
+    for i in 0..ui.cards[0].out.litter.cases.len() { if ui.cards[0].out.litter.cases[i].open { opened.push(i) } }
+    if (try std.sys.Fs.write_atomic("$base.wood.json",std.json.encode(WoodFile { version:1,opened }))).is_err() { std.sys.Stdio.eprintln("Could not save what was cut and opened") }
+}
+
+// What the blow meets along the gaze.
+fn land_blow(mut ui:Ui,mut g:Game) {
+    g.wood.blows += 1
+    let .Some(tool) = g.wood.tool else { return }
+    let balls:Vec<forest.rules.Ball> = []
+    let shut:Vec<bool> = []
+    for c in ui.cards[0].out.litter.cases { balls.push(forest.rules.Ball { at:c.middle,reach:CASE_WIDE }); shut.push(c.open) }
+    let .Some((i,_)) = forest.rules.blow_meets(gaze_of(g.session.eye),balls,shut,forest.rules.strike_reach(tool)) else { return }
+    for spot in forest.host.open_case(mut ui.cards[0].out,i) { g.things.balls[spot].at = ui.cards[0].out.props.spots[spot].at }
+    play_cue(mut ui,.HitWood) // the mixer has no cue for a case yet
+}
+/// Half of a case's width, for a blow. Its box is 2.1 by 1.1.
+const CASE_WIDE:f32 = 0.8
+
+/// How far the swing has come, 0 to 1, for whoever draws the arms. 0 while nothing is swung.
+fn held_phase(g:Game) -> f32 { forest.rules.swing_phase(g.wood.swing) }
+
+// Look up what is in the right hand when that changes. A swing of the old thing ends there.
+fn grip(ui:Ui,mut g:Game) -> bool needs { std.sys.Fs } {
+    let item = forest.rules.in_slot(g.bag,0) ?? 0
+    if item == g.wood.item { return false }
+    g.wood.item = item
+    g.wood.swing = forest.rules.Swing {}
+    g.wood.tool = if ui.mat is .Some(mat) && item != 0 { forest.host.weapon_of(mat.scene,item) } else { .None }
+    true
+}
+
+fn start_blow(mut ui:Ui,mut g:Game) {
+    let .Some(tool) = g.wood.tool else { return }
+    if !forest.rules.begin_swing(mut g.wood.swing,mut g.vitals,tool) { return }
+    g.wood.swings += 1
+    play_cue(mut ui,.Swing)
+}
+
+fn step_wood(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { std.sys.Fs } {
+    if ui.cards.is_empty() { return false }
+    let taken = grip(ui,mut g)
+    if taken && g.wood.item != 0 { play_cue(mut ui,.Equip) }
+    // A plan being placed takes the click for itself, and a sleeper swings nothing.
+    if g.hands.struck && !care_dozes(g) && g.building.placing.is_none() { start_blow(mut ui,mut g) }
+    let moving = g.wood.swing.on
+    if forest.rules.step_swing(mut g.wood.swing,dt) { land_blow(mut ui,mut g) }
+    if !g.wood.swing.on && g.wood.swing.again { g.wood.swing.again = false; start_blow(mut ui,mut g) }
+    moving || taken
+}
+
+// The nearest shut case, for whoever plays by script.
+fn near_case(ui:Ui,g:Game) -> str {
+    let out = "null"
+    let least:f32 = 80.0
+    for c in ui.cards[0].out.litter.cases {
+        let away = c.middle.sub(g.session.eye.pos).length()
+        if !c.open && away < least { least = away; out = "[${c.middle.x},${c.middle.y},${c.middle.z}]" }
+    }
+    out
+}
+
+fn trace_wood(ui:Ui,g:Game) -> str {
+    if ui.cards.is_empty() { return "" }
+    let opened:u64 = 0
+    for c in ui.cards[0].out.litter.cases { if c.open { opened += 1 } }
+    ",\"wood\":{\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
+}
+
+test "a kept list of opened cases comes back, and one that doesn't fit is refused" {
+    let text = std.json.encode(WoodFile { version:1,opened:[3,1] })
+    let .Some(f) = read_wood(text,4) else { assert false; return }
+    assert f.opened == [3,1]
+    assert read_wood(text,3).is_none() && read_wood("",4).is_none() && read_wood(r#"{"version":9,"opened":[]}"#,4).is_none()
+}

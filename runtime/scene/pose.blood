@@ -1,0 +1,162 @@
+namespace forest.host
+
+// Where every joint of the plane is at a moment of the opening.
+
+/// The plane near the ground: once it has come down to eight metres it follows the land and leans with it.
+@derive(Copy)
+pub struct Landing { pub down:bool = false, lean:be.core.Quat = be.core.Quat.IDENTITY }
+
+/// From the original's `planeCrashHeight`: when it takes over, how high over the land it then keeps the plane, and how fast
+/// it turns to the land's slope.
+const COMES_DOWN:f32 = 8.0
+const SLIDES_AT:f32 = 4.0
+const LEANS:f32 = 5.0
+
+fn spot_of(m:be.core.Float4x4) -> be.core.Vec3 { be.core.Vec3.new(m.c3.x,m.c3.y,m.c3.z) }
+
+fn curve_place(c:forest.unity.Clip,first:u64,t:f32) -> be.core.Vec3 {
+    be.core.Vec3.new(forest.unity.Clip.at(c,first,t),forest.unity.Clip.at(c,first+1,t),forest.unity.Clip.at(c,first+2,t))
+}
+
+fn curve_turn(c:forest.unity.Clip,first:u64,t:f32) -> be.core.Quat {
+    be.core.Quat.new(forest.unity.Clip.at(c,first,t),forest.unity.Clip.at(c,first+1,t),forest.unity.Clip.at(c,first+2,t),forest.unity.Clip.at(c,first+3,t)).normalize()
+}
+
+// Lay one clip over the joints, `share` of the way from where they are.
+fn lay_take(f:Flight,mut now:Vec<Joint>,mover:u64,take:forest.rules.Take,share:f32) {
+    let k = forest.rules.reel_number(take.reel)
+    let .Some(c) = f.clips[k] else { return }
+    let t = c.start+forest.rules.take_time(take,c.stop-c.start)
+    for l in f.leads[mover*forest.rules.REELS+k] {
+        let j = l.joint.to_u64()
+        if !now[j].used { continue }
+        let first = l.first.to_u64()
+        if l.what == 1 { now[j].place = now[j].place.lerp(curve_place(c,first,t),be.core.Vec3.splat(share)) }
+        else if l.what == 2 { now[j].turn = now[j].turn.nlerp(curve_turn(c,first,t),share) }
+        else { now[j].size = now[j].size.lerp(curve_place(c,first,t),be.core.Vec3.splat(share)) }
+    }
+}
+
+/// Every joint's own place under the one it hangs from.
+pub fn flight_pose(f:Flight,o:forest.rules.Opening) -> Vec<Joint> {
+    let now = f.joints.clone()
+    for m in 0..forest.rules.MOVERS {
+        let mix = forest.rules.mix_of(forest.rules.mover(m),o)
+        if mix.share < 1.0 { lay_take(f,mut now,m,mix.was,1.0) }
+        lay_take(f,mut now,m,mix.now,mix.share)
+    }
+    now
+}
+
+/// Where the plane starts from and which way it flies, for a crash site. The original puts it at sea level: the land's height
+/// that it means to add is still unknown to it at that moment.
+pub fn flight_start(f:Flight,site:u64) -> (be.core.Vec3,f32) {
+    if f.marks.is_empty() { return (be.core.Vec3.ZERO,0.0) }
+    let m = f.marks[site%f.marks.len()].at
+    let ahead = m.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    (be.core.Vec3.new(m.c3.x,0.0,m.c3.z),be.core.atan2(ahead.x,ahead.z))
+}
+
+fn yawed(yaw:f32) -> be.core.Quat { be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),yaw) }
+
+/// The plane's own frame: where its clip has it, or on the ground once it is down. Call it once for each step.
+pub fn bring_down(f:Flight,pose:[Joint],land:Land,start:(be.core.Vec3,f32),mut landing:Landing,dt:f32) -> be.core.Float4x4 {
+    let top = pose[f.points.top.to_u64()]
+    let turn = yawed(start.1)
+    let at = start.0.add(turn.rotate(top.place))
+    if ground_height(land,at.x,at.z) is .Some(h) {
+        if !landing.down && at.y-h < COMES_DOWN { landing = Landing { down:true,lean:turn.mul(top.turn) } }
+        if landing.down {
+            let up = land_slope(land,at.x,at.z)
+            let right = landing.lean.right()
+            landing.lean = landing.lean.nlerp(be.core.Quat.look_rotation(right.cross(up),up),be.core.saturate(dt*LEANS))
+            return be.core.Float4x4.trs_quat(be.core.Vec3.new(at.x,h+SLIDES_AT,at.z),landing.lean,top.size)
+        }
+    }
+    be.core.Float4x4.trs_quat(at,turn.mul(top.turn),top.size)
+}
+
+fn land_slope(l:Land,x:f32,z:f32) -> be.core.Vec3 {
+    let here = ground_height(l,x,z) ?? 0.0
+    let (east,north) = (ground_height(l,x+2.0,z) ?? here,ground_height(l,x,z+2.0) ?? here)
+    unit(be.core.Vec3.new((here-east)*0.5,1.0,(here-north)*0.5))
+}
+
+/// Every joint in the world, with the plane's top at `top`, or its hull held at `hull`, and the player's body at `body`.
+pub fn flight_places(f:Flight,pose:[Joint],top:be.core.Float4x4,hull:Option<be.core.Float4x4>,body:be.core.Float4x4) -> Vec<be.core.Float4x4> {
+    let out = Vec.filled<be.core.Float4x4>(pose.len(),be.core.Float4x4.IDENTITY)
+    for i in 0..pose.len() {
+        let j = pose[i]
+        if !j.used { continue }
+        if i == f.points.top.to_u64() { out[i] = top; continue }
+        if i == f.points.body.to_u64() { out[i] = body; continue }
+        if i == f.points.hull.to_u64() { if hull is .Some(h) { out[i] = h; continue } }
+        let own = be.core.Float4x4.trs_quat(j.place,j.turn,j.size)
+        out[i] = if j.up < 0 { own } else { out[j.up.cast_unsigned().to_u64()].mul(own) }
+    }
+    out
+}
+
+/// Where the body has to stand for its clip to end over `feet`: the clip walks a little.
+pub fn rising_from(f:Flight,feet:be.core.Vec3,yaw:f32) -> be.core.Float4x4 {
+    let turn = yawed(yaw)
+    let gone = be.core.Vec3.ZERO
+    let k = forest.rules.reel_number(.Rise)
+    if f.clips[k] is .Some(c) {
+        for l in f.leads[(forest.rules.MOVERS-1)*forest.rules.REELS+k] { if l.joint == f.points.hips && l.what == 1 { gone = curve_place(c,l.first.to_u64(),c.stop) } }
+    }
+    let one = be.core.Vec3.new(1.0,1.0,1.0)
+    be.core.Float4x4.trs_quat(feet.sub(turn.rotate(be.core.Vec3.new(gone.x,0.0,gone.z))),turn,one)
+}
+
+/// How the view shakes at a moment.
+pub fn flight_shake(f:Flight,o:forest.rules.Opening) -> be.core.Quat {
+    let out = be.core.Quat.IDENTITY
+    for s in forest.rules.shakes_of(o) {
+        let k:u64 = match s.kind { .None => 9, .Rough => 0, .Struck => 1, .Falling => 2, .Ground => 3 }
+        if k >= f.shakes.len() || s.share <= 0.0 { continue }
+        let .Some(j) = f.shakes[k] else { continue }
+        let q = forest.unity.Jolts.at(j,s.at)
+        out = out.mul(be.core.Quat.IDENTITY.nlerp(be.core.Quat.new(q[0],q[1],q[2],q[3]).normalize(),s.share))
+    }
+    out
+}
+
+fn bare_flight() -> Flight {
+    let none:Vec<Option<forest.unity.Clip>> = []
+    let f = Flight { out:no_outdoors(),joints:[],clips:none,leads:[],shakes:[],fittings:[],lamps:[],glows:[],marks:[],points:FlightPoints { top:0,hull:1,body:3 } }
+    for (up,y) in [(-1i32,50.0f32),(0i32,1.0f32),(1i32,2.0f32),(-1i32,9.0f32)] {
+        f.joints.push(Joint { up,place:be.core.Vec3.new(0.0,y,0.0),turn:be.core.Quat.IDENTITY,size:be.core.Vec3.new(1.0,1.0,1.0),used:true })
+    }
+    for _ in 0..forest.rules.REELS { f.clips.push(.None) }
+    for _ in 0..forest.rules.REELS*forest.rules.MOVERS { f.leads.push([]) }
+    f
+}
+
+fn flat_land(height:u16) -> Land {
+    Land { side:3,cell:1000.0,tall:32768.0,origin:be.core.Vec3.new(-1000.0,0.0,-1000.0),heights:Vec.filled<u16>(9,height),layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+}
+
+test "the plane flies by its clip until it is eight metres up, then slides four over the land" {
+    let f = bare_flight()
+    let pose = flight_pose(f,forest.rules.new_opening())
+    let landing = Landing {}
+    let high = bring_down(f,pose,flat_land(10),(be.core.Vec3.new(5.0,0.0,0.0),0.0),mut landing,0.016)
+    assert !landing.down && spot_of(high) == be.core.Vec3.new(5.0,50.0,0.0)
+    let low = bring_down(f,pose,flat_land(43),(be.core.Vec3.new(5.0,0.0,0.0),0.0),mut landing,0.016)
+    assert landing.down && spot_of(low) == be.core.Vec3.new(5.0,47.0,0.0)
+    // And it stays down, even where the land falls away.
+    let after = bring_down(f,pose,flat_land(10),(be.core.Vec3.new(5.0,0.0,0.0),0.0),mut landing,0.016)
+    assert spot_of(after).y == 14.0
+}
+
+test "joints hang from one another, and the hull can be held where the wreck lies" {
+    let f = bare_flight()
+    let pose = flight_pose(f,forest.rules.new_opening())
+    let top = be.core.Float4x4.translate(be.core.Vec3.new(100.0,0.0,0.0))
+    let body = be.core.Float4x4.translate(be.core.Vec3.new(0.0,0.0,7.0))
+    let flying = flight_places(f,pose,top,.None,body)
+    assert spot_of(flying[2]) == be.core.Vec3.new(100.0,3.0,0.0) && spot_of(flying[3]).z == 7.0
+    let held = flight_places(f,pose,top,.Some(body),body)
+    assert spot_of(held[2]) == be.core.Vec3.new(0.0,2.0,7.0)
+}

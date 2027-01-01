@@ -12,12 +12,12 @@ fn model_at(t:forest.host.Thing,away:f32) -> i32 {
 struct Crowd { counts:Vec<u32>, starts:Vec<u32>, picks:Vec<(u32,u32)>, rows:Vec<f32> }
 
 // Choose each thing's model, then line up their matrices model by model.
-fn gather(o:forest.host.Outdoors,eye:be.core.Vec3,s:Sight) -> Crowd {
+fn gather(o:forest.host.Outdoors,eye:be.core.Vec3,s:Sight,far:f32) -> Crowd {
     let c = Crowd { counts:Vec.filled<u32>(o.models.len(),0),starts:Vec.filled<u32>(o.models.len(),0),picks:[],rows:[] }
     for i in 0..o.things.len() {
         let t = o.things[i]
         let d = t.middle.sub(eye)
-        let m = model_at(t,root(d.x*d.x+d.z*d.z))
+        let m = model_at(t,root(d.x*d.x+d.z*d.z)/far)
         if m < 0 || !in_sight(s,t.middle,t.reach) { continue }
         c.counts[m.cast_unsigned().to_u64()] += 1
         c.picks.push((i.to_u32(),m.cast_unsigned()))
@@ -37,7 +37,7 @@ fn gather(o:forest.host.Outdoors,eye:be.core.Vec3,s:Sight) -> Crowd {
 }
 
 fn show_things(mut c:Card,eye:be.core.Vec3,s:Sight,shade:Shade,at:[i32;4],frame:[f32;80]) needs { Gl } {
-    let crowd = gather(c.out,eye,s)
+    let crowd = gather(c.out,eye,s,forest.host.FAR_STEPS[c.looks.far])
     c.drawn += crowd.picks.len()
     if crowd.picks.is_empty() { return }
     let dark = s.half > 0.0

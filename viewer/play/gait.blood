@@ -1,0 +1,36 @@
+namespace viewer
+
+// The player's body between the game's loop and its rules: the lie of the land under it, and what to draw between steps.
+
+const STEP_NS:u64 = 16666667
+
+// The land's normal under the feet, from its heights half a unit round them; level inside the wreck.
+fn lay_land(ui:Ui,mut g:Game) {
+    let f = forest.host.feet(g.session)
+    let o = ui.cards[0].out
+    let level = be.core.Vec3.new(0.0,1.0,0.0)
+    let up = if forest.host.wreck_floor(o,f).is_some() { level } else {
+        let h = forest.host.ground_height(o.land,f.x,f.z) ?? f.y
+        let east = (forest.host.ground_height(o.land,f.x+0.5,f.z) ?? h)-(forest.host.ground_height(o.land,f.x-0.5,f.z) ?? h)
+        let north = (forest.host.ground_height(o.land,f.x,f.z+0.5) ?? h)-(forest.host.ground_height(o.land,f.x,f.z-0.5) ?? h)
+        be.core.Vec3.new(-east,1.0,-north).scale(1.0/std.f32.sqrt(1.0+east*east+north*north))
+    }
+    forest.host.lie_of_land(mut g.session,up)
+}
+
+/// The eye as it is now, part of the way from the last step but one to the last. At 60 frames a second each shows a whole step.
+fn glimpse(ui:Ui,g:Game) -> forest.host.Eye needs { std.sys.Clock } {
+    if !ui.set.uncapped { return g.session.eye }
+    let now = std.sys.Clock.now()
+    let left = if g.due > now { g.due-now } else { 0 }
+    forest.host.seen_eye(g.session,1.0-std.num.min(left,STEP_NS).to_f32()/STEP_NS.to_f32())
+}
+
+/// Whether a picture between two steps would differ and is wanted: the frame rate is free, and the player is on the way.
+fn midway(ui:Ui,g:Game) -> bool { ui.set.uncapped && forest.host.walking(g.session) && !forest.host.at_rest(g.session) }
+
+fn trace_body(g:Game) -> str {
+    let .Some(b) = forest.host.body_state(g.session) else { return "" }
+    let fast = std.f32.sqrt(b.speed.x*b.speed.x+b.speed.z*b.speed.z)
+    ",\"body\":{\"speed\":$fast,\"rising\":${b.speed.y},\"feet\":${b.feet.y},\"eyes\":${b.head.at.y},\"grounded\":${b.grounded},\"running\":${b.running},\"crouched\":${b.low == 1.0},\"swims\":${b.swims}}"
+}

@@ -1,0 +1,269 @@
+namespace forest.host
+
+// The player's body on floors, slopes, in water and against walls, step by step.
+
+priv fn pace_now(s:Session) -> f32 { if s.body is .Some(b) { be.core.Vec3.new(b.speed.x,0.0,b.speed.z).length() } else { 0.0 } }
+
+priv fn flat_fixture() -> Session {
+    let s = gallery_fixture()
+    s.step_seconds = 0.016666667
+    s.eye.pos = be.core.Vec3.new(20.0,4.309,20.0)
+    start_walking(mut s,.Some(0.0))
+    for i in 0..3 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    s
+}
+
+test "walking, running and crouching go as fast as the original's rules give, and the eyes come down and up" {
+    let s = flat_fixture()
+    assert on_ground(s) && be.core.abs(s.eye.pos.y-4.31) < 0.02
+    let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0))
+    assert be.core.abs(pace_now(s)-3.82) < 0.01
+    for i in 0..20 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    // 6.5 and 13.5 less what the ground rubs off in a step.
+    assert be.core.abs(pace_now(s)-6.262) < 0.01
+    let _ = walk(mut s,Wish {},.Some(0.0))
+    let _ = walk(mut s,Wish {},.Some(0.0))
+    assert pace_now(s) == 0.0
+    let from = feet(s).z
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0,run:true },.Some(0.0)) }
+    assert be.core.abs(pace_now(s)-13.098) < 0.02 && feet(s).z-from > 12.5 && stamina(s) < 98.0
+    for i in 0..60 { let _ = walk(mut s,Wish { crouch:true },.Some(0.0)) }
+    assert s.eye.pos.y > 2.8 && s.eye.pos.y < 2.95
+    for i in 0..20 { let _ = walk(mut s,Wish { ahead:-1.0,crouch:true },.Some(0.0)) }
+    assert be.core.abs(pace_now(s)-4.308) < 0.02
+    for i in 0..180 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert be.core.abs(s.eye.pos.y-4.31) < 0.02 && !walking(s)
+}
+
+test "a jump rises 2.97 units, lasts 0.97 seconds, can't be steered at first, and isn't repeated in the air" {
+    let s = flat_fixture()
+    let _ = walk(mut s,Wish { jump:true },.Some(0.0))
+    let top:f32 = 0.0
+    let steps:u64 = 1
+    while !on_ground(s) && steps < 200 {
+        let _ = walk(mut s,Wish { ahead:1.0,jump:steps == 30 },.Some(0.0))
+        if steps == 10 { assert pace_now(s) == 0.0 }
+        top = be.core.max(top,feet(s).y)
+        steps += 1
+    }
+    assert be.core.abs(top-2.972) < 0.02 && steps >= 56 && steps <= 59 && pace_now(s) > 4.0
+    for i in 0..90 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert on_ground(s) && !walking(s)
+}
+
+test "one can still jump just after an edge, not long after it" {
+    for (wait,can) in [(10u64,true),(16u64,false)] {
+        let s = flat_fixture()
+        move_to(mut s,be.core.Vec3.new(20.0,30.0,20.0),0.0,.None)
+        for i in 0..wait { let _ = walk(mut s,Wish {},.Some(0.0)) }
+        let _ = walk(mut s,Wish { jump:true },.Some(0.0))
+        let .Some(b) = s.body else { assert false; return }
+        assert (b.speed.y > 12.0) == can
+    }
+}
+
+test "pictures between steps are evenly spaced at any frame rate" {
+    for fps in [60.0f32,144.0] {
+        let s = flat_fixture()
+        for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+        let (time,due) = (0.0f32,0.016666667f32)
+        let was = seen_eye(s,0.0).pos.z
+        let uneven:f32 = 0.0
+        for i in 0..100 {
+            time += 1.0/fps
+            while time >= due { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)); due += 0.016666667 }
+            let now = seen_eye(s,1.0-(due-time)*60.0).pos.z
+            // The head itself goes 0.22 a second to and fro over the feet.
+            if i > 1 { uneven = be.core.max(uneven,be.core.abs((now-was)*fps-6.262)) }
+            was = now
+        }
+        assert uneven > 0.0 && uneven < 0.6
+    }
+}
+
+test "a long fall throws the player down for a while" {
+    let s = flat_fixture()
+    move_to(mut s,be.core.Vec3.new(20.0,30.0,20.0),0.0,.None)
+    while !on_ground(s) { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    let from = feet(s)
+    for i in 0..50 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert feet(s) == from && s.eye.pos.y < 1.6
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert feet(s).z > from.z+3.0 && s.eye.pos.y > 4.0
+}
+
+test "the view turns, stops short of straight up, and walking follows it" {
+    let s = flat_fixture()
+    look(mut s,1.5707964,9.0)
+    assert s.eye.pitch == forest.rules.LOOK_MOST
+    let from = feet(s)
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert feet(s).x-from.x > 5.9 && be.core.abs(feet(s).z-from.z) < 0.01
+}
+
+test "walls stop the way in and let the way along slide" {
+    let s = flat_fixture()
+    add_solid(mut s.solids,be.core.Float4x4.IDENTITY,[100.0,20.0,1.0],be.core.Vec3.new(20.0,5.0,25.0))
+    look(mut s,0.7853982,0.0)
+    for i in 0..120 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let .Some(b) = s.body else { assert false; return }
+    assert b.feet.z < 23.85 && b.feet.z > 23.8 && b.feet.x > 28.0 && b.grounded
+    // The same against a triangle, whose plane is z = 4.
+    let m = gallery_fixture()
+    m.step_seconds = 0.016666667
+    m.g.surfaces.push(Instance { mesh:0,matrix:m.g.items[0].matrix,bound:m.g.items[0].bound })
+    m.eye.pos = be.core.Vec3.new(0.0,4.309-3.0,0.0)
+    start_walking(mut m,.Some(-3.0))
+    for i in 0..120 { let _ = walk(mut m,Wish { ahead:1.0 },.Some(-3.0)) }
+    let .Some(c) = m.body else { assert false; return }
+    assert c.feet.z > 3.2 && c.feet.z < 3.35
+}
+
+// Walk on land that climbs `rise` for each unit towards +x.
+priv fn ramp_step(mut s:Session,wish:Wish,rise:f32) {
+    lie_of_land(mut s,be.core.Vec3.new(-rise,1.0,0.0).scale(1.0/std.f32.sqrt(1.0+rise*rise)))
+    let _ = walk(mut s,wish,.Some(feet(s).x*rise))
+}
+
+test "slopes: a gentle one is climbed, held and walked down without falling; a cliff isn't climbed but can be left" {
+    let s = gallery_fixture()
+    s.step_seconds = 0.016666667
+    s.eye.pos = be.core.Vec3.new(20.0,60.0,20.0)
+    start_walking(mut s,.Some(20.0))
+    for i in 0..300 { ramp_step(mut s,Wish {},1.0) }
+    let rest = feet(s)
+    for i in 0..60 { ramp_step(mut s,Wish {},1.0) }
+    let .Some(b) = s.body else { assert false; return }
+    assert b.speed == be.core.Vec3.ZERO
+    assert b.stamina == 100.0 && b.head.act == .Ground && b.head.going == 0.0
+    assert feet(s) == rest
+    assert on_ground(s)
+    look(mut s,1.5707964,0.0)
+    for i in 0..60 { ramp_step(mut s,Wish { ahead:1.0 },1.0) }
+    assert feet(s).y-rest.y > 4.0 && on_ground(s)
+    for i in 0..60 { ramp_step(mut s,Wish { ahead:-1.0,run:true },1.0); assert on_ground(s) }
+    let foot = feet(s).x
+    for i in 0..60 { ramp_step(mut s,Wish { ahead:1.0 },if feet(s).x > foot { 3.0 } else { 1.0 }) }
+    assert feet(s).x < foot+0.5
+    for i in 0..60 { ramp_step(mut s,Wish { ahead:-1.0 },1.0) }
+    assert feet(s).x < foot-5.0
+}
+
+test "land high overhead is a cave's roof" {
+    let s = gallery_fixture()
+    s.step_seconds = 0.016666667
+    add_solid(mut s.solids,be.core.Float4x4.IDENTITY,[50.0,1.0,50.0],be.core.Vec3.new(0.0,-0.5,0.0))
+    s.eye.pos = be.core.Vec3.new(0.0,8.0,0.0)
+    start_walking(mut s,.None)
+    for i in 0..120 { let _ = walk(mut s,Wish {},.Some(30.0)) }
+    assert on_ground(s) && be.core.abs(feet(s).y) < 0.01
+}
+
+test "a low roof keeps the player crouched, a step is climbed and a drop falls" {
+    let s = flat_fixture()
+    add_solid(mut s.solids,be.core.Float4x4.IDENTITY,[4.0,1.0,4.0],be.core.Vec3.new(20.0,4.0,24.0))
+    for i in 0..90 { let _ = walk(mut s,Wish { ahead:1.0,crouch:true },.Some(0.0)) }
+    for i in 0..30 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    let .Some(b) = s.body else { assert false; return }
+    assert b.crouch.at == 10.0 && b.feet.z > 23.0
+    let t = flat_fixture()
+    add_solid(mut t.solids,be.core.Float4x4.IDENTITY,[8.0,0.3,8.0],be.core.Vec3.new(20.0,0.15,26.0))
+    for i in 0..45 { let _ = walk(mut t,Wish { ahead:1.0 },.Some(0.0)) }
+    assert be.core.abs(feet(t).y-0.3) < 0.01
+    t.solids.boxes = []
+    for i in 0..30 { let _ = walk(mut t,Wish {},.Some(0.0)) }
+    assert be.core.abs(feet(t).y) < 0.01 && on_ground(t)
+}
+
+test "with no land at all the player hangs still instead of falling for ever" {
+    let s = gallery_fixture()
+    s.step_seconds = 0.016666667
+    s.eye.pos = be.core.Vec3.new(500.0,0.0,500.0)
+    start_walking(mut s,.None)
+    for i in 0..100 { let _ = walk(mut s,Wish {},.None) }
+    assert feet(s).y > -4.5 && !walking(s)
+}
+
+test "stamina runs out, ends the run, and comes back" {
+    let s = flat_fixture()
+    let .Some(b) = s.body else { assert false; return }
+    b.stamina = 10.3
+    s.body = .Some(b)
+    for i in 0..30 { look(mut s,0.1,0.0); let _ = walk(mut s,Wish { ahead:1.0,run:true },.Some(0.0)) }
+    // The last breath still carries.
+    assert be.core.Vec3.new((s.body ?? b).speed.x,0.0,(s.body ?? b).speed.z).length() > 12.0
+    for i in 0..45 { look(mut s,0.1,0.0); let _ = walk(mut s,Wish { ahead:1.0,run:true },.Some(0.0)) }
+    let .Some(c) = s.body else { assert false; return }
+    assert c.tired && be.core.Vec3.new(c.speed.x,0.0,c.speed.z).length() < 7.0
+    for i in 0..1000 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert stamina(s) == 100.0
+}
+
+test "energy caps stamina, fitness saves it, and runs are counted" {
+    let s = flat_fixture()
+    give_stamina(mut s,20.0)
+    assert stamina(s) == 20.0
+    set_fitness(mut s,Stamina { most:40.0,cost:0.5,gain:0.3 })
+    for i in 0..600 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert stamina(s) == 40.0 && !walking(s)
+    give_stamina(mut s,500.0)
+    assert stamina(s) == 40.0
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0,run:true },.Some(0.0)) }
+    let from = feet(s).z
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0,run:true },.Some(0.0)) }
+    assert be.core.abs(stamina(s)-33.0-3.5) < 0.01 && be.core.abs(feet(s).z-from-17.02) < 0.2
+    let run = take_strides(mut s)
+    assert run.running && !run.still && be.core.abs(run.ran-2.0) < 0.001 && take_strides(mut s).ran == 0.0
+}
+
+test "a fall tells how hard it ended and how long it took" {
+    let s = flat_fixture()
+    move_to(mut s,be.core.Vec3.new(20.0,30.0,20.0),0.5,.None)
+    assert s.eye.yaw == 0.5 && feet(s).y == 30.0
+    let _ = take_strides(mut s)
+    for i in 0..150 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    let fall = take_strides(mut s)
+    // Free fall: the root of 2 * 26 * 30 is 39.5, after 1.52 seconds.
+    assert on_ground(s) && be.core.abs(fall.fell-39.5) < 0.6 && be.core.abs(fall.aloft-1.52) < 0.05
+    let _ = walk(mut s,Wish { jump:true },.Some(0.0))
+    for i in 0..90 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert take_strides(mut s).fell < 14.0
+}
+
+test "deep water holds the player up with the eyes out of it, and comes to rest" {
+    let s = flat_fixture()
+    s.eye.pos = be.core.Vec3.new(0.0,16.0,0.0)
+    start_walking(mut s,.Some(0.0))
+    wade(mut s,.Some(10.0))
+    for i in 0..2400 { let _ = walk(mut s,Wish {},.Some(0.0)) }
+    assert be.core.abs(feet(s).y-6.726) < 0.01 && swimming(s) && !under_water(s)
+}
+
+test "swimming is slow, looking down dives to the bottom and looking up comes back" {
+    let s = flat_fixture()
+    s.eye.pos = be.core.Vec3.new(0.0,11.4,0.0)
+    start_walking(mut s,.Some(0.0))
+    wade(mut s,.Some(10.0))
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let from = feet(s)
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let went = feet(s).sub(from).length()
+    assert went > 2.7 && went < 3.3
+    s.eye.pitch = -1.2
+    for i in 0..240 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert be.core.abs(feet(s).y) < 0.01 && under_water(s)
+    s.eye.pitch = 1.2
+    for i in 0..240 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert !under_water(s) && feet(s).y < 8.5
+}
+
+test "in shallow water the player walks as on land" {
+    let s = flat_fixture()
+    wade(mut s,.Some(2.0))
+    for i in 0..30 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    let from = feet(s)
+    for i in 0..60 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert be.core.abs(feet(s).sub(from).length()-6.26) < 0.1 && !swimming(s)
+    wade(mut s,.Some(0.0/0.0))
+    assert s.water.is_none()
+}

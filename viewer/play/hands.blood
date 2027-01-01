@@ -3,10 +3,6 @@ namespace viewer
 // What the player's hands are doing during a game on foot: which actions their keys hold down, and how far the mouse
 // has turned the view.
 
-/// Radians of turn for each pixel at a sensitivity of 1: the original's 0.1 degrees times its turning speeds, 5 and 4.
-const TURN_X:f32 = 0.008726646
-const TURN_Y:f32 = 0.006981317
-
 struct Hands {
     down:[u64;256] = [0;256], held:u64 = 0, fresh:u64 = 0,
     crouched:bool = false, sprinting:bool = false,
@@ -25,8 +21,6 @@ fn bit(action:u64) -> u64 { 1 << action }
 
 fn holds(h:Hands,action:u64) -> f32 { if h.held & bit(action) != 0 { 1.0 } else { 0.0 } }
 
-fn sense(percent:u64) -> f32 { 0.25+2.75*percent.to_f32()/100.0 }
-
 /// Whether this event presses the key that an action has.
 fn bound(set:forest.host.Settings,action:u64,e:ViewEvent) -> bool { !e.release && e.sym != 0 && e.sym == set.keys[action].to_u64() }
 
@@ -35,8 +29,8 @@ fn feel(mut h:Hands,set:forest.host.Settings,e:ViewEvent,cx:i32,cy:i32) {
     if e.key == "move" {
         // The jump back to the middle isn't a turn.
         if h.known && !(e.x == cx && e.y == cy) {
-            h.owed[0] += (e.x-h.x).to_f32()*TURN_X*sense(set.turn_x)
-            h.owed[1] += (h.y-e.y).to_f32()*TURN_Y*sense(set.turn_y)*(if set.invert { -1.0 } else { 1.0 })
+            let turn = forest.rules.mouse_turn(e.x-h.x,e.y-h.y,set.turn_x,set.turn_y,set.invert)
+            for k in 0..2 { h.owed[k] += turn[k] }
         }
         h.x = e.x
         h.y = e.y
@@ -76,22 +70,10 @@ fn wish(mut h:Hands,set:forest.host.Settings) -> forest.host.Wish {
 
 fn turning(h:Hands) -> bool { h.owed != [0.0;2] }
 
-/// The part of the owed turn to make in `dt` seconds. Smoothing of 100 settles in about a tenth of a second.
+/// The part of the owed turn to make in `dt` seconds.
 fn turn_now(mut h:Hands,smooth:u64,dt:f32) -> [f32;2] {
-    let out = h.owed
-    let time = smooth.to_f32()*0.001
-    for k in 0..2 {
-        if time < 0.0005 || dt <= 0.0 || be.core.abs(h.owed[k]) < 0.00001 { h.owed[k] = 0.0; h.rate[k] = 0.0; continue }
-        // A critically damped spring: Lowe, Critically Damped Ease-In/Ease-Out Smoothing, Game Programming Gems 4, 1.10.
-        let w = 2.0/time
-        let x = w*dt
-        let fade = 1.0/(1.0+x+0.48*x*x+0.235*x*x*x)
-        let pull = (h.rate[k]-w*h.owed[k])*dt
-        let left = (-h.owed[k]+pull)*fade
-        h.rate[k] = (h.rate[k]-w*pull)*fade
-        out[k] = h.owed[k]+left
-        h.owed[k] = -left
-    }
+    let out:[f32;2] = [0.0;2]
+    for k in 0..2 { out[k] = forest.rules.smooth_turn(mut h.owed[k],mut h.rate[k],smooth,dt) }
     out
 }
 
@@ -152,8 +134,8 @@ test "the mouse turns by sensitivity, its return to the middle doesn't, and smoo
     feel(mut h,set,ViewEvent { key:"move",x:190,y:40 },100,50)
     feel(mut h,set,ViewEvent { key:"move",x:100,y:50 },100,50)
     let t = turn_now(mut h,0,0.01)
-    // 0.8125 degrees a pixel across, 0.65 up.
-    assert be.core.abs(t[0]-1.4180799) < 0.0001 && be.core.abs(t[1]-0.1134464) < 0.0001 && !turning(h)
+    // 0.40625 degrees a pixel across, 0.325 up.
+    assert be.core.abs(t[0]-0.70904) < 0.0001 && be.core.abs(t[1]-0.0567232) < 0.0001 && !turning(h)
     set.invert = true
     feel(mut h,set,ViewEvent { key:"move",x:100,y:40 },100,50)
     assert h.owed[1] < 0.0

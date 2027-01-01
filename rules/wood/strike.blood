@@ -1,0 +1,132 @@
+namespace forest.rules
+
+// One swing of what is in the right hand: how long it takes, when the blow lands, what it costs and how far it reaches.
+// The tool's own numbers come from the installation; see `swing_rate`. What is marked as ours isn't in the files.
+
+/// Seconds a swing takes at a rate of 1, and the share of it after which the blow lands. Ours, tuned by eye.
+const SWING_SECONDS:f32 = 0.9
+const SWING_LANDS:f32 = 0.42
+/// From this share on another click is kept for the next swing. Ours.
+const SWING_CHAINS:f32 = 0.6
+/// Below this stamina the arms are tired, and with less than a swing's cost there is none. The first is ours.
+const TIRED_BELOW:f32 = 30.0
+/// Metres from the eye that a tool with a reach of 1 gets to. Ours: the eye is over four metres up in this world.
+const ARM_REACH:f32 = 5.6
+/// How far to the side of the gaze a blow still meets the edge of something. Ours.
+const BLOW_WIDE:f32 = 0.35
+/// Energy a swing costs, as `spend` lists it for an axe.
+const SWING_ENERGY:f32 = 0.05
+
+/// A swing under way: seconds into it, how fast it plays, and whether its blow has landed.
+@derive(Copy)
+pub struct Swing { pub on:bool = false, pub at:f32 = 0.0, pub rate:f32 = 1.0, pub landed:bool = false, pub again:bool = false }
+
+pub fn tired_arms(stamina:f32) -> bool { stamina < TIRED_BELOW }
+
+/// Begin a swing, or keep the click for the next one. True when one begins; it has cost its stamina then.
+pub fn begin_swing(mut s:Swing,mut v:Vitals,w:forest.unity.Weapon) -> bool {
+    if s.on { if swing_phase(s) >= SWING_CHAINS { s.again = true }; return false }
+    let cost = w.drain*effort(v)
+    if v.stamina < cost { return false }
+    s = Swing { on:true,rate:swing_rate(w,tired_arms(v.stamina)) }
+    spend(mut v,cost,SWING_ENERGY)
+    true
+}
+
+/// How far a swing has come, 0 to 1. The arms and the held thing follow this.
+pub fn swing_phase(s:Swing) -> f32 { if s.on { be.core.saturate(s.at*s.rate/SWING_SECONDS) } else { 0.0 } }
+
+/// Let time pass. True at the one step in which the blow lands.
+pub fn step_swing(mut s:Swing,dt:f32) -> bool {
+    if !s.on { return false }
+    s.at += dt
+    let now = swing_phase(s)
+    let lands = !s.landed && now >= SWING_LANDS
+    if lands { s.landed = true }
+    if now >= 1.0 { s.on = false }
+    lands
+}
+
+/// How far the blow gets from the eye, in metres.
+pub fn strike_reach(w:forest.unity.Weapon) -> f32 { ARM_REACH+be.core.max(w.reach-1.0,0.0) }
+
+/// The nearest ball that a blow along the gaze meets, and how far along it. `gone` ones don't count.
+pub fn blow_meets(g:Gaze,balls:Vec<Ball>,gone:Vec<bool>,reach:f32) -> Option<(u64,f32)> {
+    let best:Option<(u64,f32)> = .None
+    for i in 0..balls.len() {
+        if gone[i] { continue }
+        let d = balls[i].at.sub(g.at)
+        let along = d.dot(g.ahead)
+        if along <= 0.0 || along-balls[i].reach > reach { continue }
+        if d.sub(g.ahead.scale(along)).length() > balls[i].reach+BLOW_WIDE { continue }
+        if best is .Some(b) && b.1 <= along { continue }
+        best = .Some((i,along))
+    }
+    best
+}
+
+priv fn axe() -> forest.unity.Weapon { forest.unity.Weapon { damage:3.0,smash:6.0,speed:8.0,tired:4.0,drain:6.0,reach:1.0,bite:1.0,through:0.5 } }
+
+test "a swing lands once, before it ends, whatever the steps" {
+    for dt in [0.004f32,0.0166667f32,0.1f32,2.0f32] {
+        let s = Swing {}
+        let v = Vitals { stamina:100.0,energy:100.0 }
+        assert begin_swing(mut s,mut v,axe())
+        let blows:u64 = 0
+        for _ in 0..600 { if step_swing(mut s,dt) { blows += 1; assert s.at*s.rate/SWING_SECONDS >= SWING_LANDS } }
+        assert blows == 1 && !s.on && swing_phase(s) == 0.0
+    }
+}
+
+test "the blow comes at its share of the swing, later when tired" {
+    let times:Vec<f32> = []
+    for stamina in [100.0f32,20.0f32] {
+        let s = Swing {}
+        let v = Vitals { stamina,energy:100.0 }
+        assert begin_swing(mut s,mut v,axe())
+        while !step_swing(mut s,0.001) {}
+        times.push(s.at)
+    }
+    assert be.core.abs(times[0]-0.42) < 0.003 && times[1] > times[0]*1.3
+}
+
+test "a swing costs stamina and energy, and without stamina there is none" {
+    let s = Swing {}
+    let v = Vitals { stamina:50.0,energy:80.0 }
+    assert begin_swing(mut s,mut v,axe())
+    assert be.core.abs(v.stamina-(50.0-6.0*effort(v))) < 0.05 && be.core.abs(v.energy-79.95) < 0.001
+    let none = Swing {}
+    let weak = Vitals { stamina:2.0,energy:80.0 }
+    assert !begin_swing(mut none,mut weak,axe()) && !none.on && weak.stamina == 2.0
+}
+
+test "a click early in a swing is lost, and a late one is kept" {
+    let s = Swing {}
+    let v = Vitals { stamina:100.0,energy:100.0 }
+    assert begin_swing(mut s,mut v,axe())
+    let left = v.stamina
+    assert !begin_swing(mut s,mut v,axe()) && !s.again
+    let _ = step_swing(mut s,0.7)
+    assert !begin_swing(mut s,mut v,axe()) && s.again && v.stamina == left
+}
+
+test "a longer tool reaches further and a short one no less than the arm" {
+    let w = axe()
+    let arm = strike_reach(w)
+    w.reach = 2.5
+    assert be.core.abs(strike_reach(w)-arm-1.5) < 0.0001
+    w.reach = 0.2
+    assert strike_reach(w) == arm
+}
+
+priv fn target(x:f32,z:f32) -> Ball { Ball { at:be.core.Vec3.new(x,0.0,z),reach:0.5 } }
+priv fn met(gone:Vec<bool>,reach:f32) -> Option<u64> {
+    let g = Gaze { at:be.core.Vec3.ZERO,right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:be.core.Vec3.new(0.0,0.0,1.0) }
+    if blow_meets(g,[target(0.0,5.0),target(0.8,3.0),target(0.9,2.0),target(0.0,-1.0)],gone,reach) is .Some(h) { .Some(h.0) } else { .None }
+}
+
+test "a blow meets the nearest thing along the gaze, within reach and not behind" {
+    assert met([false,false,false,false],5.0) == .Some(1)
+    assert met([false,true,false,false],5.0) == .Some(0)
+    assert met([false,true,false,false],4.4).is_none() && met([true,true,true,false],5.0).is_none()
+}

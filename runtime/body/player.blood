@@ -1,0 +1,225 @@
+namespace forest.host
+
+// The player on foot, as the rest of the game sees them: put them somewhere, turn them, take a step, ask how they stand.
+// Each step is in steps.blood, and the numbers in rules/body.
+
+/// What the player asks for in one step. `ahead` and `side` are -1 to 1, along and across the view.
+@derive(Copy)
+pub struct Wish { pub ahead:f32 = 0.0, pub side:f32 = 0.0, pub jump:bool = false, pub run:bool = false, pub crouch:bool = false }
+
+/// How well the body serves: the most stamina it can have, what of the usual cost a run takes, and what it gains in speed
+/// upright and crouched.
+@derive(Copy)
+pub struct Stamina { pub most:f32 = 100.0, pub cost:f32 = 1.0, pub gain:f32 = 0.0, pub low_gain:f32 = 0.0 }
+
+/// What the feet did since somebody last asked: seconds of running, and the hardest landing with the time in the air before it.
+@derive(Copy)
+pub struct Strides { pub ran:f32 = 0.0, pub fell:f32 = 0.0, pub aloft:f32 = 0.0, pub running:bool = false, pub still:bool = true }
+
+const UPRIGHT:be.core.Vec3 = be.core.Vec3.new(0.0,1.0,0.0)
+
+@derive(Copy)
+struct Body {
+    feet:be.core.Vec3, speed:be.core.Vec3 = be.core.Vec3.ZERO, grounded:bool = false,
+    crouch:forest.rules.Crouch = forest.rules.Crouch {}, head:forest.rules.Head = forest.rules.Head {},
+    /// The speed to aim at, chosen at the end of the step before.
+    pace:f32 = 6.5,
+    /// The ground's normal where the feet stand, and the land's as the game tells it.
+    up:be.core.Vec3 = UPRIGHT, tilt:be.core.Vec3 = UPRIGHT,
+    /// How much the player steers in the air; it fades while there.
+    touch:f32 = 1.0,
+    /// Seconds: without steering after a jump, until a jump out of water, since something to climb on was touched, and of
+    /// lying there after a hard landing.
+    hold:f32 = 0.0, wet_again:f32 = 0.0, bank:f32 = 0.0, dazed:f32 = 0.0,
+    /// In the air by a jump, not over an edge.
+    leapt:bool = false, steep:bool = false,
+    /// The land ahead rose too much, and the feet stayed where they were.
+    barred:bool = false,
+    swims:bool = false, dives:bool = false,
+    stamina:f32 = 100.0, tired:bool = false, spent:f32 = 0.0, recovery:f32 = 0.0,
+    fitness:Stamina = Stamina {}, strides:Strides = Strides {}, aloft:f32 = 0.0,
+    /// Where the land last held the feet, to tell how steep it is from one step to the next.
+    last:be.core.Vec3 = be.core.Vec3.ZERO, trod:bool = false,
+    /// Feet and head a step ago, for pictures between two steps, and the eye when the picture last changed.
+    feet_was:be.core.Vec3 = be.core.Vec3.ZERO, head_was:be.core.Vec3 = be.core.Vec3.ZERO, shown:be.core.Vec3 = be.core.Vec3.ZERO
+}
+
+/// The camera hangs this far behind the joint that carries it.
+const EYE_BACK:f32 = 0.05
+/// Less than this can't be seen, and isn't worth a new picture.
+const EYE_STIRS:f32 = 0.0015
+
+fn eye_at(feet:be.core.Vec3,head:be.core.Vec3,yaw:f32,pitch:f32) -> be.core.Vec3 {
+    let (sy,cy) = (be.core.sin(yaw),be.core.cos(yaw))
+    let ahead = head.z-EYE_BACK*be.core.cos(pitch)
+    feet.add(be.core.Vec3.new(head.x*cy+ahead*sy,head.y-EYE_BACK*be.core.sin(pitch),ahead*cy-head.x*sy))
+}
+
+fn eye_of(b:Body,e:Eye) -> be.core.Vec3 { eye_at(b.feet,b.head.at,e.yaw,e.pitch) }
+
+// Nothing behind it to draw from: a body that has just been put there.
+fn plant(mut s:Session,placed:Body) {
+    let b = placed
+    b.feet_was = b.feet
+    b.head_was = b.head.at
+    s.eye.pos = eye_of(b,s.eye)
+    b.shown = s.eye.pos
+    s.body = .Some(b)
+}
+
+/// Put the player on foot where the eye is, but not under `floor`, the land's height there.
+pub fn start_walking(mut s:Session,floor:Option<f32>) {
+    s.eye.pitch = be.core.clamp(s.eye.pitch,-forest.rules.LOOK_MOST,forest.rules.LOOK_MOST)
+    let e = s.eye
+    let head = forest.rules.level_head(e.pitch)
+    let b = Body { feet:e.pos.sub(eye_at(be.core.Vec3.ZERO,head.at,e.yaw,e.pitch)),head }
+    if floor is .Some(h) { b.feet.y = be.core.max(b.feet.y,h) }
+    s.falling = false
+    s.collisions = true
+    s.walker = Walker {}
+    plant(mut s,b)
+}
+
+/// Stand up at once, so that a save keeps the eye at its full height above the feet.
+pub fn stand_tall(mut s:Session) {
+    let .Some(old) = s.body else { return }
+    let b = old
+    b.crouch = forest.rules.Crouch {}
+    b.head = forest.rules.level_head(s.eye.pitch)
+    plant(mut s,b)
+}
+
+/// Turn the view by radians, right and up.
+pub fn look(mut s:Session,right:f32,up:f32) {
+    if !right.is_finite() || !up.is_finite() { return }
+    let share:f32 = if s.body is .Some(b) && b.dazed > 0.0 { forest.rules.DAZED } else { 1.0 }
+    s.eye.yaw = (s.eye.yaw+right*share)%6.2831855
+    s.eye.pitch = be.core.clamp(s.eye.pitch+up,-forest.rules.LOOK_MOST,forest.rules.LOOK_MOST)
+    if s.body is .Some(b) { s.eye.pos = eye_of(b,s.eye) }
+}
+
+/// Zoom that shows `degrees` from top to bottom of the picture.
+pub fn set_view_angle(mut s:Session,degrees:f32) {
+    let half = be.core.clamp(degrees,20.0,140.0)*0.008726646
+    s.eye.zoom = be.core.cos(half)/be.core.sin(half)
+}
+
+/// Whether a step would change anything but the breath while the player asks for nothing.
+pub fn walking(s:Session) -> bool {
+    let .Some(b) = s.body else { return false }
+    !b.grounded || forest.rules.crouched(b.crouch) || b.speed != be.core.Vec3.ZERO || b.stamina < b.fitness.most || b.head.act != .Ground || b.head.going > 0.0
+}
+
+/// Whether the last step left the eye where it was.
+pub fn at_rest(s:Session) -> bool { if s.body is .Some(b) { b.feet == b.feet_was && b.head.at == b.head_was } else { true } }
+
+/// Set what stamina there is. Without a walking player there is nothing to give it to.
+pub fn give_stamina(mut s:Session,amount:f32) {
+    let .Some(old) = s.body else { return }
+    let b = old
+    b.stamina = be.core.clamp(amount,0.0,b.fitness.most)
+    s.body = .Some(b)
+}
+
+pub fn stamina(s:Session) -> f32 { if s.body is .Some(b) { b.stamina } else { 100.0 } }
+
+pub fn set_fitness(mut s:Session,f:Stamina) {
+    let .Some(old) = s.body else { return }
+    let b = old
+    b.fitness = f
+    s.body = .Some(b)
+}
+
+pub fn take_strides(mut s:Session) -> Strides {
+    let .Some(old) = s.body else { return Strides {} }
+    let b = old
+    let out = b.strides
+    b.strides = Strides { running:out.running,still:out.still }
+    s.body = .Some(b)
+    out
+}
+
+/// Put the feet somewhere else, at rest. `floor` is the land's height there, if the land is what they stand on.
+pub fn move_to(mut s:Session,feet:be.core.Vec3,yaw:f32,floor:Option<f32>) {
+    let .Some(old) = s.body else { return }
+    s.eye.yaw = yaw
+    s.eye.pitch = 0.0
+    let b = Body { feet,stamina:old.stamina,fitness:old.fitness,head:forest.rules.level_head(0.0) }
+    if floor is .Some(h) { b.feet.y = be.core.max(feet.y,h) }
+    plant(mut s,b)
+}
+
+/// Tell the body the normal of the land under it, before each step.
+pub fn lie_of_land(mut s:Session,up:be.core.Vec3) {
+    let .Some(old) = s.body else { return }
+    let b = old
+    b.tilt = if up.y > 0.01 && up.y <= 1.001 { up } else { UPRIGHT }
+    s.body = .Some(b)
+}
+
+/// Tell the body where the water's surface is, before each step; none on dry land.
+pub fn wade(mut s:Session,level:Option<f32>) { s.water = if level is .Some(h) && h.is_finite() { level } else { .None } }
+
+/// Floating or diving, rather than standing in it.
+pub fn swimming(s:Session) -> bool { if s.body is .Some(b) { b.swims } else { false } }
+
+/// The eyes are under water.
+pub fn under_water(s:Session) -> bool { if s.water is .Some(level) { s.eye.pos.y < level } else { false } }
+
+pub fn on_ground(s:Session) -> bool { if s.body is .Some(b) { b.grounded } else { false } }
+
+/// Where the player's feet are: the place to look up the land for the next step.
+pub fn feet(s:Session) -> be.core.Vec3 { if s.body is .Some(b) { b.feet } else { s.eye.pos } }
+
+/// How the body stands and goes, for whoever draws it. `speed` is to its right, up and ahead. `head` says what the legs do
+/// (`act`, for how long, how far through a pace) and where the head is from the feet.
+@derive(Copy)
+pub struct BodyState {
+    pub feet:be.core.Vec3, pub yaw:f32, pub speed:be.core.Vec3, pub grounded:bool, pub running:bool, pub low:f32,
+    pub swims:bool, pub dives:bool, pub dazed:bool, pub head:forest.rules.Head
+}
+
+pub fn body_state(s:Session) -> Option<BodyState> {
+    let .Some(b) = s.body else { return .None }
+    .Some(BodyState {
+        feet:b.feet,yaw:s.eye.yaw,speed:across_view(b.speed,s.eye.yaw),grounded:b.grounded,running:b.strides.running,low:forest.rules.crouch_pose(b.crouch),
+        swims:b.swims,dives:b.dives,dazed:b.dazed > 0.0,head:b.head
+    })
+}
+
+// From the world's axes to right, up and ahead of the view, and back.
+fn across_view(v:be.core.Vec3,yaw:f32) -> be.core.Vec3 {
+    let (sy,cy) = (be.core.sin(yaw),be.core.cos(yaw))
+    be.core.Vec3.new(v.x*cy-v.z*sy,v.y,v.x*sy+v.z*cy)
+}
+
+fn across_world(v:be.core.Vec3,yaw:f32) -> be.core.Vec3 { across_view(v,-yaw) }
+
+/// The eye to draw from `share` of the way, 0 to 1, from the last step but one to the last. The view's direction is always
+/// the newest. The original draws only whole steps, which judder wherever frames don't fall on them.
+pub fn seen_eye(s:Session,share:f32) -> Eye {
+    let e = s.eye
+    let .Some(b) = s.body else { return e }
+    let t = be.core.clamp(share,0.0,1.0)
+    let feet = b.feet_was.add(b.feet.sub(b.feet_was).scale(t))
+    e.pos = eye_at(feet,b.head_was.add(b.head.at.sub(b.head_was).scale(t)),e.yaw,e.pitch)
+    e
+}
+
+/// One fixed step on foot. `floor` is the land's height under the feet, or none where there is no land; models are met
+/// beside it. True when the picture changes.
+pub fn walk(mut s:Session,wish:Wish,floor:Option<f32>) -> bool {
+    let .Some(old) = s.body else { return false }
+    let b = old
+    let dt = if s.step_seconds > 0.0 { s.step_seconds } else { 0.016666667 }
+    let land:Option<f32> = if floor is .Some(h) && h.is_finite() { floor } else { .None }
+    b.feet_was = b.feet
+    b.head_was = b.head.at
+    step_body(mut b,s,wish,land,dt)
+    s.eye.pos = eye_of(b,s.eye)
+    let stirs = s.eye.pos.sub(b.shown).length() > EYE_STIRS
+    if stirs { b.shown = s.eye.pos }
+    s.body = .Some(b)
+    event_step(mut s.events,s.eye.pos)
+    stirs
+}

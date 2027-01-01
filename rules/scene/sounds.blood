@@ -1,0 +1,50 @@
+namespace forest.rules
+
+/// What is heard in the opening, by the moment that starts it. The original's events are named beside each.
+@derive(Copy, Eq)
+pub enum OpeningSound {
+    /// The engines and the music, until the crash: the objects SFX_inplane and SFX_music.
+    Flight,
+    /// The talk over the book: notebook_plane_sequence.
+    Book,
+    Attendant,
+    Fall, Ground,
+    /// The player's head against the seat in front.
+    Blow,
+    /// The son is carried off.
+    Taken,
+    /// plane_start/player_stand.
+    Stand,
+    /// All of it stops at once: the player skips.
+    Hush
+}
+
+const SOUND_TIMES:[(Act,f32,OpeningSound);8] = [(Act.Seat,1.2,OpeningSound.Flight),(Act.Book,0.0,OpeningSound.Book),(Act.Book,9.0,OpeningSound.Attendant),(Act.Fall,0.0,OpeningSound.Fall),
+    (Act.Fall,16.6,OpeningSound.Ground),(Act.Fall,22.53,OpeningSound.Blow),(Act.Taken,1.0,OpeningSound.Taken),(Act.Wake,9.276,OpeningSound.Stand)]
+
+/// The sounds that begin after `was` and up to `now`. A skip silences the rest.
+pub fn sounds_due(was:Opening,now:Opening) -> Vec<OpeningSound> {
+    if now.act == .Skipped { return if was.act == .Skipped { [] } else { [OpeningSound.Hush] } }
+    let out:Vec<OpeningSound> = []
+    for (act,at,sound) in SOUND_TIMES {
+        // The first instant of an act counts when the act is new.
+        if now.act == act && now.at >= at && (was.act != act || was.at < at) { out.push(sound) }
+    }
+    out
+}
+
+test "every sound begins once, in order, and a skip ends them" {
+    let o = new_opening()
+    let heard:Vec<OpeningSound> = []
+    for i in 0..6000 {
+        let was = o
+        run_opening(mut o,0.0161)
+        if i == 400 { let _ = take_book(mut o) }
+        for s in sounds_due(was,o) { heard.push(s) }
+    }
+    assert o.act == .Over && heard.len() == 8 && heard[0] == .Flight && heard[1] == .Book && heard[4] == .Ground && heard[7] == .Stand
+    let was = Opening { act:.Fall,at:3.0 }
+    let now = was
+    let _ = skip_opening(mut now)
+    assert sounds_due(was,now) == [OpeningSound.Hush] && sounds_due(now,now).is_empty()
+}

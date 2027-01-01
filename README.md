@@ -14,6 +14,8 @@ desktop copy of the game. This is an unofficial fan project, not made, endorsed 
 | Title, options, key bindings, save slots, pause | drawn from your game's own scenes and fonts |
 | The island | land, trees with levels of detail, plants, rocks, water, sky, sun and moon, shadows, film look |
 | The crashed plane | every crash site, the cabin, items to take, loose things that fall |
+| The opening | the flight, the crash and waking in the wreck, without people so far; luggage and debris round the wreck |
+| Movement | the original's speeds, jump, crouch, slopes, swimming and head movement |
 | Inventory and crafting mat | items, recipes, equipping |
 | Survival | health, energy, fullness, thirst, cold, saving and loading |
 | Survival guide and story | the book, to-do list, passengers, clues |
@@ -21,7 +23,7 @@ desktop copy of the game. This is an unofficial fan project, not made, endorsed 
 | Sound | the FMOD banks, decoded and mixed in Blood |
 | Live coding | new code goes into the running game without closing it |
 
-**Not there yet:** enemies and animals, network play, rain, caves, chopping trees, the opening flight, roofs and floors of your own design, and a few hundred
+**Not there yet:** enemies and animals, network play, rain, caves, chopping trees, people in the opening, roofs and floors of your own design, and a few hundred
 smaller things. Loading peaks at about 3 GB of memory. Only Steam build 20229486 on Linux x86-64 has been tested; macOS and Windows have no window yet.
 
 ## Play

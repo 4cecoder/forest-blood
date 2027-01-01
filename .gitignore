@@ -13,3 +13,4 @@ blood-publish*
 *.bank
 *.bundle
 forest-view-level*.json
+__pycache__/

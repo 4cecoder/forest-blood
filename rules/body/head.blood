@@ -1,0 +1,296 @@
+namespace forest.rules
+
+// Where the eyes are over the feet. The original's camera sits on the animated head and takes nothing else from it, so
+// all its bob, lean and landing dip are how far the clips move that joint. Here they are as sums of waves and a few
+// keys, measured from the clips with their speeds in the player's controller: to right, up and ahead of the feet.
+
+/// How the body goes, for the head and for whoever draws the body.
+@derive(Copy, Eq)
+pub enum Gait { Ground, Air, Land, Crash }
+
+@derive(Copy)
+pub struct Head {
+    pub act:Gait = .Ground, pub since:f32 = 0.0,
+    /// Share of the animations' top speed to the right and ahead, eased as the original's blend is.
+    pub side:f32 = 0.0, pub ahead:f32 = 0.0,
+    /// 0 standing to 1 on the go, and how far through a pace of two steps and a breath, 0 to 1.
+    pub going:f32 = 0.0, pub pace:f32 = 0.0, pub breath:f32 = 0.0,
+    /// Where it was when it last changed what it does, and how long it takes to leave that.
+    from:be.core.Vec3 = be.core.Vec3.ZERO, fade:f32 = 0.0, fade_for:f32 = 0.0,
+    pub at:be.core.Vec3 = be.core.Vec3.ZERO
+}
+
+/// What moves the head in a step. `speed` is to the right, up and ahead; `low` is 0 to 1; `pitch` is up, in radians.
+@derive(Copy)
+pub struct HeadWish { pub speed:be.core.Vec3 = be.core.Vec3.ZERO, pub low:f32 = 0.0, pub pitch:f32 = 0.0, pub grounded:bool = true, pub jumped:bool = false, pub crashed:bool = false, pub wet:bool = false, pub breathes:bool = true }
+
+const ANIM_SPEED:f32 = 5.7
+/// Where walking and running are on the blend's axes.
+const AT_WALK:f32 = 1.2
+const AT_RUN:f32 = 2.2
+/// Paces a second: clips of 1 and 0.875 s at 1.2 times 1.1 times their speed, and of 1 s at 1.3.
+const WALK_BEAT:f32 = 1.32
+const RUN_BEAT:f32 = 1.5085714
+const LOW_BEAT:f32 = 1.3
+const BREATH_BEAT:f32 = 0.11282051
+/// Seconds to start and to stop walking, for the picture only.
+const SET_OFF:f32 = 0.21
+const SETTLE:f32 = 0.28
+/// Off an edge without a jump, the legs notice the air only after this.
+const AIR_LATE:f32 = 0.2
+/// The head's base is this far over the capsule's foot.
+const SOLE:f32 = 0.0052
+
+/// How a pose depends on looking up and down: a parabola for each axis, over `down` from `look_down`.
+@derive(Copy)
+struct Stance { x:[f32;3], y:[f32;3], z:[f32;3] }
+
+/// A wave: how far, its phase, and how many times a pace.
+@derive(Copy)
+struct Sway { far:f32, phase:f32, times:f32 }
+
+const STAND:Stance = Stance { x:[-0.0346,0.0116,0.0033],y:[4.2909,-0.2092,-0.2551],z:[0.2255,0.709,-0.0575] }
+const STROLL:Stance = Stance { x:[-0.022,0.0093,0.0021],y:[4.1998,-0.2532,-0.2552],z:[0.3558,0.706,-0.0705] }
+const DASH:Stance = Stance { x:[-0.0272,-0.0126,0.0068],y:[4.1048,-0.3656,-0.2419],z:[0.6613,0.657,-0.1095] }
+/// Crouched clips keep the hips 0.57 behind the feet.
+const SQUAT:Stance = Stance { x:[-0.0192,0.0162,0.0013],y:[2.8435,-0.487,-0.2233],z:[0.4261,0.6137,-0.1532] }
+const CREEP:Stance = Stance { x:[-0.032,0.0076,0.0051],y:[2.9661,-0.4535,-0.2259],z:[0.3165,0.6275,-0.1431] }
+/// Running sideways the body leans that way, and less ahead.
+const DASH_LEAN:f32 = 0.35
+const DASH_BACK:f32 = 0.235
+
+const STAND_SWAY:[[Sway;3];3] = [
+    [Sway { far:0.0103,phase:-1.53,times:1.0 },Sway { far:0.0058,phase:2.35,times:2.0 },Sway { far:0.0021,phase:0.36,times:3.0 }],
+    [Sway { far:0.0019,phase:0.41,times:1.0 },Sway { far:0.0017,phase:-0.35,times:2.0 },Sway { far:0.0007,phase:2.68,times:3.0 }],
+    [Sway { far:0.0124,phase:0.19,times:1.0 },Sway { far:0.0088,phase:-0.36,times:2.0 },Sway { far:0.0056,phase:2.48,times:3.0 }]
+]
+const SQUAT_SWAY:[[Sway;3];3] = [
+    [Sway { far:0.0214,phase:-2.05,times:1.0 },Sway { far:0.0085,phase:2.3,times:2.0 },Sway { far:0.0037,phase:-1.47,times:3.0 }],
+    [Sway { far:0.0042,phase:3.11,times:1.0 },Sway { far:0.0047,phase:2.54,times:2.0 },Sway { far:0.0009,phase:-0.69,times:3.0 }],
+    [Sway { far:0.0132,phase:0.08,times:1.0 },Sway { far:0.0097,phase:-0.48,times:2.0 },Sway { far:0.0027,phase:2.71,times:3.0 }]
+]
+const STROLL_SWAY:[[Sway;3];3] = [
+    [Sway { far:0.0267,phase:2.57,times:1.0 },Sway { far:0.0011,phase:-2.25,times:2.0 },Sway { far:0.0009,phase:-2.17,times:3.0 }],
+    [Sway { far:0.0023,phase:2.2,times:1.0 },Sway { far:0.0229,phase:1.83,times:2.0 },Sway { far:0.001,phase:2.87,times:3.0 }],
+    [Sway { far:0.0042,phase:-0.02,times:1.0 },Sway { far:0.0265,phase:-2.9,times:2.0 },Sway { far:0.0008,phase:-1.3,times:3.0 }]
+]
+const DASH_SWAY:[[Sway;3];3] = [
+    [Sway { far:0.0188,phase:-0.32,times:1.0 },Sway { far:0.006,phase:-2.12,times:2.0 },Sway { far:0.0061,phase:2.35,times:3.0 }],
+    [Sway { far:0.0109,phase:-1.71,times:1.0 },Sway { far:0.0688,phase:0.27,times:2.0 },Sway { far:0.0114,phase:-0.63,times:3.0 }],
+    [Sway { far:0.0049,phase:-0.04,times:1.0 },Sway { far:0.0331,phase:1.73,times:2.0 },Sway { far:0.0093,phase:2.7,times:3.0 }]
+]
+const CREEP_SWAY:[[Sway;3];3] = [
+    [Sway { far:0.0169,phase:1.18,times:1.0 },Sway { far:0.0017,phase:2.11,times:2.0 },Sway { far:0.0008,phase:-1.19,times:3.0 }],
+    [Sway { far:0.0025,phase:-0.06,times:1.0 },Sway { far:0.0301,phase:-3.03,times:2.0 },Sway { far:0.0026,phase:-2.79,times:3.0 }],
+    [Sway { far:0.0025,phase:1.03,times:1.0 },Sway { far:0.0013,phase:-0.69,times:2.0 },Sway { far:0.0005,phase:2.67,times:3.0 }]
+]
+
+/// Seconds, then right, up and ahead.
+const IN_AIR:[[f32;4];12] = [
+    [0.0,-0.038,4.293,0.249],[0.05,-0.041,4.311,0.237],[0.1,-0.052,4.357,0.201],[0.2,-0.065,4.368,0.248],[0.3,-0.078,4.329,0.312],
+    [0.4,-0.104,4.256,0.326],[0.5,-0.133,4.189,0.316],[0.6,-0.141,4.14,0.318],[0.8,-0.102,4.07,0.366],[1.0,-0.058,4.035,0.384],
+    [1.3,-0.031,4.018,0.363],[2.0,0.013,4.023,0.351]
+]
+const ON_LAND:[[f32;4];9] = [
+    [0.0,-0.125,4.151,0.455],[0.05,-0.086,4.045,0.447],[0.1,-0.037,3.927,0.414],[0.15,-0.012,3.853,0.384],[0.2,-0.007,3.903,0.354],
+    [0.25,-0.012,4.042,0.322],[0.3,-0.02,4.172,0.291],[0.35,-0.03,4.252,0.266],[0.4,-0.037,4.289,0.251]
+]
+const LAND_LOW:[[f32;4];5] = [[0.0,-0.086,3.247,0.447],[0.1,-0.03,3.035,0.405],[0.2,-0.012,2.886,0.351],[0.3,-0.021,2.804,0.297],[0.4,-0.031,2.743,0.26]]
+const ON_CRASH:[[f32;4];18] = [
+    [0.0,0.011,4.02,0.356],[0.05,0.0,3.87,0.529],[0.1,-0.005,3.41,0.949],[0.15,0.037,2.745,1.369],[0.2,0.085,2.137,1.64],[0.3,0.079,1.373,1.776],
+    [0.4,0.051,1.064,1.707],[0.5,0.051,1.003,1.726],[0.6,0.057,1.051,1.765],[0.7,0.056,1.189,1.791],[0.8,0.034,1.406,1.771],[0.9,0.007,1.716,1.693],
+    [1.0,0.001,2.103,1.57],[1.1,0.023,2.586,1.422],[1.2,0.051,3.202,1.196],[1.3,0.053,3.699,0.892],[1.4,0.032,3.963,0.637],[1.5,0.004,4.133,0.447]
+]
+/// The clips are joined part way in, and left before their ends.
+const AIR_IN:f32 = 0.167
+const AIR_IN_GOING:f32 = 0.104
+const LAND_IN:f32 = 0.096
+const LAND_OUT:f32 = 0.183
+const LAND_OUT_GOING:f32 = 0.0625
+const CRASH_OUT:f32 = 1.53
+
+/// How far down one looks, as the original's spine has it: 82 degrees are 1, and level is a tenth up.
+pub fn look_down(pitch:f32) -> f32 { be.core.clamp(-pitch*0.6987397,-1.0,0.75)-0.1 }
+
+fn bend(c:[f32;3],down:f32) -> f32 { c[0]+down*(c[1]+down*c[2]) }
+
+fn stance_at(s:Stance,down:f32) -> be.core.Vec3 { be.core.Vec3.new(bend(s.x,down),bend(s.y,down),bend(s.z,down)) }
+
+fn swing(waves:[Sway;3],turn:f32) -> f32 {
+    let out:f32 = 0.0
+    for w in waves { out += w.far*be.core.cos(turn*w.times*6.2831855+w.phase) }
+    out
+}
+
+fn sway_at(waves:[[Sway;3];3],turn:f32) -> be.core.Vec3 { be.core.Vec3.new(swing(waves[0],turn),swing(waves[1],turn),swing(waves[2],turn)) }
+
+fn blend(a:be.core.Vec3,b:be.core.Vec3,t:f32) -> be.core.Vec3 { a.add(b.sub(a).scale(t)) }
+
+fn key_at(keys:[[f32;4]],t:f32) -> be.core.Vec3 {
+    for i in 1..keys.len() {
+        let (a,b) = (keys[i-1],keys[i])
+        if t < b[0] { return blend(be.core.Vec3.new(a[1],a[2],a[3]),be.core.Vec3.new(b[1],b[2],b[3]),be.core.max((t-a[0])/(b[0]-a[0]),0.0)) }
+    }
+    let z = keys[keys.len()-1]
+    be.core.Vec3.new(z[1],z[2],z[3])
+}
+
+fn briskness(h:Head) -> f32 { std.f32.sqrt(h.side*h.side+h.ahead*h.ahead) }
+
+fn on_feet(h:Head,low:f32,down:f32) -> be.core.Vec3 {
+    let still = blend(stance_at(STAND,down).add(sway_at(STAND_SWAY,h.breath)),stance_at(SQUAT,down).add(sway_at(SQUAT_SWAY,h.breath)),low)
+    if h.going <= 0.0 { return still }
+    let brisk = briskness(h)
+    let walk = blend(stance_at(STAND,down),stance_at(STROLL,down).add(sway_at(STROLL_SWAY,h.pace)),be.core.min(brisk/AT_WALK,1.0))
+    let fast = be.core.clamp((brisk-AT_WALK)/(AT_RUN-AT_WALK),0.0,1.0)
+    if fast > 0.0 {
+        let aside = h.side/brisk
+        let run = stance_at(DASH,down).add(sway_at(DASH_SWAY,h.pace)).add(be.core.Vec3.new(DASH_LEAN*aside,0.0,-DASH_BACK*be.core.abs(aside)))
+        walk = blend(walk,run,fast)
+    }
+    blend(still,blend(walk,stance_at(CREEP,down).add(sway_at(CREEP_SWAY,h.pace)),low),h.going)
+}
+
+fn pose_now(h:Head,low:f32,down:f32) -> be.core.Vec3 {
+    let tilt = stance_at(STAND,down).sub(stance_at(STAND,0.0))
+    match h.act {
+        .Ground => on_feet(h,low,down),
+        .Air => blend(key_at(IN_AIR,h.since).add(tilt),stance_at(SQUAT,down),low),
+        .Land => blend(key_at(ON_LAND,LAND_IN+h.since),key_at(LAND_LOW,LAND_IN+h.since),low).add(tilt),
+        // The spine no longer follows the eyes.
+        .Crash => key_at(ON_CRASH,h.since)
+    }
+}
+
+fn begin_act(mut h:Head,act:Gait,since:f32,over:f32) {
+    h.from = h.at
+    h.fade = 0.0
+    h.fade_for = over
+    h.act = act
+    h.since = since
+}
+
+fn toward(at:f32,goal:f32,step:f32) -> f32 { if at < goal { be.core.min(at+step,goal) } else { be.core.max(at-step,goal) } }
+
+/// A head at rest over upright feet.
+pub fn level_head(pitch:f32) -> Head { let h = Head {}; h.at = on_feet(h,0.0,look_down(pitch)); h.at.y += SOLE; h }
+
+/// A step of `dt`: what the legs do, then where the head is.
+pub fn step_head(mut h:Head,w:HeadWish,dt:f32) {
+    let ease = be.core.min(12.0*dt,1.0)
+    ease = ease*ease*(3.0-2.0*ease)
+    h.side += (w.speed.x/ANIM_SPEED-h.side)*ease
+    h.ahead += (w.speed.z/ANIM_SPEED-h.ahead)*ease
+    let fast = std.f32.sqrt(w.speed.x*w.speed.x+w.speed.z*w.speed.z)/ANIM_SPEED
+    let moves = fast > 0.05 && !w.wet
+    if moves && h.going == 0.0 { h.pace = 0.0 }
+    h.going = toward(h.going,if moves { 1.0 } else { 0.0 },dt/(if moves { SET_OFF } else { SETTLE }))
+    let run = be.core.clamp((briskness(h)-AT_WALK)/(AT_RUN-AT_WALK),0.0,1.0)
+    let beat = if w.low > 0.5 { LOW_BEAT } else { WALK_BEAT+(RUN_BEAT-WALK_BEAT)*run }
+    h.pace = wrap_one(h.pace+beat*dt)
+    if w.breathes { h.breath = wrap_one(h.breath+BREATH_BEAT*dt) }
+    h.since += dt
+    h.fade += dt
+    if w.crashed { begin_act(mut h,.Crash,0.0,0.086) }
+    else if h.act == .Crash { if h.since >= CRASH_OUT { begin_act(mut h,.Ground,0.0,0.21) } }
+    else if w.wet { if h.act != .Ground { begin_act(mut h,.Ground,0.0,0.2) } }
+    else if h.act == .Air && w.grounded && !w.jumped { begin_act(mut h,.Land,0.0,0.0625) }
+    else if h.act == .Land && moves && h.since >= LAND_OUT_GOING { begin_act(mut h,.Ground,0.0,0.121) }
+    else if h.act == .Land && h.since >= LAND_OUT { begin_act(mut h,.Ground,0.0,0.136) }
+    else if w.jumped { begin_act(mut h,.Air,if moves { AIR_IN_GOING } else { AIR_IN },if moves { 0.067 } else { 0.25 }) }
+    let now = pose_now(h,w.low,look_down(w.pitch))
+    now.y += SOLE
+    h.at = if h.fade < h.fade_for { blend(h.from,now,h.fade/h.fade_for) } else { now }
+}
+
+/// Off the ground for `aloft` seconds without a jump: time for the legs to show it.
+pub fn falls(h:Head,aloft:f32) -> bool { aloft >= AIR_LATE && h.act == .Ground }
+
+fn wrap_one(t:f32) -> f32 { t-be.core.floor(t) }
+
+const WINK:f32 = 0.016666667
+
+// Go on as `w` says for a time; gives the lowest and highest head.
+priv fn nod(mut h:Head,w:HeadWish,seconds:f32) -> (f32,f32) {
+    let (low,high) = (100.0f32,0.0f32)
+    for _ in 0..be.core.floor(seconds/WINK+0.5).to_u64() {
+        step_head(mut h,w,WINK)
+        low = be.core.min(low,h.at.y)
+        high = be.core.max(high,h.at.y)
+    }
+    (low,high)
+}
+
+test "standing eyes are 4.31 over the feet, a little ahead, and only breathe" {
+    let h = level_head(0.0)
+    assert be.core.abs(h.at.y-4.314) < 0.006 && be.core.abs(h.at.z-0.165) < 0.03
+    let (low,high) = nod(mut h,HeadWish {},10.0)
+    assert high-low > 0.002 && high-low < 0.01
+}
+
+test "a walk bobs 5 hundredths twice a pace, a run 14, and the head leans ahead" {
+    let h = level_head(0.0)
+    let go = HeadWish { speed:be.core.Vec3.new(0.0,0.0,6.26) }
+    let _ = nod(mut h,go,2.0)
+    let (low,high) = nod(mut h,go,1.0)
+    assert high-low > 0.038 && high-low < 0.055
+    // Two dips in 1 / 1.32 seconds.
+    let dips:u64 = 0
+    let (was,down) = (h.at.y,false)
+    for _ in 0..300 { step_head(mut h,go,WINK); if down && h.at.y > was { dips += 1 }; down = h.at.y < was; was = h.at.y }
+    assert dips >= 13 && dips <= 14
+    let run = HeadWish { speed:be.core.Vec3.new(0.0,0.0,13.1) }
+    let _ = nod(mut h,run,2.0)
+    let (least,most) = nod(mut h,run,1.0)
+    assert most-least > 0.12 && most-least < 0.17 && h.at.z > 0.5
+    // Sideways it leans that way.
+    let _ = nod(mut h,HeadWish { speed:be.core.Vec3.new(13.1,0.0,0.0) },2.0)
+    assert h.at.x > 0.27 && h.at.x < 0.37
+}
+
+test "a jump ends in a dip, deeper for one who stays there" {
+    let dips:[f32;2] = [0.0,0.0]
+    for k in 0..2 {
+        let speed = be.core.Vec3.new(0.0,0.0,if k == 0 { 0.0 } else { 6.26 })
+        let h = level_head(0.0)
+        let _ = nod(mut h,HeadWish { speed },1.0)
+        step_head(mut h,HeadWish { speed,grounded:false,jumped:true },WINK)
+        assert h.act == .Air
+        let _ = nod(mut h,HeadWish { speed,grounded:false },0.95)
+        let (low,_) = nod(mut h,HeadWish { speed },0.5)
+        dips[k] = low
+        let _ = nod(mut h,HeadWish { speed },0.5)
+        assert h.act == .Ground && h.at.y > 4.1
+    }
+    assert be.core.abs(dips[0]-3.87) < 0.04 && dips[1] > dips[0]+0.02 && dips[1] < 4.1
+}
+
+test "a hard landing puts the head by the ground for a second and a half" {
+    let h = level_head(0.0)
+    step_head(mut h,HeadWish { crashed:true },WINK)
+    let (low,_) = nod(mut h,HeadWish {},1.0)
+    assert low < 1.05 && low > 0.95
+    let _ = nod(mut h,HeadWish {},1.0)
+    assert h.act == .Ground && h.at.y > 4.25
+}
+
+test "the head never jumps between two steps of ordinary play" {
+    let h = level_head(0.0)
+    let was = h.at
+    for i in 0..1200 {
+        let t = i%240
+        let fast:f32 = if t < 40 { 0.0 } else if t < 90 { 6.26 } else if t < 200 { 13.1 } else { 0.0 }
+        let air = t >= 110 && t < 167
+        step_head(mut h,HeadWish { speed:be.core.Vec3.new(0.0,0.0,fast),grounded:!air,jumped:t == 110 },WINK)
+        // The quickest is a running head's change to the jump's clip: half a unit back in a fifteenth of a second.
+        assert h.at.sub(was).length() < 0.13
+        was = h.at
+    }
+}
+
+test "looking down leans the head out over the feet, and crouching brings it low" {
+    let h = level_head(-1.178)
+    assert h.at.z > 0.6 && h.at.y < 4.1
+    let _ = nod(mut h,HeadWish { low:1.0 },1.0)
+    assert be.core.abs(h.at.y-2.895) < 0.03 && be.core.abs(h.at.z-0.36) < 0.05
+}

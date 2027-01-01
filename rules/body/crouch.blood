@@ -1,0 +1,97 @@
+namespace forest.rules
+
+// Crouching, as the original's animator parameter "crouch" goes: 0 upright to 10 low. The figure's pose follows it
+// all the way; the capsule goes down with it, but stays low while it comes up until the last tenth.
+
+const CROUCH_FULL:f32 = 10.0
+const CROUCH_DOWN:f32 = 0.18
+const CROUCH_UP:f32 = 0.1
+/// Under this the body counts as upright again, and walks at its usual pace.
+const CROUCH_GONE:f32 = 0.01
+
+@derive(Copy)
+pub struct Crouch { pub at:f32 = 0.0, from:f32 = 0.0, time:f32 = 0.0, rate:f32 = 0.0, pub down:bool = false }
+
+/// A step of `dt`. `wanted` is the key; `free` is false under something too low to stand up beneath.
+pub fn step_crouch(mut c:Crouch,wanted:bool,free:bool,dt:f32) {
+    if wanted {
+        if !c.down { c.down = true; c.from = c.at; c.time = 0.0 }
+        c.time = be.core.min(c.time+dt,CROUCH_DOWN)
+        let t = c.time/CROUCH_DOWN
+        c.at = c.from+(CROUCH_FULL-c.from)*t*t*(3.0-2.0*t)
+        c.rate = 0.0
+        return
+    }
+    if c.at == 0.0 || !free { return }
+    c.down = false
+    let (at,rate) = spring_to(c.at,0.0,c.rate,CROUCH_UP,dt)
+    c.at = at
+    c.rate = rate
+    if c.at < CROUCH_GONE { c = Crouch {} }
+}
+
+/// Still down or on the way up: the slow pace, and no fall into a run.
+pub fn crouched(c:Crouch) -> bool { c.at > 0.0 }
+
+/// 0 to 1 for the pose.
+pub fn crouch_pose(c:Crouch) -> f32 { c.at/CROUCH_FULL }
+
+/// 0 to 1 for the capsule.
+pub fn crouch_size(c:Crouch) -> f32 { if c.down { c.at/CROUCH_FULL } else { be.core.min(c.at,1.0) } }
+
+/// Unity's SmoothDamp: where a critically damped spring is after `dt`, and its speed.
+/// Lowe, Critically Damped Ease-In/Ease-Out Smoothing, Game Programming Gems 4, 1.10.
+pub fn spring_to(at:f32,goal:f32,rate:f32,time:f32,dt:f32) -> (f32,f32) {
+    if dt <= 0.0 { return (at,rate) }
+    if time < 0.0005 { return (goal,0.0) }
+    let w = 2.0/time
+    let x = w*dt
+    let fade = 1.0/(1.0+x+0.48*x*x+0.235*x*x*x)
+    let gap = at-goal
+    let pull = (rate+w*gap)*dt
+    let out = goal+(gap+pull)*fade
+    // Never past the goal.
+    if (gap > 0.0) == (out < goal) && out != goal { return (goal,0.0) }
+    (out,(rate-w*pull)*fade)
+}
+
+test "down takes 0.18 seconds along a smooth step" {
+    let c = Crouch {}
+    for _ in 0..9 { step_crouch(mut c,true,true,0.01) }
+    assert be.core.abs(c.at-5.0) < 0.001 && be.core.abs(crouch_size(c)-0.5) < 0.001
+    for _ in 0..9 { step_crouch(mut c,true,true,0.01) }
+    assert be.core.abs(c.at-10.0) < 0.001 && crouch_size(c) > 0.999
+}
+
+test "up eases out in under half a second at any frame rate, and the capsule grows last" {
+    for rate in [30.0f32,60.0,144.0] {
+        let c = Crouch { at:10.0,down:true }
+        let half:f32 = 0.0
+        let all:f32 = 0.0
+        for _ in 0..200 {
+            if c.at == 0.0 { break }
+            if c.at > 5.0 { assert crouch_size(c) == 1.0; half += 1.0/rate }
+            step_crouch(mut c,false,true,1.0/rate)
+            all += 1.0/rate
+        }
+        // (1 + x)e^-x is a half at x = 1.68 and a thousandth at 9.23, with x = 20 t.
+        assert be.core.abs(half-0.084) < 0.036 && be.core.abs(all-0.46) < 0.05
+    }
+}
+
+test "under a low roof the body stays down, and turning back on the way is smooth" {
+    let c = Crouch {}
+    for _ in 0..20 { step_crouch(mut c,true,true,0.016666667) }
+    for _ in 0..20 { step_crouch(mut c,false,false,0.016666667) }
+    assert c.at == 10.0 && crouched(c)
+    for _ in 0..5 { step_crouch(mut c,false,true,0.016666667) }
+    let was = c.at
+    step_crouch(mut c,true,true,0.016666667)
+    assert was < 7.0 && c.at > was && c.at-was < 0.5
+}
+
+test "a spring reaches its goal without passing it" {
+    let (at,rate) = (1.0f32,0.0f32)
+    for _ in 0..60 { let (a,r) = spring_to(at,0.0,rate,0.1,0.016666667); assert a <= at && a >= 0.0; at = a; rate = r }
+    assert at < 0.001 && spring_to(3.0,1.0,0.0,0.0,0.01).0 == 1.0
+}

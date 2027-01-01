@@ -17,13 +17,15 @@
 Steps for run, in order:
   KEY          press a key: Return Escape Up Down Left Right space a..z F1 (X key names)
   hold:KEY:S   hold a key for S seconds          type:TEXT    type letters
-  move:X,Y     put the mouse there               click[:X,Y]  left click
+  body:KEYS:WHAT:LEAST:MOST   hold keys (w, shift+w) and see a number of the trace's body between two
+  move:X,Y     put the mouse there               click[:X,Y]  left click (rclick: the right)
   look:DX,DY   move the mouse by that much       size:WxH     resize the window
   goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
   idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
+  intro        play a new game's opening (else FOREST_SKIP_INTRO leaves it out), wherever in the steps it stands
   mem          memory in use now and at most, in MB
                (idle: smoke fails above MAX %, 5 if not given; the open world lives on while you stand still)
 
@@ -229,6 +231,8 @@ class Game:
         self.env.pop("WAYLAND_DISPLAY", None)
         if o.get("give"):
             self.env["FOREST_GIVE"] = o["give"]
+        if not o.get("intro"):
+            self.env["FOREST_SKIP_INTRO"] = "1"
         # The hidden screen has no graphics card, so the world is drawn on the desktop's, in a window that is never shown.
         if o["gl"] != "software" and card_display():
             self.env["FOREST_GL_DISPLAY"] = card_display()
@@ -321,18 +325,37 @@ class Game:
             time.sleep(float(secs or 1))
             self.x("keyup", key)
             self.settle(self.seen)
+        elif verb == "body":
+            # body:KEYS:WHAT:LEAST:MOST: hold keys joined by + and see one number of the trace's body come between the two.
+            keys, what, least, most = rest.split(":")
+            names = [{"shift": "Shift_L", "ctrl": "Control_L"}.get(k, k) for k in keys.split("+")]
+            seen = []
+            for k in reversed(names):
+                self.x("keydown", k)
+            end = time.time() + 1.5
+            while time.time() < end:
+                seen.append(self.trace.get("body", {}).get(what, 0))
+                time.sleep(0.05)
+            for k in names:
+                self.x("keyup", k)
+            self.settle(self.seen)
+            assert any(float(least) <= v <= float(most) for v in seen), f"{what} was {sorted(set(seen))}"
+            return {"body": what, "seen": sorted(set(round(v, 2) for v in seen))}
         elif verb == "type":
             self.x("type", rest)
             self.settle(was)
-        elif verb in ("move", "click"):
+        elif verb in ("move", "click", "rclick"):
             if rest:
                 self.x("mousemove", "--window", self.window, *rest.split(","))
-            if verb == "click":
+            if verb != "move":
                 time.sleep(0.05)
-                self.x("click", "1")
+                self.x("click", "1" if verb == "click" else "3")
             self.settle(was)
         elif verb == "look":
-            self.x("mousemove_relative", "--", *rest.split(","))
+            # The mouse turned the view twice as fast when these scripts were written: two goes keep their angles.
+            for _ in range(2):
+                self.x("mousemove_relative", "--", *rest.split(","))
+                time.sleep(0.05)
             self.settle(was)
         elif verb == "goto":
             self.walk_to(int(rest))
@@ -398,7 +421,7 @@ class Game:
             tilt = math.atan2(y, away) - self.trace["pitch"]
             was = self.seen
             # Radians to a pixel of the mouse, as the game turns with its first settings.
-            self.x("mousemove_relative", "--", str(round(turn / 0.01418)), str(round(-tilt / 0.01134)))
+            self.x("mousemove_relative", "--", str(round(turn / PIXEL_TURN[0])), str(round(-tilt / PIXEL_TURN[1])))
             self.settle(was)
             if away > 1 and last and math.dist(last, self.trace["position"]) < 0.25:
                 self.step(f"hold:{side}:0.25")
@@ -427,7 +450,7 @@ class Game:
 def play(steps, o):
     out = {"ok": True, "steps": []}
     given = ",".join(s[5:] for s in steps if s.startswith("give:"))
-    o, steps = dict(o, give=given), [s for s in steps if not s.startswith("give:")]
+    o, steps = dict(o, give=given, intro="intro" in steps), [s for s in steps if not s.startswith("give:") and s != "intro"]
     place = seat()
     try:
         g = Game(o)
@@ -469,10 +492,15 @@ def seat(count=2):
         time.sleep(0.3)
 
 
+# Radians that a pixel turns the view at the first settings, across and up: see rules/body/turn.blood.
+PIXEL_TURN = (0.0070904, 0.0056723)
+
 # Name -> steps. Each starts from a fresh save folder unless it makes its own saves.
 NEW = ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "Return", "until:world"]
 PEAK_MB = 3500  # the whole game's limit
 SMOKE = {
+    "body": NEW + ["wait:1", 'expect:"grounded": true', "shot:stand", "hold:w:1", "shot:walked", "body:w:speed:5.0:7.9", "body:shift+w:speed:10:16", "body:ctrl:eyes:2.5:3.2", "wait:1", "body:space:rising:-14:13",
+                    "wait:1.5", 'expect:"grounded": true', "idle:15"],
     "title": ["until:SINGLE PLAYER", "wait:2.5", "shot:title", "idle", "Up", "expect:\"selected\": \"EXIT TO DESKTOP\"", "expect:\"cue\": \"Hover\"", "expect:\"ready\": true", "expect:\"playing\": ", "Down", "expect:\"selected\": \"SINGLE PLAYER\"",
               "Escape", "expect:\"selected\": \"EXIT TO DESKTOP\""],
     "single": ["until:SINGLE PLAYER", "Return", "until:NEW GAME", "Return", "until:PEACEFUL", "shot:difficulty", "Escape", "until:NEW GAME", "Down", "Return", "until:SLOT 5",
@@ -499,6 +527,20 @@ SMOKE = {
                  "look:900,0", "wait:0.4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "e", "until:\"stands\": 2", "until:plan 60", "e", "hold:c:0.9", "until:\"stands\": 1",
                  "look:0,-100", "c", "until:SLOT 2", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 2",
                  "wait:0.5", "Return", "until:\"lit\": 1", "expect:\"stands\": 1", "shot:loaded"],
+    # The opening in full, with the book left until its key shows; then skipped in its first seconds.
+    "intro": ["intro"] + NEW + ["expect:\"act\": \"seat\"", "wait:6", "shot:seat", "look:200,120", "until:\"offered\": true", "shot:table", "e", "until:\"act\": \"book\"", "look:-190,-112", "wait:9", "shot:reading",
+              "until:\"act\": \"fall\"", "wait:3", "shot:front-torn", "wait:6", "shot:falling", "wait:6", "until:\"down\": true", "wait:1.5", "shot:sliding", "until:\"act\": \"taken\"", "wait:5", "shot:floor", "wait:5", "shot:carried-off",
+              "until:\"act\": \"wake\"", "wait:8", "shot:rising", "until:\"scene\": null", "expect:\"health\": 28.0", "wait:1", "shot:standing", "hold:w:1"],
+    "skip": ["intro"] + NEW + ["expect:\"act\": \"seat\"", "wait:2", "space", "until:\"act\": \"wake\"", "until:\"scene\": null", "expect:\"health\": 28.0", "shot:awake",
+             # A saved game goes on without it.
+             "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", "expect:\"scene\": null"],
+    # The plane axe swung once: one click, one blow.
+    "wood": NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.5", "click", 'until:"swings": 1', 'until:"blows": 1', "shot:swung"],
+    # The graphics tab from the pause menu: each row that works is changed and shown, and the world is drawn with it.
+    "settings": NEW + ["wait:1", "look:400,0", "hold:w:1", "wait:1", "shot:as-it-was", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:DISPLAY SETTINGS", "click:270,94", "until:GRAPHIC SETTINGS",
+                       "click:471,187", "until:ANTIALIASING: DISABLED", "click:471,222", "until:\"SHADOWS: DISABLED", "click:471,291", "until:DRAW DISTANCE: HIGH", "click:471,464", "until:GRASS DISTANCE: NEAR",
+                       "click:471,498", "until:GRASS DENSITY: LOW", "click:1039,325", "until:CHROMATIC ABBERATION: OFF", "click:1039,360", "until:BLOOM: OFF", "click:1039,394", "until:FILM GRAIN: OFF",
+                       "click:1039,429", "until:COLOR GRADING: OFF", "Escape", "until:EXIT TO MAIN MENU", "Escape", "until:world", "wait:1", "shot:changed"],
     "resize": ["until:SINGLE PLAYER", "size:1600x900", "wait:3", "shot:wide", "size:800x600", "wait:3", "shot:small", "size:1920x1080", "wait:3", "shot:large"],
 }
 
@@ -534,6 +576,7 @@ LEAKS = {
                                         "Escape", "until:MULTIPLAYER"], 8, 1),
     "sizes": (["until:SINGLE PLAYER"], ["size:1600x900", "wait:0.4", "size:800x600", "wait:0.4", "size:1280x720", "wait:0.4"], 8, 1),
     "screens": (NEW, ["b", "wait:0.5", "b", "wait:0.3", "i", "wait:0.5", "i", "wait:0.3", "Escape", "until:EXIT TO MAIN MENU", "Escape", "until:world"], 8, 2),
+    "opening": (["intro", "until:SINGLE PLAYER"], NEW + ["wait:2"] + HOME_AGAIN, 4, 20),
     "walking": (NEW, ["hold:w:1.5", "look:400,0", "hold:w:1.5", "look:400,0"], 7, 2),
 }
 

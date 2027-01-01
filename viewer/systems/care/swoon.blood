@@ -23,7 +23,7 @@ fn swoon_dark(s:Swoon,t:f32) -> f32 {
 }
 
 /// Nothing but the pause menu opens meanwhile, and the gauges are hidden.
-fn care_dozes(g:Game) -> bool { g.care.swoon != .None }
+fn care_dozes(g:Game) -> bool { g.care.swoon != .None || scene_busy(g) }
 
 /// The cave to wake in, when there is a world.
 fn bed_of(ui:Ui) -> Option<be.core.Vec3> { if ui.cards.is_empty() || ui.cards[0].out.beds.is_empty() { .None } else { .Some(ui.cards[0].out.beds[0]) } }

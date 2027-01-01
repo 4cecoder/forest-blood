@@ -1,15 +1,224 @@
 namespace viewer
 
-// Scenes that take the camera: the flight, the crash and standing up.
+// The opening of a new game: the flight, the crash, the son carried off and standing up. What happens when is in
+// rules/scene, where everything is then in runtime/scene; here it is played, looked at and skipped.
 
-struct Scene { }
+struct Scene {
+    o:forest.rules.Opening = forest.rules.Opening {},
+    flight:Vec<forest.host.Flight> = [],
+    site:u64 = 0, landing:forest.host.Landing = forest.host.Landing {},
+    /// Where the player will stand.
+    feet:be.core.Vec3 = be.core.Vec3.ZERO, yaw:f32 = 0.0,
+    /// The wreck's own models, which are out of the picture until the player wakes.
+    wreck:Vec<[i32;4]> = [],
+    eye:be.core.Vec3 = be.core.Vec3.ZERO, turn:be.core.Quat = be.core.Quat.IDENTITY, book:be.core.Vec3 = be.core.Vec3.ZERO, offered:bool = false
+}
 
-fn begin_scene(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { }
+/// The scene has the camera, and nothing else of the game goes on.
+fn scene_busy(g:Game) -> bool { g.scene.o.act != .Over }
 
-fn step_scene(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { false }
+fn begin_scene(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return }
+    if ui.cards[0].out.flight.is_empty() { return }
+    g.scene.flight = std.mem.take(mut ui.cards[0].out.flight)
+    let model = std.mem.replace(mut g.scene.flight[0].out,forest.host.no_outdoors())
+    ui.cards[0].flight = make_flight_card(move model,g.scene.flight[0].glows)
+    if ui.cards[0].flight.is_none() { std.sys.Stdio.eprintln("Can't draw the opening; starting in the wreck") }
+    if base != "" || ui.cards[0].flight.is_none() { end_scene(mut ui,mut g); return }
+    g.scene.o = forest.rules.new_opening()
+    g.scene.site = g.run.site
+    g.scene.feet = forest.host.feet(g.session)
+    g.scene.yaw = g.session.eye.yaw
+    hide_wreck(mut ui,mut g)
+    place_scene(mut ui,mut g,0.0)
+}
 
-fn draw_scene(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.tasks.Tasks } { }
+fn hide_wreck(mut ui:Ui,mut g:Game) {
+    let hull = ui.cards[0].out.hull
+    for i in hull.0..hull.0+hull.1 { g.scene.wreck.push(ui.cards[0].out.things[i].models); ui.cards[0].out.things[i].models = [-1,-1,-1,-1] }
+}
 
+fn bring_wreck(mut ui:Ui,mut g:Game) {
+    if ui.cards.is_empty() { return }
+    let first = ui.cards[0].out.hull.0
+    for i in 0..g.scene.wreck.len() { ui.cards[0].out.things[first+i].models = g.scene.wreck[i] }
+    g.scene.wreck = []
+}
+
+// All that only the opening needs goes, from here and from the card.
+fn end_scene(mut ui:Ui,mut g:Game) needs { Gl } {
+    bring_wreck(mut ui,mut g)
+    if !ui.cards.is_empty() { free_flight(mut ui.cards[0]) }
+    g.scene.flight = []
+    g.scene.o = forest.rules.Opening {}
+    let _ = Gl.hand_back(0)
+}
+
+fn step_scene(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if !scene_busy(g) { return false }
+    let was = g.scene.o
+    forest.rules.run_opening(mut g.scene.o,dt)
+    if g.scene.offered && g.hands.fresh & bit(ACT_TAKE) != 0 { let _ = forest.rules.take_book(mut g.scene.o) }
+    if (g.hands.held | g.hands.fresh) & bit(ACT_JUMP) != 0 { let _ = forest.rules.skip_opening(mut g.scene.o) }
+    rest_hands(mut g.hands)
+    for s in forest.rules.sounds_due(was,g.scene.o) { scene_noise(mut ui,s) }
+    // The day waits for the player.
+    g.run.time = forest.host.FIRST_TIME
+    if g.scene.o.act == .Wake && was.act != .Wake { bring_wreck(mut ui,mut g); free_flight(mut ui.cards[0]) }
+    if g.scene.o.act == .Over {
+        end_scene(mut ui,mut g)
+        forest.host.move_to(mut g.session,g.scene.feet,g.scene.yaw,.None)
+        return true
+    }
+    hold_gaze(mut g)
+    place_scene(mut ui,mut g,dt)
+    scene_people(mut ui,g)
+    true
+}
+
+// Keys do nothing else meanwhile; the mouse still turns the view.
+fn rest_hands(mut h:Hands) { h.down = [0;256]; h.held = 0; h.fresh = 0 }
+
+fn around_zero(a:f32) -> f32 { let t = a%6.2831855; if t > 3.1415927 { t-6.2831855 } else if t < -3.1415927 { t+6.2831855 } else { t } }
+
+/// How far the player has turned from straight ahead, which the game keeps in the eye of whoever lies in the wreck.
+fn gaze(g:Game) -> (f32,f32) {
+    let (wide,tall) = forest.rules.opening_reach(g.scene.o)
+    (be.core.clamp(around_zero(g.session.eye.yaw-g.scene.yaw),-wide,wide),be.core.clamp(g.session.eye.pitch,-tall,tall))
+}
+
+fn hold_gaze(mut g:Game) {
+    let (right,up) = gaze(g)
+    g.session.eye.yaw = g.scene.yaw+right
+    g.session.eye.pitch = up
+}
+
+fn upright(yaw:f32,pitch:f32) -> be.core.Quat {
+    be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),yaw).mul(be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),-pitch))
+}
+
+/// A joint's turn without its size.
+fn joint_turn(m:be.core.Float4x4) -> be.core.Quat {
+    be.core.Quat.look_rotation(m.rotate(be.core.Vec3.new(0.0,0.0,1.0)),m.rotate(be.core.Vec3.new(0.0,1.0,0.0)))
+}
+
+// Put the plane, its lamps and the eye where they are now.
+fn place_scene(mut ui:Ui,mut g:Game,dt:f32) {
+    let o = g.scene.o
+    let f = std.mem.take(mut g.scene.flight)
+    if f.is_empty() || ui.cards.is_empty() { return }
+    let points = f[0].points
+    let pose = forest.host.flight_pose(f[0],o)
+    let top = forest.host.bring_down(f[0],pose,ui.cards[0].out.land,forest.host.flight_start(f[0],g.scene.site),mut g.scene.landing,dt)
+    // On the floor the hull is where the wreck lies.
+    let fallen = o.act == .Taken
+    let held:Option<be.core.Float4x4> = if fallen { .Some(ui.cards[0].out.hull_from) } else { .None }
+    let at = forest.host.flight_places(f[0],pose,top,held,forest.host.rising_from(f[0],g.scene.feet,g.scene.yaw))
+    let from = at[(if o.act == .Wake { points.head } else if fallen { points.aisle } else { points.seat }).to_u64()]
+    g.scene.eye = from.transform(be.core.Vec3.ZERO)
+    g.scene.turn = joint_turn(from).mul(forest.host.flight_shake(f[0],o))
+    g.scene.book = at[points.book.to_u64()].transform(be.core.Vec3.ZERO)
+    if o.act == .Wake {
+        // The clip lets go of the head, and the player's own eye takes over.
+        let t = forest.rules.waking_done(o)
+        g.scene.eye = g.scene.eye.lerp(g.scene.feet.add(be.core.Vec3.new(0.0,EYE_HEIGHT,0.0)),be.core.Vec3.splat(t))
+        g.scene.turn = g.scene.turn.slerp(upright(g.scene.yaw,0.0),t)
+    }
+    let (right,up) = gaze(g)
+    let ahead = g.scene.turn.mul(upright(right,up)).rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    let to = g.scene.book.sub(g.scene.eye)
+    g.scene.offered = forest.rules.sees_book(o,ahead.dot(to)/be.core.max(to.length(),0.001))
+    if std.mem.take(mut ui.cards[0].flight) is .Some(taken) {
+        let card = move taken
+        card.wreck = fallen
+        card.posed = if fallen { posed_wreck(ui.cards[0].out,g.scene.wreck,g.scene.eye) } else { posed_flight(f[0],o,at) }
+        card.lamps = lamp_rows(f[0],o,at)
+        if f[0].wild is .Some(n) { let (x,y) = forest.rules.wild_picture(o.all); card.out.covers[n].tile = [0.25,0.25,x,y] }
+        ui.cards[0].flight = .Some(card)
+    }
+    g.scene.flight = f
+}
+
+fn phase_now(p:forest.host.Phase,o:forest.rules.Opening) -> bool {
+    let falling = o.act == .Fall
+    let flying = falling || o.act == .Seat || o.act == .Book
+    match p {
+        .Always => flying, .Front => forest.rules.front_holds(o), .Calm => flying && !falling, .Rough => falling,
+        .Torn => falling && o.at >= forest.rules.GROUND_BITS, .Floor => o.act == .Taken
+    }
+}
+
+fn posed_flight(f:forest.host.Flight,o:forest.rules.Opening,at:[be.core.Float4x4]) -> Vec<Posed> {
+    let out:Vec<Posed> = []
+    for p in f.fittings { if phase_now(p.show,o) { out.push(Posed { model:p.model,at:at[p.joint.to_u64()] }) } }
+    out
+}
+
+fn posed_wreck(o:forest.host.Outdoors,models:[[i32;4]],eye:be.core.Vec3) -> Vec<Posed> {
+    let out:Vec<Posed> = []
+    for i in 0..models.len() {
+        let t = o.things[o.hull.0+i]
+        let away = t.middle.sub(eye).length()
+        for k in 0..4 {
+            if away >= t.until[k] { continue }
+            if models[i][k] >= 0 { out.push(Posed { model:models[i][k].cast_unsigned(),at:t.at }) }
+            break
+        }
+    }
+    out.sort_by_key(|p| p.model)
+    out
+}
+
+// Three rows of four for each lamp, as the cabin's shader has them.
+fn lamp_rows(f:forest.host.Flight,o:forest.rules.Opening,at:[be.core.Float4x4]) -> Vec<f32> {
+    let out:Vec<f32> = []
+    for l in f.lamps {
+        if !phase_now(l.show,o) || out.len() >= LAMPS*12 { continue }
+        let m = at[l.joint.to_u64()]
+        let (p,d) = (m.transform(be.core.Vec3.ZERO),m.rotate(be.core.Vec3.new(0.0,0.0,1.0)))
+        let way = d.scale(1.0/be.core.max(d.length(),1.0e-6))
+        for v in [p.x,p.y,p.z,1.0/(l.reach*l.reach),l.color.x,l.color.y,l.color.z,0.0,way.x,way.y,way.z,l.edge] { out.push(v) }
+    }
+    out
+}
+
+/// What the eye sees and by which time of day, while the scene has it.
+fn scene_sight(ui:Ui,g:Game,aspect:f32) -> Option<(Sight,f32)> {
+    if !scene_busy(g) { return .None }
+    let (right,up) = gaze(g)
+    let q = g.scene.turn.mul(upright(right,up))
+    let along = 1.0/be.core.tan(forest.rules.waking_view(g.scene.o,ui.set.fov.to_f32())*0.00872664626)
+    let s = Sight { eye:g.scene.eye,right:q.right(),up:q.up(),ahead:q.forward(),across:along/aspect,along }
+    .Some((s,if g.scene.o.act == .Wake { g.run.time } else { forest.rules.OPENING_LIGHT }))
+}
+
+fn draw_scene(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if !scene_busy(g) { return }
+    let dark = forest.rules.opening_dark(g.scene.o)
+    if dark > 0.0 { let (w,h) = (ui.w.to_u32().cast_signed(),ui.h.to_u32().cast_signed()); shade_rect(mut ui.t,0,0,w,h,0,dark) }
+    draw_hints(mut ui,g)
+}
+
+/// Escape opens the pause menu, as in the original; the key for jumping skips.
 fn escape_scene(mut ui:Ui,mut g:Game) -> bool { false }
 
-fn trace_scene(g:Game) -> str { "" }
+fn trace_scene(g:Game) -> str {
+    if !scene_busy(g) { return ",\"scene\":null" }
+    let name = match g.scene.o.act { .Seat => "seat", .Book => "book", .Fall => "fall", .Taken => "taken", .Skipped => "skipped", .Wake => "wake", .Over => "over" }
+    ",\"scene\":{\"act\":\"$name\",\"second\":${g.scene.o.at.to_u64()},\"offered\":${g.scene.offered},\"down\":${g.scene.landing.down},\"dark\":${forest.rules.opening_dark(g.scene.o)}}"
+}
+
+test "turns are taken the short way round, and lamps and pieces come and go with the acts" {
+    assert be.core.abs(around_zero(6.2)+0.0831855) < 1.0e-4 && around_zero(0.5) == 0.5
+    let seat = forest.rules.Opening { act:.Seat,at:9.0,all:9.0 }
+    let late = forest.rules.Opening { act:.Fall,at:17.0,all:50.0 }
+    let floor = forest.rules.Opening { act:.Taken }
+    assert phase_now(.Always,seat) && phase_now(.Calm,seat) && phase_now(.Front,seat) && !phase_now(.Rough,seat) && !phase_now(.Torn,seat) && !phase_now(.Floor,seat)
+    assert phase_now(.Always,late) && !phase_now(.Calm,late) && !phase_now(.Front,late) && phase_now(.Rough,late) && phase_now(.Torn,late)
+    assert phase_now(.Floor,floor) && !phase_now(.Always,floor)
+}
+
+test "a game without a flight has no opening and keeps its eye" {
+    let g = Game { session:forest.host.gallery_fixture(),run:Run { time:302.0 },data:"" }
+    assert !scene_busy(g) && trace_scene(g) == ",\"scene\":null"
+}

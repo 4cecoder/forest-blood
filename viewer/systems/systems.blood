@@ -7,6 +7,7 @@ namespace viewer
 fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let base = if g.run.slot is .Some(slot) { forest.host.slot_path(ui.home,g.run.shared,slot) } else { "" }
     begin_care(mut ui,mut g,base)
+    begin_wood(mut ui,mut g,base) // before begin_things, which counts the spots that it lays out
     begin_things(mut ui,mut g,base)
     begin_building(mut ui,mut g,base)
     begin_figures(mut ui,mut g,base)
@@ -17,22 +18,25 @@ fn begin_systems(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.
 /// `dt` seconds have passed and the player has walked. True when the world has to be drawn again.
 fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let moved = step_scene(mut ui,mut g,dt)
+    if scene_busy(g) { step_noises(mut ui,mut g,dt); return true }
     moved = step_care(mut ui,mut g,dt) || moved
     moved = step_building(mut ui,mut g,dt) || moved
     moved = step_things(mut ui,mut g,dt) || moved
     moved = step_figures(mut ui,mut g,dt) || moved
     moved = step_story(mut ui,mut g,dt) || moved
+    moved = step_wood(mut ui,mut g,dt) || moved
     step_noises(mut ui,mut g,dt)
     moved
 }
 
 /// Words and pictures over the world and under the HUD.
 fn draw_systems(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    if scene_busy(g) { draw_scene(mut ui,mut g); return }
+    draw_held(mut ui,mut g)
     draw_things(mut ui,mut g)
     draw_story(mut ui,mut g)
     draw_building(mut ui,mut g)
     draw_care(mut ui,mut g)
-    draw_scene(mut ui,mut g)
 }
 
 /// Escape belongs to whoever is in the middle of something. False opens the pause menu.
@@ -42,10 +46,11 @@ fn escape_systems(mut ui:Ui,mut g:Game) -> bool { escape_scene(mut ui,mut g) || 
 fn save_systems(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
     save_care(ui,g,base)
     save_things(ui,g,base)
+    save_wood(ui,g,base)
     save_building(ui,g,base)
     save_figures(ui,g,base)
     save_story(ui,g,base)
 }
 
 /// More of the state for tools/play: each gives "" or a piece like `,"name":{...}`.
-fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_sound(ui)}${trace_story(ui,g)}" }
+fn trace_systems(ui:Ui,g:Game) -> str { "${trace_care(g)}${trace_things(ui,g)}${trace_building(ui,g)}${trace_figures(ui,g)}${trace_scene(g)}${trace_sound(ui)}${trace_story(ui,g)}${trace_wood(ui,g)}" }

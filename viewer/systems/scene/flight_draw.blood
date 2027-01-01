@@ -1,0 +1,147 @@
+namespace viewer
+
+// The plane in flight, and the wreck while the son is carried off, on the graphics card: with the cabin's own lamps.
+
+struct CabinShade { shade:Shade, at:[i32;4], lamps:i32, count:i32, glow:i32, places:i32, paint:i32, accent:i32 }
+
+/// Something drawn where it stands this moment.
+@derive(Copy)
+struct Posed { model:u32, at:be.core.Float4x4 }
+
+struct FlightCard {
+    made:Made, out:forest.host.Outdoors, pictures:Vec<u32>, glows:Vec<[f32;4]>, shape:u32, movers:u32,
+    thing:CabinShade, coat:CabinShade,
+    /// What the scene sets for each picture. `wreck`: the pieces are the world's own models instead of the flight's.
+    wreck:bool = false, posed:Vec<Posed> = [], lamps:Vec<f32> = []
+}
+
+fn cabin_shade(mut made:Made,pixel:str) -> Option<CabinShade> needs { Gl,std.sys.Stdio } {
+    let .Some(shade) = noted_shade(mut made,THING_VERTEX,pixel) else { return .None }
+    Gl.use_program(shade.id)
+    for (name,unit) in [(c"albedo",0i32),(c"bump",1i32),(c"glowing",9i32),(c"near_sun",12i32),(c"far_sun",13i32)] { Gl.set_int(Gl.uniform(shade.id,name),unit) }
+    let first = Gl.uniform(shade.id,c"coats")
+    if first >= 0 { for k in 0i32..9 { Gl.set_int(first+k,k) } }
+    .Some(CabinShade { shade,at:thing_places(shade.id),lamps:Gl.uniform(shade.id,c"lamps"),count:Gl.uniform(shade.id,c"lamp_count"),glow:Gl.uniform(shade.id,c"glow"),
+        places:Gl.uniform(shade.id,c"places"),paint:Gl.uniform(shade.id,c"paint"),accent:Gl.uniform(shade.id,c"accent") })
+}
+
+fn make_flight_card(move out:forest.host.Outdoors,glows:Vec<[f32;4]>) -> Option<FlightCard> needs { Gl,std.sys.Stdio } {
+    let made = Made {}
+    let thing = cabin_shade(mut made,cabin_thing())
+    let coat = cabin_shade(mut made,cabin_coat())
+    let .Some(thing) = move thing else { free_made(made); return .None }
+    let .Some(coat) = move coat else { free_made(made); return .None }
+    let pictures = load_pictures(out)
+    note(mut made.textures,pictures)
+    let b:[u32;4] = [0;4]
+    Gl.buffers(4,mut b)
+    note(mut made.buffers,b)
+    let a:[u32;1] = [0]
+    Gl.arrays(1,mut a)
+    note(mut made.arrays,a)
+    load_shapes(out,a[0],b[0],b[1],b[2],b[3])
+    Gl.bind_array(0)
+    out.corners = []
+    out.tints = []
+    out.faces = []
+    out.sheets = []
+    .Some(FlightCard { made,out,pictures,glows:glows.clone(),shape:a[0],movers:b[2],thing,coat })
+}
+
+fn free_flight(mut c:Card) needs { Gl } { if move std.mem.take(mut c.flight) is .Some(f) { free_made(f.made) } }
+
+/// A run of equal models: which, the first matrix and how many.
+fn model_runs(all:[Posed]) -> Vec<(u32,u32,u32)> {
+    let out:Vec<(u32,u32,u32)> = []
+    for i in 0..all.len() {
+        if i > 0 && all[i-1].model == all[i].model { out[out.len()-1].2 += 1 } else { out.push((all[i].model,i.to_u32(),1)) }
+    }
+    out
+}
+
+/// Called like `show_figures`: for each shadow map, then for the picture.
+fn show_flight(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
+    let .Some(f) = std.mem.take(mut c.flight) else { return }
+    if !f.posed.is_empty() {
+        let rows = Vec.with_capacity<f32>(f.posed.len()*12)
+        for p in f.posed {
+            let a = p.at
+            for v in [a.c0.x,a.c1.x,a.c2.x,a.c3.x,a.c0.y,a.c1.y,a.c2.y,a.c3.y,a.c0.z,a.c1.z,a.c2.z,a.c3.z] { rows.push(v) }
+        }
+        Gl.bind_array(if f.wreck { c.shape } else { f.shape })
+        Gl.bind_buffer(ARRAY,if f.wreck { c.movers } else { f.movers })
+        Gl.floats(ARRAY,(rows.len()*4).to_i64(),rows,0x88e0)
+        let calls = if f.wreck { show_posed(c,f,c.out,c.pictures,s.half > 0.0,frame) } else { show_posed(c,f,f.out,f.pictures,s.half > 0.0,frame) }
+        c.calls += calls
+        c.drawn += f.posed.len()
+    }
+    c.flight = .Some(f)
+}
+
+fn start_cabin(k:CabinShade,f:FlightCard,frame:[f32;80]) needs { Gl } {
+    Gl.use_program(k.shade.id)
+    Gl.set_four(k.shade.frame,20,frame)
+    Gl.set_int(k.at[0],0)
+    Gl.set_int(k.count,(f.lamps.len()/12).to_u32().cast_signed())
+    if !f.lamps.is_empty() { Gl.set_four(k.lamps,(f.lamps.len()/4).to_u32().cast_signed(),f.lamps) }
+}
+
+fn show_posed(c:Card,f:FlightCard,o:forest.host.Outdoors,pictures:[u32],dark:bool,frame:[f32;80]) -> u64 needs { Gl } {
+    let runs = model_runs(f.posed)
+    let calls:u64 = 0
+    // First what is plain, then what has coats, so that the shader changes once.
+    let passes:u64 = if dark { 1 } else { 2 }
+    for pass in 0..passes {
+        if dark { Gl.use_program(c.dark_thing.id); Gl.set_four(c.dark_thing.frame,20,frame); Gl.set_int(c.dark_at[0],0) }
+        else { start_cabin(if pass == 0 { f.thing } else { f.coat },f,frame) }
+        let at = if dark { c.dark_at } else { f.thing.at }
+        for (n,first,count) in runs {
+            let m = o.models[n.to_u64()]
+            for p in m.parts {
+                let k = o.covers[p.cover]
+                if !dark && (k.paint >= 0) != (pass == 1) { continue }
+                if k.holed || dark { Gl.off(0x0b44) } else { Gl.on(0x0b44) }
+                let glow:[f32;4] = if f.wreck || p.cover >= f.glows.len() { [0.0,0.0,0.0,-1.0] } else { f.glows[p.cover] }
+                if !dark {
+                    if glow[3] >= 0.0 { show_picture(9,pictures[glow[3].to_u64()]) }
+                    let lit:[f32;4] = [glow[0],glow[1],glow[2],if glow[3] >= 0.0 { 1.0 } else { 0.0 }]
+                    Gl.set_four(if pass == 0 { f.thing.glow } else { f.coat.glow },1,lit)
+                }
+                if pass == 1 { dress_coat(c,f.coat,o,k,pictures) } else {
+                    if k.albedo >= 0 && (k.holed || !dark) { show_picture(0,pictures[k.albedo.cast_unsigned()]) }
+                    if k.bump >= 0 && !dark { show_picture(1,pictures[k.bump.cast_unsigned()]) }
+                    Gl.set_four(at[1],1,k.tile)
+                    if !dark { Gl.set_four(at[2],1,k.color) }
+                    let kind:[f32;4] = [if k.holed { k.cutoff } else { -1.0 },0.0,if k.bump >= 0 { 1.0 } else { 0.0 },if k.albedo >= 0 { 1.0 } else { 0.0 }]
+                    Gl.set_four(at[3],1,kind)
+                }
+                Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,count.cast_signed(),m.base.to_u32().cast_signed(),first)
+                calls += 1
+            }
+        }
+    }
+    Gl.off(0x0b44)
+    calls
+}
+
+fn dress_coat(c:Card,shade:CabinShade,o:forest.host.Outdoors,k:forest.host.Cover,pictures:[u32]) needs { Gl } {
+    let q = o.paints[k.paint.cast_unsigned()]
+    let places:[f32;36] = [0.0;36]
+    for j in 0..9 {
+        show_picture(j.to_u32(),if q.sheets[j] >= 0 { pictures[q.sheets[j].cast_unsigned()] } else { stand_in(c.coat,j) })
+        for n in 0..4 { places[j*4+n] = q.places[j][n] }
+    }
+    Gl.set_four(shade.places,9,places)
+    Gl.set_four(shade.paint,1,k.color)
+    let whole:[f32;4] = [1.0,1.0,0.0,0.0]
+    Gl.set_four(shade.at[1],1,whole)
+    let accent = q.accent
+    accent[3] = q.sharpness
+    Gl.set_four(shade.accent,1,accent)
+}
+
+test "equal models are drawn together" {
+    let m = be.core.Float4x4.IDENTITY
+    let all = [Posed { model:2,at:m },Posed { model:2,at:m },Posed { model:5,at:m }]
+    assert model_runs(all) == [(2,0,2),(5,2,1)] && model_runs([]).is_empty()
+}

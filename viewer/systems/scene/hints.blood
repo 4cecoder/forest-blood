@@ -1,0 +1,39 @@
+namespace viewer
+
+// The few words of the opening, and the places where its sounds and its people come in.
+
+/// How the key for the book and the words for skipping show, which the original does with its own HUD's letters.
+fn draw_hints(mut ui:Ui,g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+    let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+    let o = g.scene.o
+    if g.scene.offered {
+        if scene_sight(ui,g,ui.w.to_f32()/ui.h.to_f32()) is .Some((s,_)) {
+            if on_screen(s,g.scene.book) is .Some((x,y,_)) { key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),ui_wide(ui)*0.5+x*TALL*0.5,y*TALL*0.5,0.0) }
+        }
+    }
+    // The original's tutorial shows its words a second after the flight begins, at the lower left.
+    if forest.rules.can_skip(o) && o.all > 1.0 && !g.scene.flight.is_empty() {
+        let (press,skip) = (g.scene.flight[0].words[0].clone(),g.scene.flight[0].words[1].clone())
+        let size = 18.0*HUD_UNIT
+        let x = 40.0*HUD_UNIT
+        let y = -TALL*0.5+46.0*HUD_UNIT
+        let key = key_name(ui.set.keys[ACT_JUMP])
+        words(mut ui,1,press,x,y,size,WHITE,0.8)
+        let middle = x+text_width(ui.look.medium,press,size)+14.0+be.core.max(13.0*HUD_UNIT,text_width(ui.look.medium,key,size)*0.6)
+        key_mark(mut ui,mut mat,key,middle,y,0.0)
+        words(mut ui,1,skip,middle+14.0+be.core.max(13.0*HUD_UNIT,text_width(ui.look.medium,key,size)*0.6),y,size,WHITE,0.8)
+    }
+    ui.mat = .Some(mat)
+}
+
+/// What is heard at a moment of the opening. Only the crash has a cue yet; the sound system can take the rest from here.
+fn scene_noise(mut ui:Ui,sound:forest.rules.OpeningSound) {
+    match sound {
+        .Ground => play_cue(mut ui,.Crash),
+        .Flight | .Book | .Attendant | .Fall | .Blow | .Taken | .Stand | .Hush => {}
+    }
+}
+
+/// The son, the player's own arms, the passengers and whoever takes the son belong here, once there are figures: the plane's
+/// joints and the time in each act are known by now.
+fn scene_people(mut ui:Ui,g:Game) { }

@@ -5,7 +5,7 @@ namespace viewer
 struct Opened { session:Option<forest.host.Session>, world:Option<forest.host.Outdoors> }
 
 /// Read a level behind the loading screen. The open world comes too if there is a card to draw it.
-fn load_level(mut ui:Ui,root:str,level:u64) -> Opened needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
+fn load_level(mut ui:Ui,root:str,level:u64,fresh:bool) -> Opened needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
     let done = std.sync.Atomic.new(false)
     let wide = ui.gl && level == forest.host.NEW_GAME_LEVEL
     let bag = ui.mat.is_none()
@@ -18,7 +18,7 @@ fn load_level(mut ui:Ui,root:str,level:u64) -> Opened needs { Display,std.sys.Cl
             let world:Option<forest.host.Outdoors> = .None
             let session:Option<forest.host.Session> = .None
             if wide {
-                let read:Option<forest.host.Outdoors> = try forest.host.open_outdoors(root)
+                let read:Option<forest.host.Outdoors> = try forest.host.open_outdoors(root,fresh)
                 if move read is .Some(out) { session = try forest.host.walk_session(root,mut out); world = .Some(out) }
             }
             if session.is_none() { session = try forest.host.open_session(root,level) }
@@ -84,12 +84,15 @@ fn open_game(mut ui:Ui,data:str,move run:Run,home:str,own:Option<Run>) -> Option
     }
     if saved is .Some(s) { run.site = s.site; run.time = s.time } else { run.site = std.sys.Clock.now()/1000; run.time = forest.host.FIRST_TIME }
     free_cards(mut ui)
-    let opened = load_level(mut ui,data,level)
+    // Scripts that test other things name FOREST_SKIP_INTRO, and wake in the wreck at once.
+    let fresh = saved.is_none() && (std.os.env("FOREST_SKIP_INTRO") ?? "") == ""
+    let opened = load_level(mut ui,data,level,fresh)
     let .Some(session) = move opened.session else {
         std.sys.Stdio.eprintln("Could not load level $level")
         return .None
     }
     if move opened.world is .Some(world) {
+        if fresh && world.flight.is_empty() { std.sys.Stdio.eprintln("Could not read the opening; starting in the wreck") }
         arrive(mut world,mut session,run.site)
         forest.host.make_solid(world,mut session)
         forest.host.settle(mut world,session)

@@ -1,0 +1,171 @@
+namespace forest.rules
+
+// The opening of a new game: in the plane beside the son, the crash, the son carried off, standing up. The times are
+// those of the original's state machine (sharedassets2 14469), its `TriggerCutScene` and the calls that its clips make.
+
+@derive(Copy, Eq)
+pub enum Act {
+    /// Free to look about, for as long as it takes, until the book is taken.
+    Seat,
+    /// Reading, while the air gets rough.
+    Book,
+    Fall,
+    /// On the floor of the aisle; the son is carried off.
+    Taken,
+    /// Black after the key that skips.
+    Skipped,
+    Wake,
+    Over
+}
+
+/// Where the opening has got to. `at` counts from the start of the act, `all` from the start of the opening.
+@derive(Copy)
+pub struct Opening { pub act:Act = .Over, pub at:f32 = 0.0, pub all:f32 = 0.0 }
+
+pub fn new_opening() -> Opening { Opening { act:.Seat } }
+
+/// From taking the book to the fall: 1, 2, 2 and 4 seconds and the rest of the reading.
+pub const READING:f32 = 18.7
+/// From the fall to being on the floor. The clip calls for black 22.43 in, and the machine waits five seconds.
+pub const FALLING:f32 = 27.43
+pub const KNOCKED:f32 = 22.43
+/// From the floor to the plane being tidied away behind a black picture.
+pub const ON_FLOOR:f32 = 17.3
+/// 3 and 0.25 seconds.
+pub const SKIPPING:f32 = 3.25
+/// The player's clip for standing up starts here: 0.5 and 1 s.
+pub const RISING:f32 = 1.5
+/// Lying still: 3.917 s, left at 0.936 of it.
+pub const LYING:f32 = 3.666
+/// Standing up: 10.792 s, left at 0.97 of it.
+pub const STANDING:f32 = 10.468
+/// How long the clip takes to give way to the player's own stand.
+pub const LETTING_GO:f32 = 0.382
+pub const WAKING_UP:f32 = 16.016
+
+/// When the wreck starts to touch the trees, slides, and stops.
+pub const GROUND_BITS:f32 = 16.84
+pub const GROUND_HIT:f32 = 16.96
+pub const GROUND_STOP:f32 = 22.03
+
+fn act_length(a:Act) -> f32 {
+    match a { .Seat => 1.0e9, .Book => READING, .Fall => FALLING, .Taken => ON_FLOOR, .Skipped => SKIPPING, .Wake => WAKING_UP, .Over => 1.0e9 }
+}
+
+fn act_after(a:Act) -> Act { match a { .Seat => .Book, .Book => .Fall, .Fall => .Taken, .Taken | .Skipped => .Wake, .Wake | .Over => .Over } }
+
+/// Let time pass. What is left over at the end of an act goes into the next.
+pub fn run_opening(mut o:Opening,dt:f32) {
+    o.all += dt
+    o.at += dt
+    while o.at >= act_length(o.act) {
+        o.at -= act_length(o.act)
+        o.act = act_after(o.act)
+    }
+}
+
+/// The book can be had once the picture has come up at all.
+pub fn take_book(mut o:Opening) -> bool {
+    if o.act != .Seat || o.all < 1.5 { return false }
+    o.act = .Book
+    o.at = 0.0
+    true
+}
+
+/// The original lets the player skip all up to waking.
+pub fn can_skip(o:Opening) -> bool { match o.act { .Seat | .Book | .Fall | .Taken => true, .Skipped | .Wake | .Over => false } }
+
+pub fn skip_opening(mut o:Opening) -> bool {
+    if !can_skip(o) { return false }
+    o.act = .Skipped
+    o.at = 0.0
+    true
+}
+
+fn part_of(t:f32,from:f32,long:f32) -> f32 { be.core.saturate((t-from)/long) }
+
+/// How black the picture is, 0 to 1. The original's fades are even ones.
+pub fn opening_dark(o:Opening) -> f32 {
+    match o.act {
+        .Seat | .Book => 1.0-part_of(o.all,0.6,5.0),
+        .Fall => if o.at >= KNOCKED { 1.0 } else { 0.0 },
+        .Taken => if o.at < 12.3 { 1.0-part_of(o.at,1.0,3.0) } else { part_of(o.at,12.3,4.5) },
+        .Skipped => 1.0,
+        .Wake => 1.0-part_of(o.at,2.4,5.0),
+        .Over => 0.0
+    }
+}
+
+/// The time of day that lights the flight and the wreck until the player wakes: midnight, whatever the clock says.
+pub const OPENING_LIGHT:f32 = 180.0
+
+/// Degrees of view while standing up; afterwards it goes to the player's own over two seconds.
+pub const WAKING_VIEW:f32 = 76.0
+
+pub fn waking_view(o:Opening,own:f32) -> f32 {
+    if o.act != .Wake { return own }
+    let t = part_of(o.at,RISING+5.3,2.0)
+    WAKING_VIEW+(own-WAKING_VIEW)*t*t*(3.0-2.0*t)
+}
+
+/// How far the eye has gone from the clip's head to the player's own, 0 to 1.
+pub fn waking_done(o:Opening) -> f32 { if o.act == .Wake { part_of(o.at,RISING+LYING+STANDING,LETTING_GO) } else { 1.0 } }
+
+/// Whether the front half of the plane is still there: it goes ten seconds after the shaking begins.
+pub fn front_holds(o:Opening) -> bool { match o.act { .Seat | .Book => true, .Fall => o.at < 10.1, .Taken | .Skipped | .Wake | .Over => false } }
+
+test "the opening runs through its acts once the book is taken, and not before" {
+    let o = new_opening()
+    run_opening(mut o,0.5)
+    assert !take_book(mut o) && opening_dark(o) == 1.0
+    run_opening(mut o,600.0)
+    assert o.act == .Seat && opening_dark(o) == 0.0
+    assert take_book(mut o) && !take_book(mut o)
+    run_opening(mut o,18.6)
+    assert o.act == .Book
+    run_opening(mut o,0.2)
+    assert o.act == .Fall && be.core.abs(o.at-0.1) < 1.0e-3 && front_holds(o) && opening_dark(o) == 0.0
+    run_opening(mut o,KNOCKED)
+    assert o.act == .Fall && !front_holds(o) && opening_dark(o) == 1.0
+    run_opening(mut o,5.0)
+    assert o.act == .Taken && opening_dark(o) == 1.0
+    run_opening(mut o,6.0)
+    assert opening_dark(o) == 0.0
+    run_opening(mut o,11.0)
+    assert opening_dark(o) == 1.0
+    run_opening(mut o,0.5)
+    assert o.act == .Wake && opening_dark(o) == 1.0
+    run_opening(mut o,9.0)
+    assert opening_dark(o) == 0.0 && waking_done(o) == 0.0
+    run_opening(mut o,9.0)
+    assert o.act == .Over && waking_done(o) == 1.0
+}
+
+test "one long step gets to the same place as many short ones" {
+    let a = Opening { act:.Book }
+    let b = a
+    run_opening(mut a,80.0)
+    for _ in 0..800 { run_opening(mut b,0.1) }
+    assert a.act == .Over && b.act == .Over
+    a = Opening { act:.Book }
+    run_opening(mut a,50.0)
+    assert a.act == .Taken && be.core.abs(a.at-(50.0-READING-FALLING)) < 1.0e-3
+}
+
+test "the skip is black at once, goes to waking, and only works before it" {
+    for act in [Act.Seat,Act.Book,Act.Fall,Act.Taken] {
+        let o = Opening { act,at:3.0,all:9.0 }
+        assert skip_opening(mut o) && o.act == .Skipped && opening_dark(o) == 1.0
+        assert !skip_opening(mut o)
+        run_opening(mut o,SKIPPING+0.01)
+        assert o.act == .Wake && !skip_opening(mut o) && opening_dark(o) == 1.0
+    }
+    let done = Opening {}
+    assert !skip_opening(mut done) && opening_dark(done) == 0.0
+}
+
+test "the clips of waking fill the act, and the view ends as the player's own" {
+    assert be.core.abs(RISING+LYING+STANDING+LETTING_GO-WAKING_UP) < 1.0e-3
+    assert waking_view(Opening { act:.Wake,at:2.0 },90.0) == WAKING_VIEW
+    assert waking_view(Opening { act:.Wake,at:9.0 },90.0) == 90.0 && waking_view(Opening { act:.Fall },90.0) == 90.0
+}

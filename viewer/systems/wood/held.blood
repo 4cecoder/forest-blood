@@ -1,0 +1,34 @@
+namespace viewer
+
+// The held thing, until the arms are there: its picture at the right hand, which dips through a swing. To replace it,
+// draw from `held_phase` instead and drop the call in `draw_systems`.
+
+const HELD_X:f32 = 0.34
+const HELD_Y:f32 = -0.62
+const HELD_SIDE:f32 = 0.62
+
+/// Where the picture is at a phase of the swing, in halves of the screen's height from the middle: back first, then
+/// down across the view and home again.
+fn held_place(phase:f32) -> (f32,f32) {
+    let back = be.core.sin(be.core.saturate(phase/0.3)*3.1415927)
+    let down = be.core.sin(be.core.saturate((phase-0.3)/0.7)*3.1415927)
+    (HELD_X+0.1*back-0.34*down,HELD_Y+0.22*back+0.12*down)
+}
+
+fn draw_held(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
+    if g.wood.item == 0 || g.wood.tool.is_none() || care_dozes(g) { return }
+    let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+    let half = TALL*0.5
+    let (x,y) = held_place(held_phase(g))
+    let side = HELD_SIDE*half
+    bag_stamp(mut ui,mut mat,ITEM_KEYS+g.wood.item,ui_wide(ui)*0.5+x*half,y*half+side*0.5,side,side,.None,1.0)
+    ui.mat = .Some(mat)
+}
+
+test "the held thing rests at the right, crosses the view in a swing and comes home" {
+    let (x,y) = held_place(0.0)
+    let (mx,_) = held_place(0.65)
+    let (ex,ey) = held_place(1.0)
+    assert x > 0.2 && y < -0.4 && mx < 0.1
+    assert be.core.abs(ex-x) < 0.001 && be.core.abs(ey-y) < 0.001
+}

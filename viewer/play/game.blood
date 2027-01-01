@@ -4,11 +4,13 @@ namespace viewer
 // its own file; systems.blood says when.
 
 struct Game {
+    /// When the next step is due, for pictures between two steps.
+    due:u64 = 0,
     session:forest.host.Session, run:Run, data:str,
     vitals:forest.rules.Vitals = forest.rules.Vitals {},
     bag:forest.rules.Satchel = forest.rules.Satchel {},
     hands:Hands = Hands {},
-    care:Care = Care {}, things:Things = Things {}, building:Building = Building {}, figures:Figures = Figures {}, scene:Scene = Scene {}, story:Story = Story {}
+    care:Care = Care {}, things:Things = Things {}, building:Building = Building {}, figures:Figures = Figures {}, scene:Scene = Scene {}, story:Story = Story {}, wood:Wood = Wood {}
 }
 
 /// Actions that move the player while they are held.
@@ -33,17 +35,22 @@ fn land_under(ui:Ui,s:forest.host.Session) -> Option<f32> {
 
 fn paint_world(mut ui:Ui,mut g:Game,mut world:be.raster.Target) needs { Gl,std.sys.Clock } {
     if ui.cards.is_empty() { let _ = forest.host.draw_session(g.session,mut world); return }
-    let e = g.session.eye
-    draw_outdoors(mut ui.cards[0],sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),world.w.to_f32()/world.h.to_f32()),g.run.time,std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world)
+    let e = glimpse(ui,g)
+    let aspect = world.w.to_f32()/world.h.to_f32()
+    let (s,time) = scene_sight(ui,g,aspect) ?? (sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),aspect),g.run.time)
+    ui.cards[0].looks = ui.set.looks
+    draw_outdoors(mut ui.cards[0],s,time,std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world)
 }
 
 fn paint_game(mut ui:Ui,mut g:Game,mut pace:Pace,mut world:be.raster.Target) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     if !ui.set.uncapped {
         let now = std.sys.Clock.now()
-        if now < pace.shown+SECOND/60 { std.sys.Clock.sleep(std.time.nanos(pace.shown+SECOND/60-now)) }
+        // A step is due as often as a picture: waiting to the last moment would miss one now and then.
+        if now+SECOND/500 < pace.shown+SECOND/60 { std.sys.Clock.sleep(std.time.nanos(pace.shown+SECOND/60-now)) }
         pace.shown = std.sys.Clock.now()
     }
     let flicker = !pace.dirty && flames_wait(ui)
+    g.due = pace.deadline
     if pace.dirty || flicker || !blink_hud(mut ui,g) {
         if pace.dirty { paint_world(mut ui,mut g,mut world); pace.drawn = std.sys.Clock.now() }
         else if flicker { flicker_world(mut ui.cards[0],std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world) }
@@ -64,7 +71,7 @@ fn tell(ui:Ui,g:Game,mut pace:Pace) needs { std.sys.Clock,std.sys.Stdio } {
     pace.told = std.sys.Clock.now()
     let p = g.session.eye.pos
     let v = g.vitals
-    std.sys.Stdio.eprintln("TRACE {\"world\":${g.session.level},\"position\":[${p.x},${p.y},${p.z}],\"yaw\":${g.session.eye.yaw},\"pitch\":${g.session.eye.pitch},\"time\":${g.run.time},\"health\":${v.health},\"energy\":${v.energy},\"stamina\":${v.stamina},\"fullness\":${v.fullness},\"thirst\":${v.thirst}${trace_systems(ui,g)}}")
+    std.sys.Stdio.eprintln("TRACE {\"world\":${g.session.level},\"position\":[${p.x},${p.y},${p.z}],\"yaw\":${g.session.eye.yaw},\"pitch\":${g.session.eye.pitch},\"time\":${g.run.time},\"health\":${v.health},\"energy\":${v.energy},\"stamina\":${v.stamina},\"fullness\":${v.fullness},\"thirst\":${v.thirst}${trace_body(g)}${trace_systems(ui,g)}}")
 }
 
 /// The pause menu, the bag, the book or the save slots, over the picture of the game as it stands. None: play on.
@@ -130,7 +137,7 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
         if pace.owed && (idle || std.sys.Clock.now() >= pace.told+SECOND/4) { tell(ui,g,mut pace) }
         if !idle && Display.pending(ui.s.display) == 0 {
             let now = std.sys.Clock.now()
-            if now < pace.deadline && !turning(g.hands) { std.sys.Clock.sleep(std.time.nanos(pace.deadline-now)) }
+            if now < pace.deadline && !turning(g.hands) && !midway(ui,g) { std.sys.Clock.sleep(std.time.nanos(pace.deadline-now)) }
         }
         for i in 0..64 {
             if !(idle && i == 0) && Display.pending(ui.s.display) == 0 { break }
@@ -171,7 +178,7 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
         }
         if idle { pace.deadline = now+period }
         let steps = advance_period(mut pace.deadline,now,period)
-        if steps == 0 { continue }
+        if steps == 0 { if midway(ui,g) { pace.dirty = true }; continue }
         let passed = steps.to_f32()*period.to_f32()/SECOND.to_f32()
         if live {
             g.run.time = forest.host.later(g.run.time,passed)
@@ -179,8 +186,8 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
             if warning && now >= pace.pulsed+BLINK_NS { pace.pulsed = now; pace.blink = true }
         }
         let before = hud_look(g.vitals)
-        if live { forest.host.wade(mut g.session,forest.host.water_over(ui.cards[0].out,forest.host.feet(g.session))) }
-        for _ in 0..steps { if forest.host.walk(mut g.session,wish(mut g.hands,ui.set),land_under(ui,g.session)) { pace.dirty = true } }
+        if live { lay_land(ui,mut g); forest.host.wade(mut g.session,forest.host.water_over(ui.cards[0].out,forest.host.feet(g.session))) }
+        if !scene_busy(g) { for _ in 0..steps { if forest.host.walk(mut g.session,wish(mut g.hands,ui.set),land_under(ui,g.session)) { pace.dirty = true } } }
         if step_systems(mut ui,mut g,passed) { pace.dirty = true }
         if hud_look(g.vitals) != before || flames_wait(ui) { pace.blink = true }
         // What nobody wanted this time is not kept for later.

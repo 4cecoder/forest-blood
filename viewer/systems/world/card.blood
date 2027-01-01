@@ -7,7 +7,9 @@ struct Card {
     out:forest.host.Outdoors,
     thing:Shade, land:Shade, dark_thing:Shade, dark_land:Shade, film:Shade, smooth:Shade,
     at:[i32;4], dark_at:[i32;4], // things: card, tile, color, kind
-    film_open:i32,
+    film_open:i32, film_tune:i32, smooth_on:i32,
+    /// What the player chose on the graphics tab.
+    looks:forest.host.Looks = forest.host.Looks {},
     pictures:Vec<u32>, heights:u32,
     shape:u32, empty:u32, ground:u32, movers:u32, patches:u32,
     target:u32, color:u32, depth:u32,
@@ -17,7 +19,7 @@ struct Card {
     /// The processor does the card's work, so go easy.
     slow:bool, open:f32 = 0.0, settled:bool = true, last:f32 = 0.0,
     drawn:u64 = 0, calls:u64 = 0,
-    coat:CoatShade, water:WaterCard, grass:GrassCard, sky:SkyCard, air:AirCard, figures:FigureCard, ghosts:GhostCard, made:Made = Made {}
+    coat:CoatShade, water:WaterCard, grass:GrassCard, sky:SkyCard, air:AirCard, figures:FigureCard, ghosts:GhostCard, flight:Option<FlightCard> = .None, made:Made = Made {}
 }
 
 /// Textures go to the card on the screen's curve when they hold colour, and as they are when they hold directions or shares.
@@ -157,7 +159,7 @@ fn build_card(move out:forest.host.Outdoors,mut made:Made) -> Option<Card> needs
     out.tints = []
     out.faces = []
     out.sheets = []
-    .Some(Card { figures,ghosts,coat,water,grass,air,out,thing,land,sky,dark_thing,dark_land,film,smooth,at,dark_at,film_open:Gl.uniform(film.id,c"open"),look_side,slow:software(),ends:[p[2],p[3],p[4],p[5]],end_targets:[t[1],t[2],t[3],t[4]],pictures,heights,shape:a[0],empty:a[1],ground:a[2],movers:b[2],patches:b[3],target:t[0],color:p[0],depth:p[1] })
+    .Some(Card { figures,ghosts,coat,water,grass,air,out,thing,land,sky,dark_thing,dark_land,film,smooth,at,dark_at,film_open:Gl.uniform(film.id,c"open"),film_tune:Gl.uniform(film.id,c"tune"),smooth_on:Gl.uniform(smooth.id,c"edges"),look_side,slow:software(),ends:[p[2],p[3],p[4],p[5]],end_targets:[t[1],t[2],t[3],t[4]],pictures,heights,shape:a[0],empty:a[1],ground:a[2],movers:b[2],patches:b[3],target:t[0],color:p[0],depth:p[1] })
 }
 
 fn size_card(mut c:Card,w:u64,h:u64) needs { Gl } {

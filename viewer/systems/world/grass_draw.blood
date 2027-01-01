@@ -39,22 +39,22 @@ fn make_grass_card(mut made:Made,mut out:forest.host.Outdoors) -> Option<GrassCa
 fn thinned(count:u32,away:f32) -> u32 { be.core.min(count.to_f32()*be.core.min(40.0/be.core.max(away,1.0),1.0)+1.0,count.to_f32()).to_u32() }
 
 // What to draw: for each kind, its draws one after another.
-fn cut_grass(g:forest.host.Grass,s:Sight,far:f32) -> Vec<Vec<u32>> {
+fn cut_grass(g:forest.host.Grass,s:Sight,far:f32,thick:f32) -> Vec<Vec<u32>> {
     let lists = Vec.from_fn(g.kinds.len(),|_| Vec.new<u32>())
     for p in g.patches {
         let away = p.middle.sub(s.eye).length()-p.reach
         if away > far || !in_sight(s,p.middle,p.reach) { continue }
         for i in p.first..p.first+p.count {
             let w = g.swards[i]
-            for v in [4u32,thinned(w.count,away),0u32,w.first] { lists[w.kind].push(v) }
+            for v in [4u32,thinned((w.count.to_f32()*thick).to_u32(),away),0u32,w.first] { lists[w.kind].push(v) }
         }
     }
     lists
 }
 
 fn show_grass(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
-    let far = if c.slow { 30.0 } else { forest.host.GRASS_FAR }
-    let lists = cut_grass(c.out.scenery.grass,s,far)
+    let far = if c.slow { 30.0 } else { forest.host.GRASS_FAR*forest.host.GRASS_FAR_STEPS[c.looks.grass_far] }
+    let lists = cut_grass(c.out.scenery.grass,s,far,forest.host.GRASS_THICK_STEPS[c.looks.grass_thick])
     Gl.off(0x0b44)
     Gl.use_program(c.grass.shade.id)
     Gl.set_four(c.grass.shade.frame,20,frame)
@@ -78,7 +78,8 @@ test "grass is drawn where one looks, all of it underfoot and little of it far o
     let g = forest.host.Grass { kinds:[forest.host.GrassKind { sheet:0,size:[1.0;4],noise:0.1,tints:[1.0;2] }],wide:1000.0,blades:[],patches:[],
         swards:[forest.host.Sward { kind:0,first:0,count:1000 },forest.host.Sward { kind:0,first:1000,count:1000 },forest.host.Sward { kind:0,first:2000,count:1000 }] }
     for (i,z) in [(0u64,0.0f32),(1u64,220.0f32),(2u64,-100.0f32)] { g.patches.push(forest.host.GrassPatch { middle:be.core.Vec3.new(0.0,0.0,z),reach:20.0,first:i,count:1 }) }
-    let list = cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),250.0)
+    let list = cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),250.0,1.0)
     assert list[0] == [4,1000,0,0,4,201,0,1000]
-    assert cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),100.0)[0].len() == 4
+    assert cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),100.0,1.0)[0].len() == 4
+    assert cut_grass(g,sight(be.core.Vec3.ZERO,0.0,0.0,60.0,1.5),100.0,0.5)[0][1] == 500
 }

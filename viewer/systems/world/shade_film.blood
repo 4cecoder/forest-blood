@@ -7,6 +7,7 @@ namespace viewer
 const FILM_PIXEL:str = """
 in vec2 at; out vec4 result;
 uniform sampler2D scene; uniform sampler2D table; uniform vec4 open; // the eye's opening, the table's side or 0, seconds
+uniform vec4 tune; // how much of the lens's bend, the glare and the grain
 vec3 curve(vec3 x) { return (x*(0.2*x+0.0973*0.3867)+0.185*0.02)/(x*(0.2*x+0.3867)+0.185*0.3)-0.02/0.3; }
 vec3 look(vec3 c,float n) {
     c = clamp(c,0.0,1.0);
@@ -28,18 +29,18 @@ float grain(vec2 p) { return fract(52.9829189*fract(dot(p,vec2(0.06711056,0.0058
 void main() {
     vec2 uv = at*0.5+0.5;
     // The lens bends blue more than red towards the corners.
-    vec2 off = -at*dot(at,at)*0.03;
+    vec2 off = -at*dot(at,at)*0.03*tune.x;
     vec3 c = vec3(textureLod(scene,uv,0.0).r,textureLod(scene,uv+off*0.045,0.0).g,textureLod(scene,uv+off*0.09,0.0).b);
     vec2 d = (uv-0.5)*0.951;
     c *= open.x*clamp(1.0-dot(d,d),0.0,1.0)*4.0;
-    c += glare(uv)*0.02;
+    if (tune.y > 0.0) c += glare(uv)*0.02;
     float white = 1.0/curve(vec3(17.55)).x;
     c = clamp(curve(c*white)*white/0.866,0.0,1.0);
     c = mix(12.92*c,1.055*pow(c,vec3(1.0/2.4))-0.055,step(0.0031308,c));
     if (open.y > 1.0) c = look(c,open.y);
     float y = dot(c,vec3(0.299,0.587,0.114));
     float n = grain(gl_FragCoord.xy+fract(open.z*7.0)*vec2(113.0,71.0))+grain(gl_FragCoord.yx+fract(open.z*5.0)*vec2(61.0,97.0))-1.0;
-    c += c*n*0.085*(1.0-0.8*sqrt(y));
+    c += c*n*tune.z*0.085*(1.0-0.8*sqrt(y));
     result = vec4(c,y);
 }
 """
@@ -47,10 +48,11 @@ void main() {
 // Smooths stairs along edges, in the way of Timothy Lottes' FXAA: blend along the edge that the neighbours' light shows.
 const SMOOTH_PIXEL:str = """
 in vec2 at; out vec4 result;
-uniform sampler2D scene;
+uniform sampler2D scene; uniform int edges;
 void main() {
     vec2 size = vec2(textureSize(scene,0)); vec2 px = 1.0/size; vec2 uv = at*0.5+0.5;
     vec4 m = textureLod(scene,uv,0.0);
+    if (edges == 0) { result = vec4(m.rgb,1.0); return; }
     float a = textureLod(scene,uv+vec2(-0.5,-0.5)*px,0.0).a, b = textureLod(scene,uv+vec2(0.5,-0.5)*px,0.0).a;
     float c = textureLod(scene,uv+vec2(-0.5,0.5)*px,0.0).a, d = textureLod(scene,uv+vec2(0.5,0.5)*px,0.0).a;
     float low = min(m.a,min(min(a,b),min(c,d))), high = max(m.a,max(max(a,b),max(c,d)));

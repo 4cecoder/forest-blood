@@ -10,7 +10,9 @@ pub struct Outdoors {
     pub things:Vec<Thing>, pub look:i64 = -1, pub sites:Vec<Site>, pub beds:Vec<be.core.Vec3> = [], pub hull:(u64,u64), pub hull_from:be.core.Float4x4,
     solids:Solids, pub waters:Waters, loose:Vec<Loose> = [],
     /// What other systems read along with the world; each has its own file.
-    pub props:Props = Props {}, pub plans:Plans = Plans {}, pub scenery:Scenery = Scenery {}, pub figures:Bodies = Bodies {}, pub sounds:SoundPlaces = SoundPlaces {}, pub story:StorySpots = StorySpots {}
+    pub props:Props = Props {}, pub plans:Plans = Plans {}, pub scenery:Scenery = Scenery {}, pub figures:Bodies = Bodies {}, pub sounds:SoundPlaces = SoundPlaces {}, pub story:StorySpots = StorySpots {}, pub litter:Litter = Litter {},
+    /// The plane in flight, for a new game only.
+    pub flight:Vec<Flight> = []
 }
 
 struct Work {
@@ -22,12 +24,13 @@ struct Work {
     placed:Map<str,u64> = Map.new<str,u64>()
 }
 
-fn no_outdoors() -> Outdoors {
+pub fn no_outdoors() -> Outdoors {
     Outdoors { land:Land { side:0,cell:1.0,tall:0.0,origin:be.core.Vec3.ZERO,heights:[],layers:[-1;8],shares:[-1;2],tint:-1,tiles:600.0 },
         corners:[],faces:[],models:[],covers:[],sheets:[],things:[],sites:[],hull:(0,0),hull_from:be.core.Float4x4.IDENTITY,waters:Waters {},solids:Solids { wreck_firm:(0,0),wreck_walls:(0,0) } }
 }
 
-pub fn open_outdoors(data:str) -> Outdoors needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+/// `fresh`: with the flight that a new game opens with.
+pub fn open_outdoors(data:str,fresh:bool) -> Outdoors needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
     let s = Stock { crates:[],names:Map.new<str,u64>() }
     scope {
         let jobs:Vec<std.tasks.Task<Option<Crate>,std.tasks.NoError>> = []
@@ -41,15 +44,22 @@ pub fn open_outdoors(data:str) -> Outdoors needs { std.sys.Fs,std.tasks.Tasks } 
     }
     if s.crates.len() != LEVEL_FILES.len() { fail std.Malformed { at:0 } }
     // All that placing needed is gone again before the textures come: together they would take the most memory of the game.
-    let (out,wanted) = furnish(data,s)?
-    for sheet in move std.tasks.par_map(wanted,|j| read_sheet(data,s.crates[j.0],j.1)) { out.sheets.push((move sheet) ?? Sheet { w:0,h:0,blocks:0,mips:0,bytes:[] }) }
+    let (out,wanted,flown) = furnish(data,s,fresh)?
+    out.sheets = read_sheets(data,s,wanted)
+    if !out.flight.is_empty() { out.flight[0].out.sheets = read_sheets(data,s,flown); out.flight[0].words = flight_words(data) }
     read_ground(mut out)
     out.solids.barriers = std.tasks.par_map(std.mem.take(mut out.solids.barriers),|b| indexed(b))
     out
 }
 
-// Everything but the textures: those are only listed, by archive and object.
-fn furnish(data:str,s:Stock) -> (Outdoors,Vec<(u64,str)>) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+fn read_sheets(data:str,s:Stock,wanted:Vec<(u64,str)>) -> Vec<Sheet> needs { std.sys.Fs,std.tasks.Tasks } {
+    let out:Vec<Sheet> = []
+    for sheet in move std.tasks.par_map(wanted,|j| read_sheet(data,s.crates[j.0],j.1)) { out.push((move sheet) ?? Sheet { w:0,h:0,blocks:0,mips:0,bytes:[] }) }
+    out
+}
+
+// Everything but the textures: those are only listed, by archive and object, the world's and the flight's.
+fn furnish(data:str,s:Stock,fresh:bool) -> (Outdoors,Vec<(u64,str)>,Vec<(u64,str)>) needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
     // The level, and the archives that hold what it spawns. Any may lack what a cast needs.
     let casts = name_surfaces(s,std.tasks.par_map(s.crates,|c| (try cast(c.bytes)).ok()))
     let w = Work { out:no_outdoors(),models:Map.new<str,i32>(),covers:Map.new<str,u64>(),sheets:Map.new<str,i64>(),wanted:[],shapes:read_shapes(s,casts),barriers:Map.new<str,u64>() }
@@ -72,5 +82,7 @@ fn furnish(data:str,s:Stock) -> (Outdoors,Vec<(u64,str)>) needs { std.sys.Fs,std
     read_figures(data,s,mut w,c,casts,names,index)?
     read_sounds(s,mut w,c,names,index)?
     read_story(s,mut w,c,names,index)?
-    (w.out,w.wanted)
+    read_litter(s,mut w,c,casts,names,index)?
+    let flown:Vec<(u64,str)> = if fresh { (try read_flight(s,mut w,casts)).ok() ?? [] } else { [] } // without a flight the game begins in the wreck
+    (w.out,w.wanted,flown)
 }

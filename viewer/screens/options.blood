@@ -34,6 +34,15 @@ const ROW_KEEP:u64 = 15
 const ROW_TAKE_OVER:u64 = 16
 const ROW_SOUND:u64 = 17
 const ROW_MUSIC:u64 = 18
+const ROW_EDGES:u64 = 19
+const ROW_SHADOWS:u64 = 20
+const ROW_FAR:u64 = 21
+const ROW_GRASS_FAR:u64 = 22
+const ROW_GRASS_THICK:u64 = 23
+const ROW_BEND:u64 = 24
+const ROW_GLARE:u64 = 25
+const ROW_GRAIN:u64 = 26
+const ROW_TABLE:u64 = 27
 /// The row of the first action on the key-binding tab; the others follow.
 const ROW_KEYS:u64 = 100
 
@@ -48,7 +57,7 @@ fn option_spots(tab:u64,set:forest.host.Settings,left:f32) -> Vec<Spot> {
     }
     match tab {
         0 => display_rows(mut out,at,set),
-        1 => graphics_rows(mut out,at),
+        1 => graphics_rows(mut out,at,set.looks),
         2 => gameplay_rows(mut out,at,set),
         3 => control_rows(mut out,at,set),
         _ => key_rows(mut out,at,set)
@@ -75,16 +84,21 @@ priv fn display_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
     percent(mut out,at,-174.0,-239.0,"CONTRAST",set.contrast,ROW_CONTRAST,Bar { mark:0.4,..tone })
 }
 
-priv fn graphics_rows(mut out:Vec<Spot>,at:f32) {
+priv const FAR_WORDS:[str;5] = ["VERY LOW","LOW","MEDIUM","HIGH","ULTRA"]
+const GRASS_FAR_WORDS:[str;3] = ["NEAR","MEDIUM","FAR"]
+const GRASS_THICK_WORDS:[str;4] = ["LOW","MEDIUM","HIGH","ULTRA"]
+
+priv fn graphics_rows(mut out:Vec<Spot>,at:f32,l:forest.host.Looks) {
     heading(mut out,at,-175.0,213.0,"GRAPHIC SETTINGS")
-    let a:[(str,str,f32);11] = [("ANTIALIASING","DISABLED",153.0),("SHADOWS","MEDIUM",109.0),("FAR SHADOWS","OFF",66.0),("DRAW DISTANCE","MEDIUM",22.0),
-        ("SUNSHINE OCCLUSION","OFF",-21.0),("LIGHT SCATTER","MEDIUM",-66.0),("TERRAIN","RELIEF",-110.0),("TEXTURE QUALITY","FULL RESOLUTION",-152.0),
-        ("GRASS DISTANCE","FAR",-197.0),("GRASS DENSITY","ULTRA",-239.0),("GRASS TYPE","CPU",-284.0)]
-    let b:[(str,str,f32);10] = [("OCEAN QUALITY","LOW",153.0),("SSAO TYPE","AMPLIFY",109.0),("SSAO QUALITY","OFF",66.0),("MOTION BLUR","LOW",22.0),
-        ("CHROMATIC ABBERATION","ON",-21.0),("BLOOM","ON",-65.0),("FILM GRAIN","ON",-108.0),("COLOR GRADING","ORIGINAL",-152.0),
-        ("SCREEN SPACE REFLECTION","OFF",-195.0),("VOLUMETRIC CLOUDS","OFF",-238.0)]
-    for (label,value,y) in a { row(mut out,at,-174.0,y,label,value,.Nothing) }
-    for (label,value,y) in b { row(mut out,at,541.0,y,label,value,.Nothing) }
+    let a:[(str,str,f32,u64);11] = [("ANTIALIASING",if l.edges { "FXAA" } else { "DISABLED" },153.0,ROW_EDGES),("SHADOWS",if l.shadows { "MEDIUM" } else { "DISABLED" },109.0,ROW_SHADOWS),
+        ("FAR SHADOWS","OFF",66.0,NO_ROW),("DRAW DISTANCE",FAR_WORDS[l.far].clone(),22.0,ROW_FAR),
+        ("SUNSHINE OCCLUSION","OFF",-21.0,NO_ROW),("LIGHT SCATTER","MEDIUM",-66.0,NO_ROW),("TERRAIN","RELIEF",-110.0,NO_ROW),("TEXTURE QUALITY","FULL RESOLUTION",-152.0,NO_ROW),
+        ("GRASS DISTANCE",GRASS_FAR_WORDS[l.grass_far].clone(),-197.0,ROW_GRASS_FAR),("GRASS DENSITY",GRASS_THICK_WORDS[l.grass_thick].clone(),-239.0,ROW_GRASS_THICK),("GRASS TYPE","CPU",-284.0,NO_ROW)]
+    let b:[(str,str,f32,u64);10] = [("OCEAN QUALITY","LOW",153.0,NO_ROW),("SSAO TYPE","AMPLIFY",109.0,NO_ROW),("SSAO QUALITY","OFF",66.0,NO_ROW),("MOTION BLUR","OFF",22.0,NO_ROW),
+        ("CHROMATIC ABBERATION",on_off(l.bend),-21.0,ROW_BEND),("BLOOM",on_off(l.glare),-65.0,ROW_GLARE),("FILM GRAIN",on_off(l.grain),-108.0,ROW_GRAIN),
+        ("COLOR GRADING",if l.table { "ORIGINAL" } else { "OFF" },-152.0,ROW_TABLE),("SCREEN SPACE REFLECTION","OFF",-195.0,NO_ROW),("VOLUMETRIC CLOUDS","OFF",-238.0,NO_ROW)]
+    for (label,value,y,key) in a { row(mut out,at,-174.0,y,label,value,if key == NO_ROW { .Nothing } else { .Row { row:key } }) }
+    for (label,value,y,key) in b { row(mut out,at,541.0,y,label,value,if key == NO_ROW { .Nothing } else { .Row { row:key } }) }
 }
 
 priv fn gameplay_rows(mut out:Vec<Spot>,at:f32,set:forest.host.Settings) {
@@ -191,6 +205,15 @@ fn change(mut s:forest.host.Settings,key:u64,up:bool) {
         ROW_INVERT => { s.invert = !s.invert }
         ROW_CROUCH => { s.crouch_toggle = !s.crouch_toggle }
         ROW_SPRINT => { s.sprint_toggle = !s.sprint_toggle }
+        ROW_EDGES => { s.looks.edges = !s.looks.edges }
+        ROW_SHADOWS => { s.looks.shadows = !s.looks.shadows }
+        ROW_FAR => { s.looks.far = turn_over(s.looks.far,FAR_WORDS.len(),up) }
+        ROW_GRASS_FAR => { s.looks.grass_far = turn_over(s.looks.grass_far,GRASS_FAR_WORDS.len(),up) }
+        ROW_GRASS_THICK => { s.looks.grass_thick = turn_over(s.looks.grass_thick,GRASS_THICK_WORDS.len(),up) }
+        ROW_BEND => { s.looks.bend = !s.looks.bend }
+        ROW_GLARE => { s.looks.glare = !s.looks.glare }
+        ROW_GRAIN => { s.looks.grain = !s.looks.grain }
+        ROW_TABLE => { s.looks.table = !s.looks.table }
         _ => {}
     }
 }
@@ -210,6 +233,8 @@ fn slide_to(mut s:forest.host.Settings,key:u64,level:f32) {
         _ => {}
     }
 }
+
+fn turn_over(v:u64,n:u64,up:bool) -> u64 { (if up { v+1 } else { v+n-1 })%n }
 
 fn nudge(v:u64,up:bool) -> u64 { if up { std.num.min(v+5,100) } else if v < 5 { 0 } else { v-5 } }
 
@@ -255,4 +280,24 @@ test "options: the original's defaults stand where it puts them, and rows that d
     }
     let d = option_spots(0,set,0.0)
     assert d[9].label == "FIELD OF VIEW" && d[9].x == 0.0 && d[9].y == 87.0 && be.core.abs(d[9].level-0.4286) < 0.001
+}
+
+test "options: every live row of the graphics tab changes its own word and comes back round" {
+    let set = forest.host.Settings {}
+    let live:u64 = 0
+    for s in option_spots(1,set,0.0) {
+        let .Row { row:key } = s.act else { continue }
+        live += 1
+        let now = set.clone()
+        change(mut now,key,true)
+        let changed:u64 = 0
+        let other = option_spots(1,now,0.0)
+        for o in other { if o.label == s.label { assert o.value != s.value } }
+        let before = option_spots(1,set,0.0)
+        for i in 0..before.len() { if before[i].value != other[i].value { changed += 1 } }
+        assert changed == 1
+        change(mut now,key,false)
+        assert now.looks == set.looks
+    }
+    assert live == 9
 }

@@ -48,6 +48,18 @@ const DEFAULT_KEYS:[u32;25] = [0x69,0x62,0x77,0x73,0x61,0x64,0x20,0xffe1,0xffe3,
 
 pub fn default_keys() -> Vec<u32> { [k for k in DEFAULT_KEYS] }
 
+/// How the world is drawn: the rows of the graphics tab that do something. The defaults are all that there is.
+@derive(Copy, Eq, std.Json)
+pub struct Looks {
+    pub edges:bool = true, pub shadows:bool = true, pub far:u64 = 2, pub grass_far:u64 = 2, pub grass_thick:u64 = 3,
+    pub bend:bool = true, pub glare:bool = true, pub grain:bool = true, pub table:bool = true
+}
+
+/// What each step of a row multiplies by: how far things keep their detail, how far grass grows, and how thick.
+pub const FAR_STEPS:[f32;5] = [0.4,0.7,1.0,1.4,2.0]
+pub const GRASS_FAR_STEPS:[f32;3] = [0.35,0.65,1.0]
+pub const GRASS_THICK_STEPS:[f32;4] = [0.35,0.6,0.8,1.0]
+
 /// What the options screen keeps. Sliders count 0 to 100; `fov` is degrees from top to bottom.
 @derive(Eq, std.Json)
 pub struct Settings { pub version:u64 = SETTINGS_VERSION, pub size:u64 = 2, pub preset:u64 = 1, pub fullscreen:bool = false, pub hud:bool = true,
@@ -55,7 +67,7 @@ pub struct Settings { pub version:u64 = SETTINGS_VERSION, pub size:u64 = 2, pub 
     /// The original starts without a limit; here it starts with one, to keep the machine cool.
     pub uncapped:bool = false,
     pub turn_x:u64 = 50, pub turn_y:u64 = 50, pub smooth:u64 = 10, pub sound:u64 = 50, pub music:u64 = 100, pub crouch_toggle:bool = false, pub sprint_toggle:bool = false,
-    pub keys:Vec<u32> = default_keys() }
+    pub keys:Vec<u32> = default_keys(), pub looks:Looks = Looks {} }
 
 /// Where the tone sliders stand by default, as the original has them: gamma 2 of 1.5 to 2.3, contrast 1 of 0.9 to 1.15.
 pub const NEUTRAL_BRIGHT:u64 = 63
@@ -82,6 +94,9 @@ fn read_settings_text(text:str) -> Settings {
     if s.smooth > 100 { s.smooth = d.smooth }
     if s.sound > 100 { s.sound = d.sound }
     if s.music > 100 { s.music = d.music }
+    if s.looks.far >= FAR_STEPS.len() { s.looks.far = d.looks.far }
+    if s.looks.grass_far >= GRASS_FAR_STEPS.len() { s.looks.grass_far = d.looks.grass_far }
+    if s.looks.grass_thick >= GRASS_THICK_STEPS.len() { s.looks.grass_thick = d.looks.grass_thick }
     if s.keys.len() != ACTIONS { s.keys = default_keys() }
     s
 }
@@ -121,4 +136,17 @@ test "settings: an old file keeps what it knew, one bad value spoils only itself
     s.keys[3] = 0
     assert read_settings_text(std.json.encode(s)) == s
     for text in ["","{}x",r#"{"version":3,"size":1}"#,r#"{"keys":[1,2]}"#] { assert read_settings_text(text) == Settings {} }
+}
+
+test "older settings keep what was chosen and get the new looks; a look out of range goes back alone" {
+    let s = Settings { fov:90 }
+    let text = std.json.encode(s)
+    let parts = text.split(",\"looks\"")
+    assert parts.len() == 2
+    let old = read_settings_text("${parts[0]}}")
+    assert old.fov == 90 && old.looks == Looks {}
+    s.looks.far = 9
+    s.looks.grain = false
+    let back = read_settings_text(std.json.encode(s))
+    assert back.looks.far == 2 && !back.looks.grain && back.fov == 90
 }

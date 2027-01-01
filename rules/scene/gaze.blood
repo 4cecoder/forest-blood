@@ -1,0 +1,82 @@
+namespace forest.rules
+
+// Where the player may look in the opening, what shakes the view, and how hard the book is to miss.
+
+/// How far the view turns either way, and up or down, in radians: half of what the original's `SimpleMouseRotator` has,
+/// which is 110 by 85 degrees in the seat and 70 by 95 on the floor.
+pub fn opening_reach(o:Opening) -> (f32,f32) {
+    match o.act {
+        .Seat | .Book | .Fall => if o.all < 1.5 { (0.0,0.0) } else { (0.959931,0.741765) },
+        .Taken => (0.610865,0.829031),
+        .Skipped | .Wake | .Over => (0.0,0.0)
+    }
+}
+
+/// The picture that the wild screens show, out of four by four at 30 a second, as an offset: `AnimateTiledTexture`, which
+/// goes along each row: the lowest first, then from the top down.
+pub fn wild_picture(t:f32) -> (f32,f32) {
+    let n = (be.core.max(t,0.0)*30.0).to_u64()%16
+    ((n%4).to_f32()*0.25,((4-n/4)%4).to_f32()*0.25)
+}
+
+test "the wild screens go through sixteen pictures, the lowest row first" {
+    assert wild_picture(0.0) == (0.0,0.0) && wild_picture(0.04) == (0.25,0.0) && wild_picture(0.14) == (0.0,0.75) && wild_picture(0.52) == (0.75,0.25) && wild_picture(0.54) == (0.0,0.0)
+}
+
+/// The book is offered when its picture is within 20 degrees of the middle of the view. The cosine of that.
+pub const BOOK_NEAR:f32 = 0.9396926
+
+pub fn sees_book(o:Opening,cosine:f32) -> bool { o.act == .Seat && o.all >= 1.5 && cosine >= BOOK_NEAR }
+
+@derive(Copy, Eq)
+pub enum Shaking { None, Rough, Struck, Falling, Ground }
+
+/// A shake `at` seconds into its clip, at `share` of its strength.
+@derive(Copy)
+pub struct Shake { pub kind:Shaking, pub at:f32, pub share:f32 }
+
+fn shake_rate(k:Shaking) -> f32 { match k { .None => 0.0, .Rough => 1.2, .Struck => 1.7, .Falling => 2.4, .Ground => 3.5 } }
+
+fn shake_from(k:Shaking,since:f32,share:f32) -> Shake { Shake { kind:k,at:be.core.max(since,0.0)*shake_rate(k),share:be.core.saturate(share) } }
+
+/// Two shakes at once: the one that gives way and the one that takes over. Times and rates from `camFollowHead`'s
+/// `preCrashCameraShake` and `planeCameraShake`. The 0.3 s where it starts a clip with no time given is Unity's own.
+pub fn shakes_of(o:Opening) -> [Shake;2] {
+    let none = Shake { kind:.None,at:0.0,share:0.0 }
+    if o.act == .Book { return [none,shake_from(.Rough,o.at-5.0,(o.at-5.0)/20.0)] }
+    if o.act != .Fall { return [none,none] }
+    let t = o.at-0.1
+    let rough = (READING+o.at-5.0)/20.0
+    if t < 0.0 { return [none,shake_from(.Rough,READING+o.at-5.0,rough)] }
+    if t < 2.0 { let k = be.core.min(t/0.3,1.0); return [shake_from(.Rough,READING+o.at-5.0,be.core.min(rough,1.0)*(1.0-k)),shake_from(.Struck,t,k)] }
+    if t < 19.0 { let k = be.core.min((t-2.0)/5.0,1.0); return [shake_from(.Struck,t,1.0-k),shake_from(.Falling,t-2.0,k)] }
+    if t < 22.0 { let k = be.core.min((t-19.0)/0.3,1.0); return [shake_from(.Falling,t-2.0,1.0-k),shake_from(.Ground,t-19.0,k)] }
+    [none,shake_from(.Ground,t-19.0,1.0-(t-22.0)/4.0)]
+}
+
+test "the view is held straight at first, then free, and the book needs looking at" {
+    let o = new_opening()
+    assert opening_reach(o) == (0.0,0.0) && !sees_book(o,1.0)
+    run_opening(mut o,2.0)
+    assert opening_reach(o).0 > 0.9 && sees_book(o,0.95) && !sees_book(o,0.9)
+    let _ = take_book(mut o)
+    assert !sees_book(o,1.0) && opening_reach(o).0 > 0.9
+}
+
+test "the shaking grows, never jumps, and is over before the floor" {
+    let o = Opening { act:.Book,at:0.0,all:10.0 }
+    let was = shakes_of(o)
+    assert was[1].share == 0.0
+    while o.act != .Taken {
+        run_opening(mut o,0.02)
+        let now = shakes_of(o)
+        for a in now {
+            if a.kind == .None { continue }
+            let before:f32 = 0.0
+            for b in was { if b.kind == a.kind { before = b.share } }
+            assert be.core.abs(a.share-before) < 0.08
+        }
+        was = now
+    }
+    assert was[1].share < 0.08
+}

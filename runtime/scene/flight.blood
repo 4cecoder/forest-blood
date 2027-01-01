@@ -1,0 +1,309 @@
+namespace forest.host
+
+// The plane in flight, read for a new game only: its joints and clips, the pieces to draw, and its lamps. It has corners and
+// pictures of its own, so that all of it can go once the player stands. Numbers are path IDs in the original's archives.
+
+/// When a piece or a lamp is there.
+@derive(Copy, Eq)
+pub enum Phase { Always, Front, Calm, Rough, Torn, Floor }
+
+/// One of the plane's transforms. `up` is the joint it hangs from, or -1. `mover` is what moves it, or -1.
+@derive(Copy)
+pub struct Joint { up:i32, place:be.core.Vec3, turn:be.core.Quat, size:be.core.Vec3, used:bool }
+
+@derive(Copy)
+pub struct Fitting { pub joint:u32, pub model:u32, pub show:Phase }
+
+/// A light of the cabin: its colour in linear light, and for a spot the cosine of half its angle (else -1).
+@derive(Copy)
+pub struct FlightLamp { pub joint:u32, pub color:be.core.Vec3, pub reach:f32, pub edge:f32, pub show:Phase }
+
+/// What a clip's curves move: joint, place (1), turn (2) or size (3), first curve.
+@derive(Copy)
+struct Lead { joint:u32, what:u32, first:u32 }
+
+/// The screens' material once the plane falls, in the archive that holds the clips too.
+const WILD_SCREEN:str = "367"
+
+/// The joints that the scene asks for by name.
+@derive(Copy)
+pub struct FlightPoints { pub top:u32 = 0, pub hull:u32 = 0, pub seat:u32 = 0, pub aisle:u32 = 0, pub book:u32 = 0, pub body:u32 = 0, pub hips:u32 = 0, pub head:u32 = 0 }
+
+pub struct Flight {
+    /// Only the models, their covers and pictures are filled in here.
+    pub out:Outdoors,
+    joints:Vec<Joint>, clips:Vec<Option<forest.unity.Clip>>, leads:Vec<Vec<Lead>>, shakes:Vec<Option<forest.unity.Jolts>>,
+    pub fittings:Vec<Fitting>, pub lamps:Vec<FlightLamp>,
+    /// What each cover gives off: its colour and its picture, or -1.
+    pub glows:Vec<[f32;4]>,
+    /// The cover of the screens that go wild, whose picture holds 16 others.
+    pub wild:Option<u64> = .None,
+    /// The markers that the plane flies to, in the order of the world's sites.
+    marks:Vec<Site>, pub points:FlightPoints, pub words:[str;2] = ["",""]
+}
+
+const FLYING:u64 = 56140
+/// The objects that the movers of the plane are, in the order of `forest.rules.mover`; the last is in another archive.
+const MOVED:[u64;7] = [56140,22662,57409,18091,55581,2937,9110]
+/// The player's own body, and the joint that the camera follows while it stands up.
+const BODY:u64 = 9110
+const FOLLOWED:u64 = 8909
+const HIPS:u64 = 9646
+/// A joint that was put between the body and its hips for headsets, after the clips were made: their paths leave it out.
+const LATE_JOINT:str = "jointsOffsetVR"
+/// Each reel's clip. The last of these archives is the one of the player's body.
+const REEL_CLIPS:[u64;18] = [2371,2367,2359,2326,2338,2317,2332,2348,2350,2337,2319,2327,2366,2355,3270,3441,2360,2328]
+/// Rough, Struck, Falling, Ground.
+const SHAKE_CLIPS:[u64;4] = [3263,3194,3192,3193]
+// What isn't drawn: what lies about after the crash, what guides animals, the far-off stand-ins, and the people, who have bones.
+const LEFT_OUT:[u64;7] = [60666,61075,60684,3505,20560,59147,22822]
+const SWITCHED:[(u64,Phase);8] = [(57409,Phase.Torn),(47659,Phase.Rough),(1310,Phase.Rough),(39565,Phase.Rough),(15111,Phase.Rough),(8262,Phase.Calm),(8373,Phase.Calm),(34284,Phase.Calm)]
+const FRONT:u64 = 40879
+const FLOOR_LAMPS:u64 = 20551
+
+/// The name that Unity's clips have for a path: its CRC-32.
+fn path_number(text:str) -> u32 {
+    let crc:u32 = 0xffffffff
+    for i in 0..text.len() {
+        crc = crc ^ text.byte(i).to_u32()
+        for _ in 0..8 { crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb88320 } else { crc >> 1 } }
+    }
+    ~crc
+}
+
+struct Rig { flight:Flight, at:Map<str,u32>, names:Map<str,str>, on:Map<str,bool> }
+
+fn vec3_of(v:[f64]) -> be.core.Vec3 { be.core.Vec3.new(v[0].to_f32(),v[1].to_f32(),v[2].to_f32()) }
+
+// Add a transform and all under it, parents first. Returns the root's joint. `show` and whether it is drawn go down with it.
+fn add_joints(mut r:Rig,c:Cast,root:u64) -> Vec<(u64,u32,Phase,bool)> {
+    let out:Vec<(u64,u32,Phase,bool)> = []
+    let left:Vec<(u64,i32,Phase,bool)> = [(root,-1,.Always,true)]
+    while !left.is_empty() {
+        let (i,up,show,drawn) = left[left.len()-1]
+        left.truncate(left.len()-1)
+        let t = c.scene.transforms[i]
+        let id = (try std.num.parse_u64(t.owner.path)).ok() ?? 0
+        let switched = false
+        for (who,when) in SWITCHED { if who == id { show = when; switched = true } }
+        if id == FRONT { show = .Front }
+        if id == FLOOR_LAMPS { show = .Floor; switched = true }
+        for who in LEFT_OUT { if who == id { drawn = false } }
+        if !switched && !(r.on.lookup(t.owner.path) ?? false) { drawn = false }
+        let q = t.rotation
+        let n = r.flight.joints.len().to_u32()
+        r.flight.joints.push(Joint { up,place:vec3_of(t.position),turn:be.core.Quat.new(q[0].to_f32(),q[1].to_f32(),q[2].to_f32(),q[3].to_f32()).normalize(),size:vec3_of(t.scale),used:false })
+        r.at.insert(t.owner.path.clone(),n)
+        out.push((i,n,show,drawn))
+        for k in c.children.lookup(t.id) ?? [] { left.push((k,n.cast_signed(),show,drawn)) }
+    }
+    out
+}
+
+// The joints under a mover by the numbers of their paths from it, itself as the empty path.
+fn paths_under(r:Rig,c:Cast,root:u64) -> Map<u32,u32> {
+    let out = Map.new<u32,u32>()
+    let left:Vec<(u64,str)> = [(root,"")]
+    while !left.is_empty() {
+        let (i,path) = left[left.len()-1].clone()
+        left.truncate(left.len()-1)
+        let t = c.scene.transforms[i]
+        if r.at.lookup(t.owner.path) is .Some(j) { out.insert(path_number(path),j) }
+        for k in c.children.lookup(t.id) ?? [] {
+            let name = r.names.lookup(c.scene.transforms[k].owner.path) ?? ""
+            left.push((k,if path.is_empty() || name == LATE_JOINT { if name == LATE_JOINT { path.clone() } else { name } } else { "$path/$name" }))
+        }
+    }
+    out
+}
+
+fn object_at(k:Crate,id:u64) -> Option<forest.unity.Entry> { if k.at.lookup("$id") is .Some(i) { .Some(k.dir.entries[i].clone()) } else { .None } }
+
+fn names_of(c:Cast) -> Map<str,str> {
+    let out = Map.new<str,str>()
+    for e in c.scene.entities { out.insert(e.id.clone(),e.name.clone()) }
+    out
+}
+
+// Tie each mover's clips to the joints under it.
+fn tie_clips(mut r:Rig,c:Cast,mover:u64,root:u64) {
+    let under = paths_under(r,c,root)
+    for k in 0..forest.rules.REELS {
+        let .Some(clip) = r.flight.clips[k] else { continue }
+        let leads:Vec<Lead> = []
+        for t in clip.tracks { if t.class == 4 && t.what <= 3 { if under.lookup(t.path) is .Some(joint) { leads.push(Lead { joint,what:t.what,first:t.first }) } } }
+        r.flight.leads[mover*forest.rules.REELS+k] = leads
+    }
+}
+
+// Keep only what something to draw or to look from hangs on.
+fn use_joint(mut f:Flight,joint:u32) {
+    let at = joint.cast_signed()
+    while at >= 0 && !f.joints[at.cast_unsigned().to_u64()].used {
+        f.joints[at.cast_unsigned().to_u64()].used = true
+        at = f.joints[at.cast_unsigned().to_u64()].up
+    }
+}
+
+fn find_joint(mut r:Rig,id:u64) -> u32 fails { std.Malformed } {
+    let .Some(j) = r.at.lookup("$id") else { fail std.Malformed { at:id } }
+    use_joint(mut r.flight,j)
+    j
+}
+
+// The renderers that show only from afar.
+fn far_levels(s:Stock) -> Set<str> fails { std.Malformed } {
+    let out = Set.new<str>()
+    let owner = forest.unity.renderer_owners(s.crates[0].bytes)?
+    for e in s.crates[0].dir.entries {
+        if e.class_id != 205 { continue }
+        let (_,_,all) = forest.unity.shares(s.crates[0].bytes,e)?
+        // The first level's share is given as a million.
+        for p in all { if p.from < 1000.0 { if owner.lookup(p.renderer) is .Some(o) { let _ = out.insert(o) } } }
+    }
+    out
+}
+
+// Plain paint without any picture counts as invisible elsewhere; here it is what hides the plane's front.
+fn plain_covers(s:Stock,mut w:Work,refs:[forest.unity.Link]) {
+    for l in refs {
+        let .Some(k) = follow(s,0,l) else { continue }
+        let key = "$k/${l.path}"
+        if w.covers.contains(key) { continue }
+        let .Some(i) = s.crates[k].at.lookup(l.path) else { continue }
+        let .Ok(m) = (try forest.unity.skin(s.crates[k].bytes,s.crates[k].dir.entries[i])) else { continue }
+        if m.queue >= 2501 || m.keywords.contains("_ALPHABLEND_ON") || m.texture.path != "0" || m.bump.path != "0" { continue }
+        w.covers.insert(key,w.out.covers.len())
+        w.out.covers.push(Cover { albedo:-1,bump:-1,color:four(m.color),tile:[1.0,1.0,0.0,0.0],holed:false,leafy:false,cutoff:0.5 })
+    }
+}
+
+fn add_fittings(s:Stock,mut w:Work,mut r:Rig,c:Cast,all:[(u64,u32,Phase,bool)]) fails { std.Malformed } {
+    let far = far_levels(s)?
+    let models = Map.new<str,i32>()
+    for (i,joint,show,drawn) in all {
+        if !drawn || !shown(c,i) { continue }
+        let owner = c.scene.transforms[i].owner.path
+        if far.contains(owner) { continue }
+        let .Some(link) = c.meshes.get_view(owner) else { continue }
+        let refs = c.slots.lookup(owner) ?? []
+        let key = "${link.file}/${link.path}"
+        for l in refs { key = "$key ${l.file}/${l.path}" }
+        if !models.contains(key) {
+            plain_covers(s,mut w,refs)
+            let n = match stock_shape(link.path) {
+                .Some(g) if follow(s,0,link).is_none() => add_stock(s,mut w,g,refs),
+                _ => add_model(s,mut w,0,c,[(owner.clone(),be.core.Float4x4.IDENTITY)])
+            }
+            models.insert(key.clone(),n)
+        }
+        let n = models.lookup(key) ?? -1
+        if n < 0 { continue }
+        use_joint(mut r.flight,joint)
+        r.flight.fittings.push(Fitting { joint,model:n.cast_unsigned(),show })
+    }
+    r.flight.fittings.sort_by_key(|f| f.model)
+}
+
+fn add_lamps(s:Stock,mut r:Rig,c:Cast,all:[(u64,u32,Phase,bool)]) fails { std.Malformed } {
+    let by = Map.new<str,u64>()
+    for k in 0..all.len() { if all[k].3 { by.insert(c.scene.transforms[all[k].0].owner.path.clone(),k) } }
+    for l in forest.unity.stage(s.crates[0].bytes)?.lamps {
+        let .Some(k) = by.lookup(l.owner) else { continue }
+        if l.kind == .Directional || l.kind == .Area { continue }
+        use_joint(mut r.flight,all[k].1)
+        // Unity takes the lamp's strength and colour together off the screen's curve.
+        let color = uncurved(vec3_of(l.color).scale(l.intensity.to_f32()))
+        r.flight.lamps.push(FlightLamp { joint:all[k].1,color,reach:l.range.to_f32(),edge:if l.kind == .Spot { be.core.cos(l.angle.to_f32()*0.00872664626) } else { -1.0 },show:all[k].2 })
+    }
+}
+
+fn add_glows(s:Stock,mut w:Work,mut f:Flight) fails { std.Malformed } {
+    f.glows = Vec.filled<[f32;4]>(w.out.covers.len(),[0.0,0.0,0.0,-1.0])
+    let found:Vec<(u64,u64,str)> = []
+    w.covers.for_each(|key,n| {
+        if n == NO_COVER { return }
+        let parts = key.split("/")
+        if parts.len() != 2 { return }
+        found.push((n,(try std.num.parse_u64(parts[0])).ok() ?? 0,parts[1].clone()))
+    })
+    for (n,k,id) in found {
+        if id == WILD_SCREEN && s.crates[k].name == "sharedassets2.assets" { f.wild = .Some(n) }
+        let .Some(i) = s.crates[k].at.lookup(id) else { continue }
+        let .Some(g) = forest.unity.glow(s.crates[k].bytes,s.crates[k].dir.entries[i])? else { continue }
+        f.glows[n] = [g.color[0],g.color[1],g.color[2],want_sheet(s,mut w,k,g.picture).to_f32()]
+    }
+}
+
+fn find_marks(mut f:Flight,c:Cast,sites:[Site]) {
+    for site in sites {
+        let .Some(id) = named(c.scene,"planecrashPos${site.number}") else { continue }
+        let .Some(i) = c.owners.lookup(id) else { continue }
+        f.marks.push(Site { at:c.matrices[i],number:site.number })
+    }
+}
+
+/// Read the flight with what the world has open. It leaves `w` as it was, but for `w.out.flight` and the sheets it wants.
+fn read_flight(s:Stock,mut w:Work,casts:[Option<Cast>]) -> Vec<(u64,str)> fails { std.Malformed } {
+    let .Some(c) = casts[0] else { fail std.Malformed { at:0 } }
+    let .Some(assets) = s.names.lookup("sharedassets2.assets") else { fail std.Malformed { at:1 } }
+    let .Some(player) = s.names.lookup("globalgamemanagers.assets") else { fail std.Malformed { at:2 } }
+    let .Some(own) = casts[player] else { fail std.Malformed { at:3 } }
+    let flight = Flight { out:no_outdoors(),joints:[],clips:[],leads:[],shakes:[],fittings:[],lamps:[],glows:[],marks:[],points:FlightPoints {} }
+    for k in 0..REEL_CLIPS.len() {
+        let crate = if k == 14 || k == 15 { player } else { assets }
+        let .Some(e) = object_at(s.crates[crate],REEL_CLIPS[k]) else { fail std.Malformed { at:REEL_CLIPS[k] } }
+        flight.clips.push(.Some(forest.unity.clip(s.crates[crate].bytes,e)?))
+    }
+    for id in SHAKE_CLIPS {
+        let .Some(e) = object_at(s.crates[player],id) else { fail std.Malformed { at:id } }
+        flight.shakes.push(.Some(forest.unity.jolts(s.crates[player].bytes,e)?))
+    }
+    for _ in 0..forest.rules.MOVERS*forest.rules.REELS { flight.leads.push([]) }
+    find_marks(mut flight,c,w.out.sites)
+    let r = Rig { flight,at:Map.new<str,u32>(),names:names_of(c),on:forest.unity.activation(s.crates[0].bytes)?.objects }
+    let .Some(root) = c.owners.lookup("$FLYING") else { fail std.Malformed { at:FLYING } }
+    let all = add_joints(mut r,c,root)
+    for m in 0..MOVED.len()-1 { if c.owners.lookup("${MOVED[m]}") is .Some(i) { tie_clips(mut r,c,m,i) } }
+    r.flight.points = FlightPoints { top:find_joint(mut r,21477)?,hull:find_joint(mut r,7611)?,seat:find_joint(mut r,37387)?,aisle:find_joint(mut r,44214)?,book:find_joint(mut r,18897)? }
+    // The world's own lists wait while the flight fills others.
+    let (out,models,covers,sheets,wanted) = (std.mem.replace(mut w.out,no_outdoors()),std.mem.replace(mut w.models,Map.new<str,i32>()),std.mem.replace(mut w.covers,Map.new<str,u64>()),std.mem.replace(mut w.sheets,Map.new<str,i64>()),std.mem.take(mut w.wanted))
+    let built = try fit_flight(s,mut w,mut r,c,all)
+    let mine = std.mem.replace(mut w.out,out)
+    w.models = models
+    w.covers = covers
+    w.sheets = sheets
+    let asked = std.mem.replace(mut w.wanted,wanted)
+    built?
+    r.flight.out = mine
+    // The player's body comes from another archive, whose objects have numbers of their own.
+    r.at = Map.new<str,u32>()
+    r.names = names_of(own)
+    r.on = Map.new<str,bool>()
+    let .Some(body) = own.owners.lookup("$BODY") else { fail std.Malformed { at:BODY } }
+    let _ = add_joints(mut r,own,body)
+    tie_clips(mut r,own,MOVED.len()-1,body)
+    r.flight.points.body = find_joint(mut r,BODY)?
+    r.flight.points.head = find_joint(mut r,FOLLOWED)?
+    r.flight.points.hips = find_joint(mut r,HIPS)?
+    let done = move r.flight
+    w.out.flight.push(done)
+    asked
+}
+
+fn fit_flight(s:Stock,mut w:Work,mut r:Rig,c:Cast,all:[(u64,u32,Phase,bool)]) fails { std.Malformed } {
+    add_fittings(s,mut w,mut r,c,all)?
+    add_lamps(s,mut r,c,all)?
+    add_glows(s,mut w,mut r.flight)?
+}
+
+/// The words of the hint for skipping, in the player's language file: before and after the key.
+fn flight_words(data:str) -> [str;2] needs { std.sys.Fs } {
+    let .Ok(file) = (try std.sys.Fs.read_regular_bounded_nofollow("$data/../lang/English.json",16777216)) else { return ["",""] }
+    let all = forest.unity.phrases(std.text.from_utf8_slice(file.view_of()) ?? "")
+    [(all.lookup("PRESS") ?? "").upper(),(all.lookup("TO_SKIP") ?? "").upper()]
+}
+
+test "a path's number is the one that Unity's clips use" {
+    assert path_number("") == 0 && path_number("HullTop") == 1166027485 && path_number("123456789") == 0xcbf43926
+}

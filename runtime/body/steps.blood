@@ -1,0 +1,194 @@
+namespace forest.host
+
+// One fixed step of the player's body, in the original's order: how it stands, the jump, what the keys change, the pace for
+// the next step, weight and water, and then the way there past whatever is solid.
+
+// Land above the feet by more than this is a roof over a cave, not a floor.
+const UNDER_LAND:f32 = 1.5
+/// How far feet follow the ground down without falling.
+const SNAP:f32 = 0.35
+/// Ground met while rising faster than this isn't landed on.
+const LAND_RISING:f32 = 3.0
+/// Rise over run of the steepest land that can be stood on.
+const STEEP_RISE:f32 = 2.1445069
+const RUN_COST:f32 = 3.5
+const RUN_ENDS:f32 = 10.2
+const REST_GAIN:f32 = 6.0
+/// A run goes on for this long on the last of the stamina, and stamina only returns this long after a run.
+const LAST_BREATH:f32 = 0.9
+const RECOVERY:f32 = 0.4
+/// A landing faster than this after longer than that in the air throws the player down: no moving for a second, and no
+/// jump or quick turn for half a second more.
+const CRASH_SPEED:f32 = 28.0
+const CRASH_ALOFT:f32 = 0.75
+const DAZE:f32 = 1.5
+const DAZE_STANDS:f32 = 0.5
+/// Seconds that a bank stays in reach once touched: a guess for the original's contacts, which last while they rest.
+const BANK_LASTS:f32 = 0.1
+/// The water's sensor hangs this far under the eye.
+const WET_EYE:f32 = 0.177
+
+// Put the feet on the land. Where it has risen too steeply since the last step, go back instead.
+fn tread(mut b:Body,h:f32) -> bool {
+    b.steep = false
+    b.barred = false
+    // Just off the land, a height far above is a cliff's face. Otherwise it's a roof.
+    if (b.feet.y < h-UNDER_LAND && !b.trod) || b.feet.y > h+(if b.grounded { SNAP } else { 0.0 }) { b.trod = false; return false }
+    let dx = b.feet.x-b.last.x
+    let dz = b.feet.z-b.last.z
+    let run = std.f32.sqrt(dx*dx+dz*dz)
+    if b.trod && run < 1.0 && h-b.last.y > run*STEEP_RISE+0.01 {
+        b.feet = b.last
+        b.speed = be.core.Vec3.new(0.0,be.core.max(b.speed.y,0.0),0.0)
+        b.barred = true
+        return true
+    }
+    b.feet.y = h
+    b.last = b.feet
+    b.trod = true
+    if b.tilt.y < forest.rules.STEEP {
+        // Too steep to stand: slide. The original lets go of the ground too, though there a run can go some way up.
+        let against = b.speed.dot(b.tilt)
+        if against < 0.0 { b.speed = b.speed.sub(b.tilt.scale(against)) }
+        b.steep = true
+        return false
+    }
+    if !b.grounded { b.speed.y = be.core.max(b.speed.y,0.0) }
+    b.up = b.tilt
+    true
+}
+
+// The land's height a little further on.
+fn land_by(b:Body,h:f32,from:be.core.Vec3) -> f32 { h-((b.feet.x-from.x)*b.tilt.x+(b.feet.z-from.z)*b.tilt.z)/b.tilt.y }
+
+fn cool(t:f32,dt:f32) -> f32 { be.core.max(t-dt,0.0) }
+
+fn step_body(mut b:Body,s:Session,wish:Wish,floor:Option<f32>,dt:f32) {
+    b.hold = cool(b.hold,dt)
+    b.wet_again = cool(b.wet_again,dt)
+    b.bank = cool(b.bank,dt)
+    b.dazed = cool(b.dazed,dt)
+    let sinking = -b.speed.y
+    let was = b.grounded
+    let trodden = if floor is .Some(h) { tread(mut b,h) } else { b.trod = false; b.steep = false; b.barred = false; false }
+    // A diver never stands on the bottom.
+    if b.dives { trodden = false; b.grounded = false }
+    if trodden { b.grounded = true }
+    let over = if s.water is .Some(level) { level-b.feet.y } else { -1.0 }
+    let wet = over > 0.0 && !b.grounded
+    b.swims = wet && forest.rules.afloat(over,b.swims)
+    b.dives = b.swims && forest.rules.dives(b.dives,over-(s.eye.pos.y-b.feet.y)+WET_EYE,s.eye.pitch,wish.ahead)
+    let near = gather(s,b.feet,(b.speed.length()+14.0)*dt+1.0)
+    let free = b.crouch.at == 0.0 || wish.crouch || room(near,b.feet)
+    forest.rules.step_crouch(mut b.crouch,wish.crouch && !b.swims && (b.grounded || b.crouch.down),free,dt)
+    let jumped = wish.jump && free && leap(mut b,wet)
+    let asked = if b.dazed > DAZE_STANDS { be.core.Vec3.ZERO } else { forest.rules.stick(wish.side,wish.ahead) }
+    drive(mut b,s,asked,over,wet,dt)
+    plan(mut b,wish,asked,wet,dt)
+    travel(mut b,s,near,if b.barred { .None } else { floor },trodden && !jumped,jumped || wet,dt)
+    if b.dives { b.grounded = false }
+    let landed = b.grounded && !was && b.aloft > 0.0
+    if landed && sinking > b.strides.fell { b.strides.fell = sinking; b.strides.aloft = b.aloft }
+    let crashed = landed && sinking > CRASH_SPEED && b.aloft > CRASH_ALOFT
+    if crashed { b.dazed = DAZE; b.speed = be.core.Vec3.ZERO }
+    let drops = !b.grounded && !wet && !b.steep && forest.rules.falls(b.head,b.aloft)
+    forest.rules.step_head(mut b.head,forest.rules.HeadWish {
+        speed:across_view(b.speed,s.eye.yaw),low:forest.rules.crouch_pose(b.crouch),pitch:s.eye.pitch,grounded:b.grounded,
+        jumped:(jumped && !wet) || drops,crashed,wet:b.swims,
+        // Breathing would have a standing player's picture drawn all the time, for a hundredth of a unit.
+        breathes:false
+    },dt)
+    // Water and steep land aren't the air.
+    if b.grounded { b.aloft = 0.0; b.leapt = false; b.touch = 1.0 } else if wet || b.steep { b.aloft = 0.0 } else { b.aloft += dt }
+}
+
+// Jump, if the feet have something to jump from. True when they do.
+fn leap(mut b:Body,wet:bool) -> bool {
+    if b.dazed > 0.0 || b.dives { return false }
+    if wet {
+        if !b.swims { return false }
+        if b.bank > 0.0 { b.speed.y = forest.rules.BANK_RISE; return true }
+        if b.wet_again > 0.0 { return false }
+        b.speed.y = forest.rules.WATER_RISE
+        b.wet_again = forest.rules.WATER_AGAIN
+        return true
+    }
+    if b.hold > 0.0 || (!b.grounded && (b.leapt || b.aloft >= forest.rules.JUMP_LATE)) { return false }
+    b.speed.y = forest.rules.JUMP_RISE
+    b.hold = forest.rules.JUMP_HOLD
+    b.leapt = true
+    b.grounded = false
+    b.trod = false
+    b.aloft = 0.0
+    b.touch = 1.0
+    true
+}
+
+// What the keys, the weight and the water make of the speed.
+fn drive(mut b:Body,s:Session,asked:be.core.Vec3,over:f32,wet:bool,dt:f32) {
+    if b.dazed > DAZE_STANDS { b.speed = be.core.Vec3.new(0.0,be.core.min(b.speed.y,0.0),0.0) }
+    let change = if b.hold > 0.0 { be.core.Vec3.ZERO } else { forest.rules.urge(across_world(asked,s.eye.yaw).scale(b.pace),b.speed) }
+    if b.dives { b.speed = forest.rules.dive_step(b.speed,change,s.eye.pitch,asked,dt); return }
+    if wet { b.speed = forest.rules.float_step(b.speed,change,over,b.swims,b.bank > 0.0,dt); return }
+    if b.grounded { b.speed = forest.rules.rest_on(b.speed.add(change),b.up,asked != be.core.Vec3.ZERO,dt); return }
+    if b.steep {
+        // No way up: only along and down.
+        let into = change.x*b.tilt.x+change.z*b.tilt.z
+        let flat = b.tilt.x*b.tilt.x+b.tilt.z*b.tilt.z
+        if into < 0.0 && flat > 0.0 { change = change.sub(be.core.Vec3.new(b.tilt.x,0.0,b.tilt.z).scale(into/flat)) }
+    }
+    b.touch = forest.rules.fade_touch(b.touch,dt)
+    b.speed = forest.rules.steer_air(b.speed,change,b.touch,dt)
+}
+
+// Whether to run, what it costs, and the pace to aim at next.
+fn plan(mut b:Body,wish:Wish,asked:be.core.Vec3,wet:bool,dt:f32) {
+    let moving = asked != be.core.Vec3.ZERO
+    if !wish.run { b.tired = false }
+    let running = wish.run && moving && !b.tired && b.stamina > 0.0 && forest.rules.may_run(b.speed)
+    b.spent = if running && b.stamina <= RUN_ENDS { b.spent+dt } else { 0.0 }
+    if b.spent >= LAST_BREATH { b.tired = true }
+    if running { b.stamina = be.core.max(b.stamina-RUN_COST*b.fitness.cost*dt,0.0); b.recovery = RECOVERY; b.strides.ran += dt }
+    else if b.recovery > 0.0 { b.recovery -= dt }
+    else { b.stamina += REST_GAIN*dt }
+    b.stamina = be.core.min(b.stamina,b.fitness.most)
+    b.strides.running = running
+    b.strides.still = !moving && b.grounded
+    b.pace = if wet { forest.rules.swim_pace(running,b.dives) } else {
+        forest.rules.pace_of(forest.rules.Going { running,low:forest.rules.crouched(b.crouch),gain:b.fitness.gain,low_gain:b.fitness.low_gain })
+    }
+}
+
+// Go there in short cuts, and find out what the feet stand on. `loose` is a body that nothing should hold down.
+fn travel(mut b:Body,s:Session,near:Nearby,floor:Option<f32>,trodden:bool,loose:bool,dt:f32) {
+    let was = b.grounded
+    if !trodden { b.up = be.core.Vec3.ZERO }
+    let path = b.speed.scale(dt)
+    let from = b.feet
+    let cuts = be.core.max(be.core.ceil(path.length()/0.3),1.0).to_u64()
+    let held = trodden
+    for i in 0..cuts {
+        b.feet = b.feet.add(path.scale(1.0/cuts.to_f32()))
+        if settle_body(mut b,near) { held = true }
+        let .Some(h) = floor else { continue }
+        let land = land_by(b,h,from)
+        if b.feet.y >= land || b.feet.y <= land-UNDER_LAND { continue }
+        b.feet.y = land
+        if b.steep || (!b.grounded && b.speed.y > LAND_RISING) { continue }
+        held = true
+        if b.tilt.y > b.up.y { b.up = b.tilt }
+        if !b.grounded { b.speed.y = be.core.max(b.speed.y,0.0) }
+    }
+    if was && !held && !loose {
+        // Keep to stairs and downhill ground. Only a real drop is a fall.
+        let before = b
+        b.feet.y -= SNAP
+        held = settle_body(mut b,near)
+        if !held { b = before }
+    }
+    // With nothing far below there is no land to fall to: a level without any would lose the player. Stay up instead.
+    let nowhere = !held && !loose && !b.steep && b.speed.y <= 0.0 && !support(s,b,floor)
+    b.grounded = held || nowhere
+    if nowhere { b.speed.y = 0.0 }
+    if b.up.y < forest.rules.STEEP { b.up = UPRIGHT }
+}

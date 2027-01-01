@@ -1,0 +1,103 @@
+namespace forest.rules
+
+// Which clip moves what, and when, in the opening: the original's Animator controllers written out by time.
+
+/// What moves: the plane, what lies loose in the cabin, what the ground tears off, the front seats, and the player in the
+/// seat, on the floor and standing up.
+@derive(Copy, Eq)
+pub enum Mover { Plane, Loose, Torn, Front, Sitter, Crawler, Riser }
+
+pub const MOVERS:u64 = 7
+
+pub fn mover(i:u64) -> Mover { match i { 0 => .Plane, 1 => .Loose, 2 => .Torn, 3 => .Front, 4 => .Sitter, 5 => .Crawler, _ => .Riser } }
+
+@derive(Copy, Eq)
+pub enum Reel { Cruise, Plunge, Lie, Tumble, Burst, Sit, Read, Startle, Brace, Jolt, Slide, Thrown, Wait, Crawl, Still, Rise, Rattle, Fly }
+
+pub const REELS:u64 = 18
+
+pub fn reel(i:u64) -> Reel {
+    match i {
+        0 => .Cruise, 1 => .Plunge, 2 => .Lie, 3 => .Tumble, 4 => .Burst, 5 => .Sit, 6 => .Read, 7 => .Startle, 8 => .Brace,
+        9 => .Jolt, 10 => .Slide, 11 => .Thrown, 12 => .Wait, 13 => .Crawl, 14 => .Still, 15 => .Rise, 16 => .Rattle, _ => .Fly
+    }
+}
+
+pub fn reel_number(r:Reel) -> u64 {
+    match r {
+        .Cruise => 0, .Plunge => 1, .Lie => 2, .Tumble => 3, .Burst => 4, .Sit => 5, .Read => 6, .Startle => 7, .Brace => 8,
+        .Jolt => 9, .Slide => 10, .Thrown => 11, .Wait => 12, .Crawl => 13, .Still => 14, .Rise => 15, .Rattle => 16, .Fly => 17
+    }
+}
+
+/// A clip `at` seconds after it began. Some go round.
+@derive(Copy)
+pub struct Take { pub reel:Reel, pub at:f32, pub round:bool }
+
+/// `share` of the way from one clip to the next.
+@derive(Copy)
+pub struct Mix { pub was:Take, pub now:Take, pub share:f32 }
+
+@derive(Copy)
+struct Turn { from:f32, reel:Reel, round:bool, fade:f32 }
+
+// The last turn that has begun, mixed with the one before it.
+fn mix_turns(t:f32,turns:[Turn]) -> Mix {
+    let k:u64 = 0
+    for i in 0..turns.len() { if turns[i].from <= t { k = i } }
+    let now = Take { reel:turns[k].reel,at:be.core.max(t-turns[k].from,0.0),round:turns[k].round }
+    if k == 0 { return Mix { was:now,now,share:1.0 } }
+    let was = Take { reel:turns[k-1].reel,at:t-turns[k-1].from,round:turns[k-1].round }
+    Mix { was,now,share:if turns[k].fade <= 0.0 { 1.0 } else { be.core.saturate((t-turns[k].from)/turns[k].fade) } }
+}
+
+/// What a mover plays. Mixing takes a quarter of a second where the controller says so, and is a guess for the sitter's.
+pub fn mix_of(m:Mover,o:Opening) -> Mix {
+    // One count for the whole flight, in which the fall begins at 0.
+    let t:f32 = match o.act { .Seat => -1.0e6+o.at, .Book => o.at-READING, .Fall => o.at, .Taken | .Skipped | .Wake | .Over => FALLING }
+    let first:f32 = -2.0e6
+    match m {
+        .Plane => mix_turns(t,[Turn { from:first,reel:.Cruise,round:true,fade:0.0 },Turn { from:0.0,reel:.Plunge,round:false,fade:0.25 }]),
+        .Loose => mix_turns(t,[Turn { from:first,reel:.Lie,round:true,fade:0.0 },Turn { from:0.0,reel:.Tumble,round:false,fade:0.25 }]),
+        .Torn => mix_turns(t,[Turn { from:first,reel:.Lie,round:true,fade:0.0 },Turn { from:GROUND_BITS,reel:.Burst,round:false,fade:0.0 }]),
+        .Front => mix_turns(t,[Turn { from:first,reel:.Rattle,round:true,fade:0.0 },Turn { from:5.2,reel:.Fly,round:false,fade:0.25 }]),
+        // Each of the sitter's single clips is left at the share of its length that its state has.
+        .Sitter => mix_turns(t,[Turn { from:first,reel:.Sit,round:true,fade:0.0 },Turn { from:-READING,reel:.Read,round:false,fade:0.25 },
+            Turn { from:10.25-READING,reel:.Sit,round:true,fade:0.25 },Turn { from:0.0,reel:.Startle,round:false,fade:0.25 },
+            Turn { from:7.98,reel:.Brace,round:true,fade:0.25 },Turn { from:GROUND_HIT,reel:.Jolt,round:false,fade:0.1 },
+            Turn { from:GROUND_HIT+2.25,reel:.Slide,round:true,fade:0.25 },Turn { from:GROUND_STOP,reel:.Thrown,round:false,fade:0.1 }]),
+        .Crawler => mix_turns(if o.act == .Taken { o.at } else { 0.0 },[Turn { from:0.0,reel:.Wait,round:true,fade:0.0 },Turn { from:3.0,reel:.Crawl,round:false,fade:0.079 }]),
+        .Riser => mix_turns(if o.act == .Wake { o.at } else { 0.0 },[Turn { from:RISING,reel:.Still,round:false,fade:0.0 },Turn { from:RISING+LYING,reel:.Rise,round:false,fade:0.25 }])
+    }
+}
+
+/// A loop's own time.
+pub fn take_time(t:Take,long:f32) -> f32 {
+    if !t.round || long <= 0.0 { return be.core.min(t.at,long) }
+    t.at-be.core.floor(t.at/long)*long
+}
+
+test "every reel has its own number, and every mover a mix" {
+    for i in 0..REELS { assert reel_number(reel(i)) == i }
+    for i in 0..MOVERS { let m = mix_of(mover(i),new_opening()); assert m.share == 1.0 && m.now.at >= 0.0 }
+}
+
+test "the plane cruises until the fall, and mixes over a quarter of a second" {
+    let a = mix_of(.Plane,Opening { act:.Book,at:READING-0.1 })
+    assert a.now.reel == .Cruise && a.share == 1.0
+    let b = mix_of(.Plane,Opening { act:.Fall,at:0.125 })
+    assert b.was.reel == .Cruise && b.now.reel == .Plunge && be.core.abs(b.share-0.5) < 1.0e-5 && b.now.at == 0.125
+    assert mix_of(.Plane,Opening { act:.Fall,at:5.0 }).share == 1.0
+}
+
+test "the sitter reads, is startled, braces, is jolted and thrown" {
+    let all:[(Act,f32,Reel);8] = [(.Seat,50.0,.Sit),(.Book,2.0,.Read),(.Book,12.0,.Sit),(.Fall,3.0,.Startle),(.Fall,10.0,.Brace),(.Fall,17.5,.Jolt),(.Fall,20.0,.Slide),(.Fall,22.2,.Thrown)]
+    for (act,at,want) in all { assert mix_of(.Sitter,Opening { act,at }).now.reel == want }
+    assert be.core.abs(mix_of(.Sitter,Opening { act:.Book,at:2.0 }).now.at-2.0) < 1.0e-3
+}
+
+test "a loop goes round and a single clip stays at its end" {
+    assert be.core.abs(take_time(Take { reel:.Sit,at:7.0,round:true },3.0)-1.0) < 1.0e-5
+    assert take_time(Take { reel:.Rise,at:7.0,round:false },3.0) == 3.0
+    assert take_time(mix_of(.Riser,Opening { act:.Wake,at:0.0 }).now,3.0) == 0.0
+}

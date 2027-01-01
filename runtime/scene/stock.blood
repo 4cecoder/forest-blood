@@ -1,0 +1,58 @@
+namespace forest.host
+
+// Unity's own plane and cube, which its archives only name by number. The screens in the seats are such planes.
+
+const STOCK_PLANE:str = "10209"
+const STOCK_CUBE:str = "10202"
+
+fn face_of(mut g:forest.unity.Geometry,middle:be.core.Vec3,right:be.core.Vec3,up:be.core.Vec3,out:be.core.Vec3,uv:[[f64;2];4]) {
+    let first = g.positions.len()
+    for (k,(x,y)) in [(0u64,(-1.0f32,-1.0f32)),(1u64,(1.0f32,-1.0f32)),(2u64,(-1.0f32,1.0f32)),(3u64,(1.0f32,1.0f32))] {
+        let p = middle.add(right.scale(x)).add(up.scale(y))
+        g.positions.push([p.x.to_f64(),p.y.to_f64(),p.z.to_f64()])
+        g.normals.push([out.x.to_f64(),out.y.to_f64(),out.z.to_f64()])
+        g.uv0.push([uv[k][0],uv[k][1]])
+    }
+    // Clockwise from outside, as Unity has its faces.
+    let turned = right.cross(up).dot(out) > 0.0
+    for k in (if turned { [0u64,1u64,2u64,2u64,1u64,3u64] } else { [0u64,2u64,1u64,2u64,3u64,1u64] }) { g.indices.push(first+k) }
+}
+
+/// The shape with this number, if it is one of the two.
+fn stock_shape(path:str) -> Option<forest.unity.Geometry> {
+    let g = forest.unity.Geometry { positions:[],normals:[],colors:[],uv0:[],uv1:[],uv2:[],uv3:[],tangents:[],indices:[],sections:[] }
+    let (x,y,z) = (be.core.Vec3.new(1.0,0.0,0.0),be.core.Vec3.new(0.0,1.0,0.0),be.core.Vec3.new(0.0,0.0,1.0))
+    let square:[[f64;2];4] = [[0.0,0.0],[1.0,0.0],[0.0,1.0],[1.0,1.0]]
+    // Ten metres wide. Its picture starts at the far right corner.
+    if path == STOCK_PLANE { face_of(mut g,be.core.Vec3.ZERO,x.scale(5.0),z.scale(5.0),y,[[1.0,1.0],[0.0,1.0],[1.0,0.0],[0.0,0.0]]) }
+    else if path == STOCK_CUBE {
+        for (out,right,up) in [(x,y,z),(y,z,x),(z,x,y)] { for side in [-0.5f32,0.5f32] { face_of(mut g,out.scale(side),right.scale(0.5),up.scale(0.5),out.scale(side*2.0),square) } }
+    } else { return .None }
+    g.sections.push(forest.unity.Section { first:0,count:g.indices.len(),topology:0 })
+    .Some(g)
+}
+
+fn add_stock(s:Stock,mut w:Work,g:forest.unity.Geometry,refs:[forest.unity.Link]) -> i32 {
+    if refs.is_empty() { return -1 }
+    let .Some(skin) = cover(s,mut w,0,refs[0]) else { return -1 }
+    level_tints(mut w.out)
+    let base = w.out.corners.len()/SHAPE
+    for k in 0..g.positions.len() { add_corner(mut w.out,g,k,be.core.Float4x4.IDENTITY,be.core.Float4x4.IDENTITY,1.0) }
+    let first = w.out.faces.len()
+    for i in g.indices { w.out.faces.push(i.to_u32()) }
+    w.out.models.push(Model { base,parts:[Part { first,count:g.indices.len(),cover:skin }],reach:7.1,low:-0.5,high:0.5,wide:5.0,card:false })
+    (w.out.models.len()-1).to_u32().cast_signed()
+}
+
+test "the plane faces up and the cube outwards" {
+    let .Some(p) = stock_shape("10209") else { assert false; return }
+    assert p.positions.len() == 4 && p.indices.len() == 6 && stock_shape("7").is_none()
+    for path in [STOCK_PLANE,STOCK_CUBE] {
+        let .Some(g) = stock_shape(path) else { assert false; return }
+        for t in 0..g.indices.len()/3 {
+            let (a,b,c) = (xyz(g.positions[g.indices[t*3]]),xyz(g.positions[g.indices[t*3+1]]),xyz(g.positions[g.indices[t*3+2]]))
+            // Unity's hand: clockwise seen from where the normal points.
+            assert b.sub(a).cross(c.sub(a)).dot(xyz(g.normals[g.indices[t*3]])) > 0.0
+        }
+    }
+}

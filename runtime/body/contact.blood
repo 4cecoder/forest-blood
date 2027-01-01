@@ -1,0 +1,150 @@
+namespace forest.host
+
+// What the player's capsule meets: the solid things near it, and the way out of each.
+
+/// The player's capsule: its collider's radius, and its height upright and crouched.
+const BODY_RADIUS:f32 = 0.66
+const BODY_TALL:f32 = 4.7
+const BODY_LOW:f32 = 3.0
+
+/// Solid things near the player, gathered once a step.
+struct Nearby { faces:Vec<[be.core.Vec3;3]> = [], boxes:Vec<SolidBox> = [], spheres:Vec<SolidSphere> = [], capsules:Vec<SolidCapsule> = [] }
+
+@derive(Copy)
+struct Push { away:be.core.Vec3, depth:f32 }
+
+fn support(s:Session,b:Body,floor:Option<f32>) -> bool {
+    if floor is .Some(h) && b.feet.y > h-UNDER_LAND { return true }
+    let from = b.feet.add(be.core.Vec3.new(0.0,BODY_RADIUS,0.0))
+    let to = from.sub(be.core.Vec3.new(0.0,100.0,0.0))
+    sweep_meshes(s.g,from,move_camera(s.solids,from,to)) != to
+}
+
+// Push the capsule out of everything it overlaps. True when something holds it up.
+fn settle_body(mut b:Body,near:Nearby) -> bool {
+    let held = false
+    let tall = BODY_TALL+(BODY_LOW-BODY_TALL)*forest.rules.crouch_size(b.crouch)
+    for round in 0..4 {
+        let calm = true
+        // Enough balls up the body that nothing slips between two of them.
+        let balls = be.core.ceil((tall-2.0*BODY_RADIUS)/BODY_RADIUS).to_u64()
+        for k in 0..balls+1 {
+            let up = BODY_RADIUS+(tall-2.0*BODY_RADIUS)*k.to_f32()/balls.to_f32()
+            loop (tries:u64 = 0) {
+                if tries == 4 { break }
+                let .Some(p) = deepest(near,b.feet.add(be.core.Vec3.new(0.0,up,0.0))) else { break }
+                if yield_to(mut b,p) { held = true }
+                // Something to climb out of the water on: the original wants it less than half a unit over the middle.
+                if p.away.y > 0.0 && up < forest.rules.BODY_MIDDLE+0.5 { b.bank = BANK_LASTS }
+                calm = false
+                continue(tries+1)
+            }
+        }
+        if calm { break }
+    }
+    held
+}
+
+// Ground that can be stood on lifts straight up, so that nobody creeps down a slope. Anything steeper pushes along its
+// own normal and takes away only the speed against it: that is the slide.
+fn yield_to(mut b:Body,p:Push) -> bool {
+    if p.away.y >= forest.rules.STEEP {
+        b.feet.y += p.depth/p.away.y
+        // Something met on the way up isn't ground.
+        if !b.grounded && b.speed.y > LAND_RISING { return false }
+        if p.away.y > b.up.y { b.up = p.away }
+        if !b.grounded { b.speed.y = 0.0 }
+        return true
+    }
+    b.feet = b.feet.add(p.away.scale(p.depth))
+    let against = b.speed.dot(p.away)
+    if against < 0.0 { b.speed = b.speed.sub(p.away.scale(against)) }
+    false
+}
+
+fn room(near:Nearby,feet:be.core.Vec3) -> bool {
+    for k in 0..5 {
+        let up = BODY_LOW-BODY_RADIUS+(BODY_TALL-BODY_LOW)*(k+1).to_f32()/5.0
+        if deepest(near,feet.add(be.core.Vec3.new(0.0,up,0.0))).is_some() { return false }
+    }
+    true
+}
+
+// How a ball must move to clear the thing that it is furthest into.
+fn deepest(near:Nearby,c:be.core.Vec3) -> Option<Push> {
+    let best = Push { away:be.core.Vec3.ZERO,depth:0.00001 }
+    for f in near.faces { worse(mut best,c.sub(closest_on(f[0],f[1],f[2],c)),BODY_RADIUS) }
+    for x in near.spheres { worse(mut best,c.sub(x.center),x.radius-CAMERA_RADIUS+BODY_RADIUS) }
+    for x in near.capsules {
+        let v = c.sub(x.center)
+        let t = be.core.clamp(v.dot(x.axis),-x.half,x.half)
+        worse(mut best,v.sub(x.axis.scale(t)),x.radius-CAMERA_RADIUS+BODY_RADIUS)
+    }
+    for x in near.boxes {
+        let half = x.half.sub(be.core.Vec3.splat(CAMERA_RADIUS))
+        let p = x.planes.mul_vec(c.sub(x.center))
+        let q = p.min(half).max(half.scale(-1.0))
+        if p != q {
+            let d = p.sub(q)
+            worse(mut best,x.planes.x.scale(d.x).add(x.planes.y.scale(d.y)).add(x.planes.z.scale(d.z)),BODY_RADIUS)
+            continue
+        }
+        // The middle is inside: out through the nearest face.
+        let gaps:[f32;3] = [half.x-be.core.abs(p.x),half.y-be.core.abs(p.y),half.z-be.core.abs(p.z)]
+        let k:u64 = if gaps[0] <= gaps[1] && gaps[0] <= gaps[2] { 0 } else if gaps[1] <= gaps[2] { 1 } else { 2 }
+        let (axis,at) = if k == 0 { (x.planes.x,p.x) } else if k == 1 { (x.planes.y,p.y) } else { (x.planes.z,p.z) }
+        if gaps[k]+BODY_RADIUS > best.depth { best = Push { away:axis.scale(if at < 0.0 { -1.0 } else { 1.0 }),depth:gaps[k]+BODY_RADIUS } }
+    }
+    if best.away == be.core.Vec3.ZERO { .None } else { .Some(best) }
+}
+
+priv fn worse(mut best:Push,v:be.core.Vec3,reach:f32) {
+    let far = v.length()
+    if reach-far > best.depth && far > 0.000001 { best = Push { away:v.scale(1.0/far),depth:reach-far } }
+}
+
+// Closest point of a triangle: Ericson, Real-Time Collision Detection, 5.1.5.
+fn closest_on(a:be.core.Vec3,b:be.core.Vec3,c:be.core.Vec3,p:be.core.Vec3) -> be.core.Vec3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return b }
+    let vc = d1*d4-d3*d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 != d3 { return a.add(ab.scale(d1/(d1-d3))) }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return c }
+    let vb = d5*d2-d1*d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 != d6 { return a.add(ac.scale(d2/(d2-d6))) }
+    let va = d3*d6-d5*d4
+    if va <= 0.0 && d4 >= d3 && d5 >= d6 && (d4-d3)+(d5-d6) > 0.0 { return b.add(c.sub(b).scale((d4-d3)/((d4-d3)+(d5-d6)))) }
+    let sum = va+vb+vc
+    if sum <= 0.0 { return a }
+    a.add(ab.scale(vb/sum)).add(ac.scale(vc/sum))
+}
+
+fn gather(s:Session,feet:be.core.Vec3,reach:f32) -> Nearby {
+    let out = Nearby {}
+    let side = BODY_RADIUS+reach
+    let lo = feet.sub(be.core.Vec3.splat(side))
+    let hi = feet.add(be.core.Vec3.new(side,BODY_TALL+side,side))
+    let mid = lo.add(hi).scale(0.5)
+    let wide = hi.sub(lo).length()*0.5
+    for code in near_codes(s,mid,wide) {
+        let i = (code & 0x3fffffff).to_u64()
+        match code >> 30 {
+            0 => { faces_in(s.g.shapes[s.g.surfaces[i].mesh],s.g.surfaces[i].matrix,lo,hi,mut out.faces) }
+            1 => { out.boxes.push(s.solids.boxes[i]) }
+            2 => { out.spheres.push(s.solids.spheres[i]) }
+            _ => { out.capsules.push(s.solids.capsules[i]) }
+        }
+    }
+    out
+}

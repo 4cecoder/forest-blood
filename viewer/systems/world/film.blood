@@ -19,14 +19,17 @@ fn develop(mut c:Card,seconds:f32,mut t:be.raster.Target) needs { Gl } {
     if c.open <= 0.0 { c.open = goal } else { c.open += (goal-c.open)*(1.0-be.core.exp(-gone)) }
     c.settled = be.core.abs(c.open-goal) < goal*0.02
     Gl.use_program(c.film.id)
-    let open:[f32;4] = [c.open,c.look_side.to_f32(),seconds,0.0]
+    let l = c.looks
+    let open:[f32;4] = [c.open,if l.table { c.look_side.to_f32() } else { 0.0 },seconds,0.0]
     Gl.set_four(c.film_open,1,open)
+    Gl.set_four(c.film_tune,1,[if l.bend { 1.0 } else { 0.0 },if l.glare { 1.0 } else { 0.0 },if l.grain { 1.0 } else { 0.0 },0.0])
     if c.out.look >= 0 { show_picture(1,c.pictures[c.out.look.cast_unsigned()]) }
     // These take the picture as it lies, so the card's rows run on as they are.
     Gl.clip(0x8ca1,0x935f)
     Gl.bind_target(TARGET,c.end_targets[0])
     Gl.draw(TRIANGLES,0,3)
     Gl.use_program(c.smooth.id)
+    Gl.set_int(c.smooth_on,if l.edges { 1 } else { 0 })
     show_picture(0,c.ends[0])
     Gl.bind_target(TARGET,c.end_targets[1])
     Gl.draw(TRIANGLES,0,3)

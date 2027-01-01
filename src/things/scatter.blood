@@ -1,0 +1,81 @@
+namespace forest.unity
+
+// Zones that scatter prefabs about (GreebleZone), and what a suitcase may hold (SuitCase): the fields as they are saved.
+
+/// One prefab of a zone, and about which axes it is turned at random.
+pub struct Scattered { pub prefab:Link, pub chance:u64, pub turns:[bool;3] }
+
+pub struct Scatter { pub owner:Link, pub enabled:bool, pub least:u64, pub most:u64, pub radius:f64, pub far:f64, pub seed:u64, pub kinds:Vec<Scattered> }
+
+fn object_cursor(b:[u8],entry:Entry) -> Cursor fails { std.Malformed } {
+    check_range(entry.offset,entry.size,b.len())?
+    if entry.class_id != 114 { fail std.Malformed { at:entry.offset } }
+    Cursor { pos:entry.offset,end:entry.offset+entry.size,be:false }
+}
+
+pub fn scatter(b:[u8],entry:Entry) -> Scatter fails { std.Malformed } {
+    let c = object_cursor(b,entry)?
+    read_scatter(b,mut c)?
+}
+
+fn read_scatter(b:[u8],mut c:Cursor) -> Scatter fails { std.Malformed } {
+    let out = Scatter { owner:link(b,mut c)?,enabled:flag(b,mut c)?,least:0,most:0,radius:0.0,far:0.0,seed:0,kinds:[] }
+    advance(mut c,12)?
+    aligned_text(b,mut c)?
+    out.least = counted(b,mut c,10000)?
+    out.most = counted(b,mut c,10000)?
+    advance(mut c,12)? // what changes the count, the shape and which way things drop
+    out.radius = vector(b,mut c,1)?[0]
+    advance(mut c,12)?
+    out.far = vector(b,mut c,1)?[0]
+    out.seed = number(b,mut c,4)?
+    advance(mut c,12)?
+    for _ in 0..counted(b,mut c,256)? {
+        let prefab = link(b,mut c)?
+        let chance = counted(b,mut c,100000)?
+        advance(mut c,20)?
+        advance(mut c,counted(b,mut c,64)?*4)?
+        advance(mut c,8)?
+        out.kinds.push(Scattered { prefab,chance,turns:[flag(b,mut c)?,flag(b,mut c)?,flag(b,mut c)?] })
+        advance(mut c,4)?
+    }
+    if c.pos != c.end { fail std.Malformed { at:c.pos } }
+    out
+}
+
+/// A suitcase: the Transform-bearing objects of its lid and its inside, and the prefabs one of which it may hold.
+pub struct Case { pub owner:Link, pub lid:Link, pub lots:Vec<Link>, pub inside:Link }
+
+pub fn case_of(b:[u8],entry:Entry) -> Case fails { std.Malformed } {
+    let c = object_cursor(b,entry)?
+    read_case(b,mut c)?
+}
+
+fn read_case(b:[u8],mut c:Cursor) -> Case fails { std.Malformed } {
+    let owner = link(b,mut c)?
+    advance(mut c,16)?
+    aligned_text(b,mut c)?
+    let out = Case { owner,lid:link(b,mut c)?,lots:[],inside:Link { file:0,path:"0" } }
+    advance(mut c,12)?
+    for _ in 0..counted(b,mut c,64)? { out.lots.push(link(b,mut c)?) }
+    out.inside = link(b,mut c)?
+    out
+}
+
+priv fn put_words(mut b:Vec<u8>,list:[u32]) { for w in list { for k in 0..4u32 { b.push(((w >> (k*8)) & 255).to_u8()) } } }
+
+test "a zone's numbers and prefabs come out in order, and a cut one is refused" {
+    let b:Vec<u8> = []
+    put_words(mut b,[0,77,0,1,1,500,0,0, 8,9,1,0,0,0x41c9999a,0,0,0,0x42a00000,49242,0,0,1, 1, 3,5210,0,49,0,0,0,7,9,2,4,5, 1,1,0,1,0,1])
+    let z = read_scatter(b,mut Cursor { pos:0,end:b.len(),be:false })?
+    assert z.owner.path == "77" && z.enabled && z.least == 8 && z.most == 9 && z.seed == 49242 && z.far == 80.0 && z.radius > 25.19 && z.radius < 25.21
+    assert z.kinds.len() == 1 && z.kinds[0].prefab.file == 3 && z.kinds[0].prefab.path == "5210" && z.kinds[0].chance == 49 && z.kinds[0].turns == [false,true,false]
+    assert (try read_scatter(b,mut Cursor { pos:0,end:b.len()-4,be:false })).is_err()
+}
+
+test "a case lists its lid, what it may hold and its inside" {
+    let b:Vec<u8> = []
+    put_words(mut b,[0,5,0,1,1,500,0,0, 0,68,0, 0,70,0, 2, 0,39,0, 1,10080,0, 0,48,0])
+    let k = read_case(b,mut Cursor { pos:0,end:b.len(),be:false })?
+    assert k.owner.path == "5" && k.lid.path == "68" && k.lots.len() == 2 && k.lots[1].file == 1 && k.inside.path == "48"
+}
