@@ -150,3 +150,22 @@ test "older settings keep what was chosen and get the new looks; a look out of r
     let back = read_settings_text(std.json.encode(s))
     assert back.looks.far == 2 && !back.looks.grain && back.fov == 90
 }
+
+test "a literal first version slot restores the old world position without site and time" {
+    // Keep this independent of today's encoders so a format change cannot update both sides.
+    let text = r#"{"version":1,"mode":"NORMAL","level":2,"saved":1700000000,"checkpoint":"{\"version\":1,\"level\":2,\"scene\":123,\"focus\":4,\"x\":77.5,\"y\":18,\"z\":-3,\"yaw\":1.25,\"pitch\":0.1,\"step\":1,\"near\":0.05,\"vx\":0,\"vy\":0,\"vz\":0,\"grounded\":false,\"falling\":false,\"preview\":false,\"collisions\":true,\"hits\":3,\"tick\":12,\"fired\":[],\"held\":[]}"}"#
+    let .Some(saved) = read_slot_text(text) else { assert false; return }
+    assert saved.site == 0 && saved.time == FIRST_TIME && saved.saved == 1700000000
+    let s = gallery_fixture()
+    s.level = saved.level
+    s.g.items = []
+    restore_session(mut s,saved.checkpoint)?
+    assert s.selected == 0 && s.eye.pos.x == 77.5 && s.eye.pos.z == -3.0
+    assert s.eye.yaw == 1.25 && s.hits == 3 && s.events.tick == 12
+    let current = save_session(s)
+    let again = gallery_fixture()
+    again.level = 2
+    again.g.items = []
+    restore_session(mut again,current)?
+    assert save_session(again) == current
+}
