@@ -47,6 +47,11 @@ fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentInd
         if !one.enabled { continue }
         let .Some(k) = follow(s,from,one.script) else { continue }
         let name = names.lookup("$k/${one.script.path}") ?? ""
+        // The setup component identifies the active wreck body. A disabled detail mesh shares its location.
+        if !story && root.is_some() && name == "deadStewardessSetup" {
+            if w.placed.contains("$from/${one.owner.path}") { w.out.figures.report.attendant = true }
+            continue
+        }
         if if story { name != "StoryPickUp" && name != "DrawingPickUp" } else { name != "PickUp" && name != "EdiblePickUp" } { continue }
         let .Some(i) = c.owners.lookup(one.owner.path) else { continue }
         if !c.live[i] { continue }
