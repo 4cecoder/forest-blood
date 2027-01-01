@@ -139,7 +139,7 @@ fn play_on(mut ui:Ui,data:str,move from:Standing) -> Standing needs { Display,Gl
     }
 }
 
-fn title_with_music(mut ui:Ui,data:str) -> Start needs { Display,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+fn title_with_music(mut ui:Ui,data:str) -> Start needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     title_noises(mut ui,true)
     let next = run_title(mut ui,data)
     title_noises(mut ui,false)

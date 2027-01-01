@@ -52,6 +52,19 @@ Use `python3 tests/smoke_budgets.py` to test the gates without graphics or a loc
 Use `tools/play leaks` separately to measure growth across repeated interactions. Staying below
 a peak memory limit does not establish that memory is released.
 
+For #29, run both commands against the same release build.
+
+```sh
+tools/play leaks screens sizes walking
+tools/play leaks --double screens sizes walking
+```
+
+The second run doubles the rounds to 16, 16 and 14. The thresholds stay at 2, 1 and 2 MiB per
+round respectively. Both runs exclude only the first round from the growth estimate. Compare
+the process and graphics memory arrays separately. The mixer still decodes sounds when muted.
+Its recent PCM pages share an 8 MiB cache, so initial playback may increase resident memory.
+The title redraw releases free allocator pages after the background worker returns.
+
 ## Everything it can do
 
 ```text
@@ -60,7 +73,7 @@ Play and test Forest Blood without a desktop. Made for AI agents and scripts: ev
   tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
   tools/play smoke              play the standard scenarios side by side and check them
   tools/play check              types, lint, unit tests and the build, side by side
-  tools/play leaks [NAME...]    do the same things over and over, and fail if memory grows, on the computer or the card
+  tools/play leaks [--double] [NAME...]   repeat actions and fail on excess CPU or GPU memory growth
   tools/play all                check, then smoke
   tools/play doctor             will the game run on this screen? What is wrong and how to mend it; shows no window
   tools/play view X Y Z YAW PITCH [FILE.png]   a picture of the world from there on the real graphics card. Y below 0 is

@@ -61,5 +61,23 @@ class Budgets(unittest.TestCase):
         self.assertEqual(game.frame_stats(), {"frame_ms": 15, "frames": 2})
 
 
+class LeakRounds(unittest.TestCase):
+    def test_double_preserves_memory_limit(self):
+        leaks = play["leaks"]
+        def rising(steps, options):
+            samples = [{"memory": {"own": 100 + 3 * i, "card": None}}
+                       for i in range(steps.count("mem"))]
+            return {"ok": True, "steps": samples}
+
+        with patch.dict(leaks.__globals__, play=rising):
+            for double in (False, True):
+                report = leaks({"out": "/tmp", "double": double}, ["walking"])
+                walk = report["runs"]["walking"]
+                self.assertEqual(len(walk["own"]), 14 if double else 7)
+                self.assertEqual(walk["may_add_mb"], 2)
+                self.assertFalse(report["ok"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
