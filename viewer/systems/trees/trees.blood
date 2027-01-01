@@ -19,7 +19,7 @@ struct Trees {
     begun:Vec<Begun> = [], falling:Vec<Falling> = [], lying:Vec<Lying> = [], bits:Vec<Bit> = [],
     /// Trees that are down and bushes that are gone, by their stems; and what bushes have lost that still stand.
     felled:Vec<u64> = [], cut:Vec<u64> = [], worn:Map<u64,f32> = Map.new<u64,f32>(),
-    shoulder:forest.rules.Shoulder = forest.rules.Shoulder {},
+    shoulder:forest.rules.Shoulder = forest.rules.Shoulder {}, drop_blocked_until:f64 = 0.0,
     /// Which of `lying` is in reach.
     focus:Option<u64> = .None,
     /// Places among the world's things that nothing uses.
@@ -143,11 +143,12 @@ fn take_bush(mut ui:Ui,mut g:Game,stem:u64) {
 
 fn step_felling(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     if ui.cards.is_empty() { return false }
+    let blocked = g.trees.clock < g.trees.drop_blocked_until
     g.trees.clock += dt.to_f64()
     let moved = step_falling(mut ui,mut g,dt)
     moved = step_lying(mut ui,mut g,dt) || moved
     moved = step_bits(mut ui,mut g,dt) || moved
-    step_carrying(mut ui,mut g) || moved
+    step_carrying(mut ui,mut g) || moved || (blocked && g.trees.clock >= g.trees.drop_blocked_until)
 }
 
 // The nearest tree and bush that stand, for whoever plays by script: where the blow has to go, and the stem.

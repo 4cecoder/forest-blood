@@ -114,7 +114,11 @@ fn put_log_down(mut ui:Ui,mut g:Game) {
     let log = forest.rules.Dropped { at,along,half:k.half,thick:k.thick }
     let others:Vec<forest.rules.Dropped> = []
     for l in g.trees.lying { if l.kind == kind { others.push(l.drop) } }
-    let .Some(place) = forest.rules.log_space(log,ahead,others) else { return }
+    let .Some(place) = forest.rules.log_space(log,ahead,others) else {
+        g.trees.drop_blocked_until = g.trees.clock+1.5
+        return
+    }
+    g.trees.drop_blocked_until = 0.0
     if !shoulder_less(ui,mut g) { return }
     lay_drop(mut ui,mut g,kind,place,along,false)
     play_cue(mut ui,.Drop)
@@ -147,7 +151,8 @@ fn draw_trees(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
     }
     ui.mat = .Some(mat)
     if ui.set.hud && g.trees.shoulder.logs > 0 {
-        let label = log_hint(g.trees.shoulder.logs,ui.set.keys[ACT_DROP])
+        let label = if g.trees.clock < g.trees.drop_blocked_until { "NO ROOM     MOVE TO DROP" }
+            else { log_hint(g.trees.shoulder.logs,ui.set.keys[ACT_DROP]) }
         hint(mut ui,label,MARKS_UP-72.0,WHITE)
     }
 }
