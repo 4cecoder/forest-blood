@@ -37,7 +37,7 @@ fn dress_window(move s:ViewWindow,data:str,home:str) -> Option<Ui> needs { Displ
         return .None
     }
     take_hand(mut s,data)
-    .Some(Ui { s,look,hud:open_hud(data),home:home.clone(),set:forest.host.read_settings(home),t:be.raster.Target.new(1280,720,1),trace:(std.os.env("FOREST_TRACE") ?? "") != "" })
+    .Some(Ui { s,look,hud:open_hud(data),home:home.clone(),set:forest.host.read_settings(home),t:be.raster.Target.new(1280,720,1),preview_figure:(std.os.env("FOREST_FIGURE_PREVIEW") ?? "") == "1",trace:(std.os.env("FOREST_TRACE") ?? "") != "" })
 }
 
 pub fn main() -> u8 fails { std.Malformed,std.sys.IoError,forest.host.NoVisibleGeometry, std.Overflow } {

@@ -19,7 +19,7 @@ struct FigureVert { at:be.core.Vec3, bone:u32 }
 
 struct FigureCard {
     shade:Shade, array:u32, buffer:u32,
-    verts:Vec<FigureVert>, faces:Vec<u32>, made:Made = Made {},
+    verts:Vec<FigureVert>, faces:Vec<u32>, anchor:Option<be.core.Vec3> = .None,
 }
 
 fn add_box(mut verts:Vec<FigureVert>, mut faces:Vec<u32>, cx:f32, cy:f32, cz:f32, hx:f32, hy:f32, hz:f32, bone:u32) {
@@ -34,19 +34,14 @@ fn add_box(mut verts:Vec<FigureVert>, mut faces:Vec<u32>, cx:f32, cy:f32, cz:f32
     }
 }
 
-/// Local transforms of the rig at rest: root, torso, arms, legs.
-fn figure_bind() -> Vec<be.core.Float4x4> {
-    let one = be.core.Vec3 { x:1.0, y:1.0, z:1.0 }
-    let root = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:0.95, z:0.0 }, be.core.Quat.IDENTITY, one)
-    let torso = be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.0, y:0.45, z:0.0 }, be.core.Quat.IDENTITY, one)
-    [root, be.core.Float4x4.mul(root, torso),
-     be.core.Float4x4.mul(be.core.Float4x4.mul(root, torso), be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.28, y:0.4, z:0.0 }, be.core.Quat.IDENTITY, one)),
-     be.core.Float4x4.mul(be.core.Float4x4.mul(root, torso), be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.28, y:0.4, z:0.0 }, be.core.Quat.IDENTITY, one)),
-     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.12, y:-0.05, z:0.0 }, be.core.Quat.IDENTITY, one)),
-     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.12, y:-0.05, z:0.0 }, be.core.Quat.IDENTITY, one))]
+/// A preview stays where it first appeared, including in both shadow maps.
+fn preview_anchor(enabled:bool,previous:Option<be.core.Vec3>,s:Sight) -> Option<be.core.Vec3> {
+    if !enabled { return .None }
+    if previous is .Some(_) { return previous }
+    .Some(be.core.Vec3.new(s.eye.x+s.ahead.x*2.5,s.eye.y-1.8,s.eye.z+s.ahead.z*2.5))
 }
 
-fn figure_rot(a:f32) -> be.core.Quat { be.core.Quat.new(be.core.sin(a/2.0)*0.7071068, 0.0, 0.0, be.core.cos(a/2.0)*0.7071068) }
+fn figure_rot(a:f32) -> be.core.Quat { be.core.Quat.new(be.core.sin(a/2.0), 0.0, 0.0, be.core.cos(a/2.0)) }
 
 /// Current world transforms for a walk cycle at `seconds`: legs and arms swing against each other.
 fn figure_pose(seconds:f32) -> Vec<be.core.Float4x4> {
@@ -58,16 +53,18 @@ fn figure_pose(seconds:f32) -> Vec<be.core.Float4x4> {
     [root, torso,
      be.core.Float4x4.mul(torso, be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.28, y:0.4, z:0.0 }, figure_rot(swing), one)),
      be.core.Float4x4.mul(torso, be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.28, y:0.4, z:0.0 }, figure_rot(-swing), one)),
-     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.12, y:-0.05, z:0.0 }, figure_rot(swing), one)),
-     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.12, y:-0.05, z:0.0 }, figure_rot(-swing), one))]
+     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:-0.12, y:-0.05, z:0.0 }, figure_rot(-swing), one)),
+     be.core.Float4x4.mul(root, be.core.Float4x4.trs_quat(be.core.Vec3 { x:0.12, y:-0.05, z:0.0 }, figure_rot(swing), one))]
 }
 
-fn make_figure_card(mut made:Made, mut out:forest.host.Outdoors) -> Option<FigureCard> needs { Gl,std.sys.Stdio } {
+fn make_figure_card(mut made:Made) -> Option<FigureCard> needs { Gl,std.sys.Stdio } {
     let .Some(shade) = noted_shade(mut made, FIGURE_VERTEX, FIGURE_PIXEL) else { return .None }
     let b:[u32;1] = [0]
     Gl.buffers(1, mut b)
+    note(mut made.buffers,b)
     let a:[u32;1] = [0]
     Gl.arrays(1, mut a)
+    note(mut made.arrays,a)
     Gl.bind_array(a[0])
     Gl.bind_buffer(ARRAY, b[0])
     Gl.enable_input(0)
@@ -78,27 +75,22 @@ fn make_figure_card(mut made:Made, mut out:forest.host.Outdoors) -> Option<Figur
     add_box(mut verts, mut faces, 0.0, 0.18, 0.0, 0.18, 0.28, 0.12, 1)
     add_box(mut verts, mut faces, 0.0, -0.18, 0.0, 0.06, 0.2, 0.06, 2)
     add_box(mut verts, mut faces, 0.0, -0.18, 0.0, 0.06, 0.2, 0.06, 3)
-    add_box(mut verts, mut faces, 0.0, -0.25, 0.0, 0.09, 0.25, 0.09, 4)
-    add_box(mut verts, mut faces, 0.0, -0.25, 0.0, 0.09, 0.25, 0.09, 5)
+    add_box(mut verts, mut faces, 0.0, -0.45, 0.0, 0.09, 0.45, 0.09, 4)
+    add_box(mut verts, mut faces, 0.0, -0.45, 0.0, 0.09, 0.45, 0.09, 5)
     .Some(FigureCard { shade, array:a[0], buffer:b[0], verts, faces })
 }
 
 /// Called for each shadow map (`s.half` above 0) and then for the picture, with the frame's 20 x 4 numbers.
-fn show_figures(mut c:Card, s:Sight, frame:[f32;80]) needs { Gl } {
-    if c.figures.verts.is_empty() { return }
-    let bind = figure_bind()
-    let bind_arr = Vec.with_capacity<[f32;16]>(bind.len())
-    for m in bind {
-        bind_arr.push([m.c0.x, m.c0.y, m.c0.z, m.c0.w, m.c1.x, m.c1.y, m.c1.z, m.c1.w, m.c2.x, m.c2.y, m.c2.z, m.c2.w, m.c3.x, m.c3.y, m.c3.z, m.c3.w])
-    }
-    let palette = forest.unity.bone_palette(figure_pose(frame[3]), bind_arr)
-    let base = be.core.Vec3 { x:s.eye.x + s.ahead.x*2.5, y:s.eye.y - 1.3, z:s.eye.z + s.ahead.z*2.5 }
+fn show_figures(mut c:Card, frame:[f32;80]) needs { Gl } {
+    let .Some(base) = c.figures.anchor else { return }
+    // Preview vertices are already local to their bones. Inverse bind matrices
+    // apply to model-space mesh vertices only.
+    let pose = figure_pose(frame[3])
     let positions = Vec.with_capacity<f32>(c.figures.faces.len()*3)
     for i in 0..c.figures.faces.len() {
         let v = c.figures.verts[c.figures.faces[i].to_u64()]
-        let inf = forest.unity.Influence { weights:[1.0,0.0,0.0,0.0], bones:[v.bone,0,0,0] }
-        let d = forest.unity.deform_point(palette, inf, v.at).add(base)
-        positions.push(d.x); positions.push(d.y); positions.push(d.z)
+        let d = pose[v.bone.to_u64()].mul_vec(be.core.Float4 { x:v.at.x,y:v.at.y,z:v.at.z,w:1.0 })
+        positions.push(d.x+base.x); positions.push(d.y+base.y); positions.push(d.z+base.z)
     }
     Gl.bind_array(c.figures.array)
     Gl.bind_buffer(ARRAY, c.figures.buffer)
@@ -107,4 +99,22 @@ fn show_figures(mut c:Card, s:Sight, frame:[f32;80]) needs { Gl } {
     Gl.set_four(c.figures.shade.frame, 20, frame)
     Gl.draw(TRIANGLES, 0, (positions.len()/3).to_i32())
     c.calls += 1
+}
+
+test "the figure preview is opt-in and remains in one world position" {
+    let first = sight(be.core.Vec3.ZERO,0.0,0.0,65.0,1.0)
+    let next = sight(be.core.Vec3.new(9.0,0.0,5.0),1.0,0.0,65.0,1.0)
+    assert preview_anchor(false,.None,first).is_none()
+    let .Some(a) = preview_anchor(true,.None,first) else { assert false; return }
+    let .Some(b) = preview_anchor(true,.Some(a),next) else { assert false; return }
+    assert b.sub(a).length() < 0.001
+    assert preview_anchor(false,.Some(a),next).is_none()
+}
+
+test "walking preserves the length of a rotated limb" {
+    let q = figure_rot(0.5)
+    let m = be.core.Float4x4.trs_quat(be.core.Vec3.ZERO,q,be.core.Vec3.splat(1.0))
+    let v = m.mul_vec(be.core.Float4 { x:0.0,y:1.0,z:0.0,w:0.0 })
+    assert be.core.abs(v.z-be.core.sin(0.5)) < 0.001
+    assert be.core.abs(v.y-be.core.cos(0.5)) < 0.001
 }
