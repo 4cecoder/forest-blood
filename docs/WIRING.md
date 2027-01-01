@@ -111,3 +111,14 @@ into `LEAKS` too.
 - A missing entry in `needs { ... }`: list every service that the functions you call list.
 - A closure that captures can only be passed straight into a call, not kept in a name.
 - A changed field in a kept struct makes the live window open the game again (7 s) instead of swapping at once. That's expected.
+
+### Check skin buffers in a local archive
+
+Build the inspector with `tools/inspector.sh build inspector.main -o "$PWD/unity"`.
+Run `./unity skin-report "$DATA/resources.assets"` with DATA set to the installation's data directory.
+The JSON counts all meshes, meshes with weights, and weighted vertices. The rejected array lists zero-based
+directory indices that failed skin decoding. An empty array says nothing about rig matching or playback.
+
+Use `forest.unity.mesh_skin_at` with a Unity 5.6 mesh entry to read inverse bind matrices, bone path hashes,
+the root hash and up to four influences per vertex. Static meshes can return an empty vertex list.
+The ordinary geometry path skips these buffers to avoid allocating a palette for every static mesh.

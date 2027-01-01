@@ -30,27 +30,7 @@ pub fn mesh_at(b: [u8], entry: Entry) -> Geometry fails { std.Malformed } {
 
 fn decode_mesh(b: [u8], entry: Entry) -> Geometry fails { std.Malformed } {
     let c = Cursor { pos: entry.offset, end: entry.offset + entry.size, be: b[16] == 1 }
-    aligned_text(b, mut c)?
-    let sections = Vec.new<Section>()
-    let n = number(b, mut c, 4)?
-    if n > 65536 { fail std.Malformed { at: c.pos } }
-    for i in 0..n {
-        let start = number(b, mut c, 4)?
-        if start % 2 != 0 { fail std.Malformed { at: c.pos } }
-        let count = number(b, mut c, 4)?
-        let topology = number(b, mut c, 4)?
-        advance(mut c, 32)?
-        sections.push(Section { first: start/2, count, topology })
-    }
-    // Blend vertices, frames, named channels, weights, bind poses and bone hashes.
-    skip_records(b, mut c, 40)?
-    skip_records(b, mut c, 12)?
-    let shapes = number(b, mut c, 4)?
-    for i in 0..shapes {
-        aligned_text(b, mut c)?
-        advance(mut c, 12)?
-    }
-    skip_records(b, mut c, 4)?
+    let sections = mesh_sections(b, mut c)?
     skip_records(b, mut c, 64)?
     skip_records(b, mut c, 4)?
     advance(mut c, 4)?
@@ -168,4 +148,29 @@ pub fn collect_meshes(b: [u8], file: u64, wanted: Set<str>, mut cache: Map<str,G
         if (try decode_mesh(b,entry)) is .Ok(g) { cache.insert(key,g) }
     }
     tables.externals
+}
+
+fn mesh_sections(b:[u8], mut c:Cursor) -> Vec<Section> fails { std.Malformed } {
+    aligned_text(b, mut c)?
+    let sections = Vec.new<Section>()
+    let n = number(b, mut c, 4)?
+    if n > 65536 { fail std.Malformed { at: c.pos } }
+    for i in 0..n {
+        let start = number(b, mut c, 4)?
+        if start % 2 != 0 { fail std.Malformed { at: c.pos } }
+        let count = number(b, mut c, 4)?
+        let topology = number(b, mut c, 4)?
+        advance(mut c, 32)?
+        sections.push(Section { first: start/2, count, topology })
+    }
+    // Blend vertices, frames, named channels, weights, bind poses and bone hashes.
+    skip_records(b, mut c, 40)?
+    skip_records(b, mut c, 12)?
+    let shapes = number(b, mut c, 4)?
+    for i in 0..shapes {
+        aligned_text(b, mut c)?
+        advance(mut c, 12)?
+    }
+    skip_records(b, mut c, 4)?
+    sections
 }
