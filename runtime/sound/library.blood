@@ -70,8 +70,9 @@ pub struct SoundPages { at:Map<u64,u64>, all:Vec<SoundPage> = [], held:u64 = 0, 
 struct SoundPage { key:u64, first:u64, last:u64, pcm:Vec<i16>, used:u64 }
 struct SoundTool { setup:u32, channels:u64, v:forest.unity.Vorbis, state:forest.unity.VorbisVoice }
 
-/// Values, of two bytes each, that the pages may hold: 48 MB, or four minutes of stereo.
-const PAGES_ROOM:u64 = 25165824
+/// Eight MiB of decoded i16 samples, about 44 seconds of stereo at 48 kHz.
+/// Keep only the recent stretches of long streams alongside frequently reused cues.
+const PAGES_ROOM:u64 = 4*1024*1024
 /// Half scale, as decoded peaks may pass 1.
 const PAGE_SCALE:f32 = 16384.0
 
@@ -155,4 +156,16 @@ test "pages are found again, and the oldest gives way" {
     assert p.all.len() <= 5
     let .Some(i) = p.at.lookup(5) else { assert false }
     assert p.all[i].key == 5
+}
+
+test "streaming audio holds at most eight MiB and keeps a frequently used page" {
+    let p = no_pages()
+    let samples:u64 = 65536
+    for i in 0..96 {
+        if i > 0 { p.all[0].used = i*2 }
+        let _ = keep_page(mut p,SoundPage { key:i,first:0,last:samples,pcm:Vec.filled<i16>(samples,1),used:i*2+1 })
+    }
+    assert p.held*2 <= 8*1024*1024
+    assert p.at.lookup(0).is_some() && p.at.lookup(1).is_none() && p.at.lookup(95).is_some()
+    assert p.all.len() <= 64
 }

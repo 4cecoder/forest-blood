@@ -5,7 +5,7 @@
   tools/play smoke              play the standard scenarios side by side and check them
   tools/play parity [SYSTEM]    compare format, physics or world facts with the installation, without a window
   tools/play check              types, lint, unit tests and the build, side by side
-  tools/play leaks [NAME...]    do the same things over and over, and fail if memory grows, on the computer or the card
+  tools/play leaks [--double] [NAME...]   repeat actions and fail on excess CPU or GPU memory growth
   tools/play all                check, then smoke
   tools/play doctor             will the game run on this screen? What is wrong and how to mend it; shows no window
   tools/play view X Y Z YAW PITCH [FILE.png]   a picture of the world from there on the real graphics card. Y below 0 is
@@ -719,6 +719,8 @@ LEAKS = {
 def leaks(o, names):
     def one(name):
         way, lap, laps, most = LEAKS[name]
+        if o.get("double"):
+            laps *= 2
         steps = list(way)
         for _ in range(laps):
             steps += lap + ["mem"]
@@ -805,6 +807,10 @@ def main():
     verb, rest = args[0], args[1:]
     o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + ("/unity" if verb == "parity" else "/forest-view"), "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
     while rest and rest[0].startswith("--"):
+        if verb == "leaks" and rest[0] == "--double":
+            o["double"] = True
+            rest = rest[1:]
+            continue
         name = rest[0][2:]
         if name not in o or len(rest) < 2:
             print(json.dumps({"ok": False, "error": f"unknown option or missing value: {rest[0]}"}))
