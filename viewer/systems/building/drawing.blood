@@ -1,0 +1,64 @@
+namespace viewer
+
+// Walls, fences, foundations and stairs: drawn from point to point over the ground. Floors and roofs, which lie along the
+// edge of something, are in covering.blood.
+
+/// What the ghost of a free-form plan shows: the edges so far, and one to the place looked at.
+fn drawn_so_far(p:Placing) -> Vec<be.core.Vec3> {
+    if goes_on_top(p.kind) { return drawn_over(p) }
+    let out = p.points.clone(); out.push(p.at)
+    out
+}
+
+fn flat_way(a:be.core.Vec3,b:be.core.Vec3) -> be.core.Vec3 { be.core.Vec3.new(b.x-a.x,0.0,b.z-a.z) }
+
+// Draw from point to point: a click sets one, the build key sets the last, the other button takes one back and the rotate
+// key closes the ring.
+fn step_points(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
+    let plan = ui.cards[0].out.plans.all[k]
+    let fence = forest.rules.fence_of(p.kind)
+    let n = p.points.len()
+    let (at,look) = aim(ui,g,plan.away)
+    let f = forest.host.floor_under(ui.cards[0].out,g.session,at)
+    p.at = be.core.Vec3.new(at.x,f.y,at.z)
+    let stairs = forest.rules.shape_of(p.kind) == .Some(.Stairs)
+    if stairs { p.at.y = be.core.min(be.core.max(look,f.y),f.y+forest.rules.HANG_MOST) }
+    else if fence.is_none() {
+        // A foundation is level: its first corner's height is everybody's.
+        p.at.y = if n > 0 { p.points[0].y } else { be.core.min(be.core.max(look,f.y),f.y+forest.rules.HANG_MOST)+plan.log_size.y*0.5 }
+    }
+    let .Some(shape) = forest.rules.shape_of(p.kind) else { return false }
+    let draws = forest.rules.drawing_of(shape)
+    if n > 1 { p.at = forest.rules.angle_snapped(p.at,p.points[n-1],p.points[n-2]) }
+    let least = if fence is .Some(w) { forest.rules.nearest(w,plan.log_size) } else { plan.log_size.x }
+    p.closes = !stairs && n > 2 && flat_way(p.at,p.points[0]).length() < forest.rules.RING_SNAP
+    if p.closes { p.at = p.points[0] }
+    let far = n == 0 || flat_way(p.points[n-1],p.at).length() > least
+    let turns = n < 2 || forest.rules.bends(flat_way(p.points[n-2],p.points[n-1]),flat_way(p.points[n-1],p.at),draws.angle)
+    p.clear = n < draws.most && far && turns && (!stairs || forest.rules.flight_fits(p.points,p.at,plan.log_size))
+    if g.hands.second && n > 0 { p.points.truncate(n-1); g.hands.second = false; return false }
+    let build = take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE))
+    let closing = !stairs && n > 2 && take_press(mut g,bit(ACT_ROTATE))
+    if closing { finish_points(mut ui,mut g,p,true); return true }
+    // The build key ends with a last point, or without one where there is no room for it.
+    if (click || build) && p.clear {
+        let ring = p.closes
+        if !ring { p.points.push(p.at) }
+        if ring || build && enough(p) { finish_points(mut ui,mut g,p,ring || fence.is_none()); return true }
+    } else if build && enough(p) { finish_points(mut ui,mut g,p,fence.is_none()); return true }
+    false
+}
+
+fn enough(p:Placing) -> bool { if forest.rules.shape_of(p.kind) is .Some(s) { p.points.len() >= forest.rules.drawing_of(s).enough } else { false } }
+
+// Each stretch of a wall is a building of its own; a foundation is one.
+fn finish_points(mut ui:Ui,mut g:Game,p:Placing,ring:bool) {
+    let .Some(f) = forest.rules.fence_of(p.kind) else { add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.points)); return }
+    let most = forest.rules.longest(f,ui.cards[0].out.plans.all[plan_at(ui,p.kind)].log_size)
+    for i in 1..p.points.len()+(if ring { 1 } else { 0 }) {
+        let (a,b) = (p.points[i-1],p.points[i%p.points.len()])
+        let cut = forest.rules.edge_points(a,b,most)
+        for j in 1..cut.len()-1 { cut[j].y = forest.host.floor_under(ui.cards[0].out,g.session,cut[j]).y }
+        for j in 1..cut.len() { add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,[cut[j-1],cut[j]])) }
+    }
+}

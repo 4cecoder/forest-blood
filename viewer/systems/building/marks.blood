@@ -52,11 +52,21 @@ fn draw_marks(mut ui:Ui,mut g:Game) {
 fn placing_hint(mut ui:Ui,p:Placing) {
     let build = key_of(ui,ACT_BUILD)
     let turn = key_of(ui,ACT_ROTATE)
-    let text = if forest.rules.fence_of(p.kind).is_none() && p.kind != 85 { "$build  PLACE     $turn  ROTATE     ESC  CANCEL" }
+    let text = if goes_on_top(p.kind) { cover_hint(ui,p) }
+        else if forest.rules.shape_of(p.kind).is_none() { "$build  PLACE     $turn  ROTATE     ESC  CANCEL" }
         else if p.points.is_empty() { "CLICK  FIRST POINT     ESC  CANCEL" }
         else if p.closes { "CLICK  CLOSE     RIGHT CLICK  TAKE BACK" }
         else { "CLICK  NEXT POINT     $build  LAST POINT     RIGHT CLICK  TAKE BACK${if p.points.len() > 2 { "     $turn  CLOSE" } else { "" }}" }
     hint(mut ui,text,MARKS_UP,if p.clear { WHITE } else { 0xe07060 })
+}
+
+fn cover_hint(ui:Ui,p:Placing) -> str {
+    let build = key_of(ui,ACT_BUILD)
+    if p.tall.is_some() { return "LOOK UP OR DOWN     $build  PLACE     RIGHT CLICK  TAKE BACK" }
+    if p.top.is_none() { return "LOOK AT A WALL, A FLOOR OR A PLATFORM     ESC  CANCEL" }
+    let way = "     ${key_of(ui,ACT_CRAFT)}  ${if p.fills { "BY POINTS" } else { "ALL OF IT" }}"
+    if p.fills { return if p.clear { "$build  COVER$way" } else { "CLOSE THE WALLS FIRST$way" } }
+    if p.points.is_empty() { "CLICK  FIRST POINT$way" } else if p.closes { "CLICK  CLOSE     RIGHT CLICK  TAKE BACK" } else { "CLICK  NEXT POINT     RIGHT CLICK  TAKE BACK${if p.points.len() > 2 { "     ${key_of(ui,ACT_ROTATE)}  CLOSE" } else { "" }}" }
 }
 
 fn draw_needs(mut ui:Ui,g:Game,at:u64) {

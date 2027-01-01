@@ -49,7 +49,7 @@ Run the same build and fixture commands on macOS with its native Blood installat
 ./unity world "$INSTALL/TheForest_Data/level0" > positions.json
 ```
 
-The CLI builds against the unmodified `be.core` package from the local 4cecoder/bloodengine commit `4e0671ea30756c9df8f06eb79e63f5dd5664f9bc`. Sources and [engine license](../vendor/bloodengine/LICENSE) are under vendor/bloodengine with the [Cheetah notice](../vendor/bloodengine/licenses/PurrNet-Cheetah-MIT.txt). 
+The CLI builds against the unmodified `be.core` package from the local 4cecoder/bloodengine commit `4e0671ea30756c9df8f06eb79e63f5dd5664f9bc`. Sources and [engine license](../../vendor/bloodengine/LICENSE) are under vendor/bloodengine with the [Cheetah notice](../../vendor/bloodengine/licenses/PurrNet-Cheetah-MIT.txt). 
 
 The loader normalizes local rotations and composes translation, rotation and scale matrices along each parent chain. Output preserves file order, transform IDs, owner IDs and positions in Unity coordinates. RectTransform positions reflect serialized values before UI layout. Missing, external or cyclic parents cause an error.
 
@@ -57,7 +57,7 @@ On Linux x86-64 the loader returned 90,920 positions across all 31 numbered leve
 
 ## Texture decoding and host comparison
 
-The CLI includes the unmodified Blood Engine `be.raster` package at the same revision as `be.core`, with the [VROOOM license](../vendor/bloodengine/licenses/VROOOM-Apache-2.0.txt). Its block decoder handles BC1, BC3, BC5 and BC7. RGB24 and RGBA32 use the raw channel bytes. Crunch compression is unsupported.
+The CLI includes the unmodified Blood Engine `be.raster` package at the same revision as `be.core`, with the [VROOOM license](../../vendor/bloodengine/licenses/VROOOM-Apache-2.0.txt). Its block decoder handles BC1, BC3, BC5 and BC7. RGB24 and RGBA32 use the raw channel bytes. Crunch compression is unsupported.
 
 ```sh
 asset="$INSTALL/TheForest_Data/sharedassets1.assets"
@@ -80,7 +80,7 @@ python3 tests/readers.py
 
 The Blood dependency reader adapts [UnityPy's SerializedFile layout](https://github.com/K0lb3/UnityPy/blob/70e56f276431fda6ee8fc37b094e49c1e50fdc63/UnityPy/files/SerializedFile.py) for versions 17–22. It lists script IDs and external files with one-based file indices and raw GUID bytes. File zero denotes the local file. No referenced path is opened.
 
-The mesh reader adapts [AssetStudio's Mesh layout](https://github.com/Perfare/AssetStudio/blob/master/AssetStudio/Classes/Mesh.cs) for Unity 5.6 player files. JSON includes positions, 16-bit indices and submesh ranges in index units with raw topology. It supports ordinary and packed Unity 5.6 geometry, normals, tangents, colors and up to four UV sets. Materials and skinning are outside this command. The example index is specific to build 20229486. See [MIT notices](../licenses/UnityReaders-MIT.txt).
+The mesh reader adapts [AssetStudio's Mesh layout](https://github.com/Perfare/AssetStudio/blob/master/AssetStudio/Classes/Mesh.cs) for Unity 5.6 player files. JSON includes positions, 16-bit indices and submesh ranges in index units with raw topology. It supports ordinary and packed Unity 5.6 geometry, normals, tangents, colors and up to four UV sets. Materials and skinning are outside this command. The example index is specific to build 20229486. See [MIT notices](../../licenses/UnityReaders-MIT.txt).
 
 ## System parity checks and inventory simulation
 

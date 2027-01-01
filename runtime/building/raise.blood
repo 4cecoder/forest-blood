@@ -14,9 +14,14 @@ pub struct Raised {
 
 pub fn raise_lot(p:Plan,l:Lot,o:Outdoors,s:Session) -> Raised {
     if !p.free { return raise_whole(p,lot_matrix(l)) }
-    if p.kind == 85 { return raise_foundation(p,lot_points(l),o,s) }
-    if forest.rules.fence_of(p.kind) is .Some(f) { return raise_fence(p,f,lot_points(l)) }
-    raise_whole(p,be.core.Float4x4.IDENTITY)
+    let .Some(shape) = forest.rules.shape_of(p.kind) else { return raise_whole(p,be.core.Float4x4.IDENTITY) }
+    match shape {
+        .Foundation => raise_foundation(p,lot_points(l),o,s),
+        .Fence { f } => raise_fence(p,f,lot_points(l)),
+        .Floor => raise_floor(p,lot_points(l)),
+        .Roof => raise_roof(p,lot_points(l)),
+        .Stairs => raise_stairs(p,lot_points(l),o,s)
+    }
 }
 
 fn moved_by(m:be.core.Float4x4,pieces:Vec<PlanPiece>) -> Vec<PlanPiece> { [PlanPiece { model:q.model,at:m.mul(q.at) } for q in pieces] }
@@ -41,9 +46,11 @@ fn raise_fence(p:Plan,f:forest.rules.Fence,ends:Vec<be.core.Vec3>) -> Raised {
     if ends.len() < 2 { return raise_whole(p,be.core.Float4x4.IDENTITY) }
     let spots = forest.rules.fence_pieces(f,ends[0],ends[1],p.log_size)
     let pieces:Vec<PlanPiece> = []
-    for m in spots { pieces.append_move(moved_by(m,p.log)) }
+    let rocks = forest.rules.rocks_in(ends[0],ends[1])
+    let one = if f == .Rocks && p.chunks.len() >= rocks { p.chunks[rocks-1].clone() } else { p.log.clone() }
+    for m in spots { pieces.append_move(moved_by(m,one)) }
     let (at,size) = forest.rules.fence_solid(f,ends[0],ends[1],p.log_size)
-    from_pieces(at,size.scale(0.5),forest.rules.fence_item(f),spots.len(),pieces,[box_block(at,size)])
+    from_pieces(at,size.scale(0.5),forest.rules.fence_item(f),if f == .Rocks { forest.rules.rocks_cost(rocks) } else { spots.len() },pieces,[box_block(at,size)])
 }
 
 // The floor's rows lie on the beams: the logs' middle is at the corners' height. That it is half a beam up is a guess.
@@ -107,7 +114,7 @@ pub fn away_from(r:Raised,p:be.core.Vec3) -> f32 {
 
 test "a fence's pieces fill one by one, and the way to it is from its box" {
     let p = Plan { kind:272,away:0,corners:0.75,group:0,ground:forest.rules.Ground {},anywhere:false,ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,
-        built:[],unlit:[],lit:[],solids:[],uses:[],free:true,log:[PlanPiece { model:3,at:be.core.Float4x4.IDENTITY }],deck:[],log_size:be.core.Vec3.new(0.23,2.82,0.239),deck_size:be.core.Vec3.ZERO }
+        built:[],unlit:[],lit:[],solids:[],uses:[],free:true,log:[PlanPiece { model:3,at:be.core.Float4x4.IDENTITY }],deck:[],log_size:be.core.Vec3.new(0.23,2.82,0.239),deck_size:be.core.Vec3.ZERO,chunks:[] }
     let .Some(f) = forest.rules.fence_of(272) else { assert false; return }
     let r = raise_fence(p,f,[be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,4.0)])
     assert r.needs.len() == 1 && r.needs[0].item == 57 && r.needs[0].amount == 5 && r.ghost.len() == 5 && r.blocks.len() == 1

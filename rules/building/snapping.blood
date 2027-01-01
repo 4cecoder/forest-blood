@@ -1,0 +1,116 @@
+namespace forest.rules
+
+// What pulls the points of a drawn building into line: turns to round angles, and the edge of what it stands on.
+
+// PlayerPreferences.BuildingSnapAngle and BuildingSnapRange, before the player changes them.
+const SNAP_ANGLE:f32 = 45.0
+const SNAP_RANGE:f32 = 2.0
+/// How near a corner of what it stands on a point jumps to that corner. A guess.
+const CORNER_PULL:f32 = 1.2
+
+fn flat_of(v:be.core.Vec3) -> be.core.Vec3 { be.core.Vec3.new(v.x,0.0,v.z) }
+
+/// A new point, where the edge to it makes nearly a round angle with the last edge: then exactly that angle. `before` and
+/// `last` are the points already set (MathEx.TryAngleSnap). The height stays.
+pub fn angle_snapped(p:be.core.Vec3,last:be.core.Vec3,before:be.core.Vec3) -> be.core.Vec3 {
+    let to = flat_of(p.sub(last))
+    let back = flat_of(before.sub(last))
+    if to.length() < 0.0001 || back.length() < 0.0001 { return p }
+    let turn = be.core.atan2(back.cross(to).y,back.dot(to))*57.29577951
+    let round = be.core.round(turn/SNAP_ANGLE)*SNAP_ANGLE
+    if be.core.abs(turn-round) >= SNAP_RANGE { return p }
+    let a = round*0.01745329252
+    let (s,c) = (be.core.sin(a),be.core.cos(a))
+    let way = be.core.Vec3.new(back.x*c+back.z*s,0.0,back.z*c-back.x*s).scale(1.0/back.length())
+    let on = last.add(way.scale(to.dot(way)))
+    be.core.Vec3.new(on.x,p.y,on.z)
+}
+
+/// The nearest place on a row of points, seen from above, or the corner there (MathEx.ClosestPointOnPolygon). `closed`
+/// joins the last point to the first.
+pub fn on_edge(p:be.core.Vec3,ring:Vec<be.core.Vec3>,closed:bool) -> be.core.Vec3 {
+    let best = p
+    let least:f32 = 1.0e9
+    for i in 1..ring.len()+(if closed { 1 } else { 0 }) {
+        let (a,b) = (ring[i-1],ring[i%ring.len()])
+        let way = flat_of(b.sub(a))
+        let share = be.core.min(be.core.max(flat_of(p.sub(a)).dot(way)/be.core.max(way.lengthsq(),0.000001),0.0),1.0)
+        let q = a.add(b.sub(a).scale(share))
+        let d = flat_of(q.sub(p)).length()
+        if d < least { least = d; best = q }
+    }
+    for c in ring { if flat_of(c.sub(best)).length() < CORNER_PULL { return c } }
+    best
+}
+
+fn side_of(a:be.core.Vec3,b:be.core.Vec3,p:be.core.Vec3) -> f32 { (b.x-a.x)*(p.z-a.z)-(b.z-a.z)*(p.x-a.x) }
+
+/// Whether the edge from the last point to `p` would cut through one drawn before it.
+pub fn cuts_through(points:Vec<be.core.Vec3>,p:be.core.Vec3) -> bool {
+    if points.len() < 3 { return false }
+    let from = points[points.len()-1]
+    for i in 1..points.len()-1 {
+        let (a,b) = (points[i-1],points[i])
+        if side_of(a,b,from)*side_of(a,b,p) < -0.0001 && side_of(from,p,a)*side_of(from,p,b) < -0.0001 { return true }
+    }
+    false
+}
+
+/// The points that a run of wall stretches goes through, when they were built one by one: from stretch `i` on both ways,
+/// as far as the ends meet. True when they close a ring, whose first point isn't repeated.
+pub fn joined(spans:Vec<(be.core.Vec3,be.core.Vec3)>,i:u64) -> (Vec<be.core.Vec3>,bool) {
+    let used = Vec.filled<bool>(spans.len(),false)
+    used[i] = true
+    let out:Vec<be.core.Vec3> = [spans[i].0,spans[i].1]
+    for _ in 0..2 {
+        while next_span(spans,mut used,out[out.len()-1]) is .Some(p) {
+            if p.sub(out[0]).length() < JOINT { return (out,true) }
+            out.push(p)
+        }
+        out = Vec.from_fn(out.len(),|k| out[out.len()-1-k])
+    }
+    (out,false)
+}
+const JOINT:f32 = 0.1
+
+fn next_span(spans:Vec<(be.core.Vec3,be.core.Vec3)>,mut used:Vec<bool>,end:be.core.Vec3) -> Option<be.core.Vec3> {
+    for k in 0..spans.len() {
+        if used[k] { continue }
+        if spans[k].0.sub(end).length() < JOINT { used[k] = true; return .Some(spans[k].1) }
+        if spans[k].1.sub(end).length() < JOINT { used[k] = true; return .Some(spans[k].0) }
+    }
+    .None
+}
+
+test "a nearly square corner becomes square, a slanting one stays" {
+    let before = be.core.Vec3.new(0.0,0.0,-5.0)
+    let last = be.core.Vec3.ZERO
+    let near = angle_snapped(be.core.Vec3.new(8.0,3.0,0.2),last,before)
+    assert be.core.abs(near.z) < 0.001 && be.core.abs(near.x-8.0) < 0.01 && near.y == 3.0
+    assert be.core.abs(angle_snapped(be.core.Vec3.new(-8.0,0.0,0.2),last,before).z) < 0.001
+    let off = be.core.Vec3.new(8.0,0.0,1.0)
+    assert angle_snapped(off,last,before) == off
+    let on = angle_snapped(be.core.Vec3.new(5.0,0.0,5.1),last,before)
+    assert be.core.abs(on.x-on.z) < 0.001 && be.core.abs(on.x-5.05) < 0.001
+}
+
+test "a point sits on the edge below it, and jumps to a corner" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,0.0)]
+    let p = on_edge(be.core.Vec3.new(5.0,7.0,-3.0),ring,true)
+    assert be.core.abs(p.x-5.0) < 0.001 && p.z == 0.0 && p.y == 0.0
+    assert be.core.abs(on_edge(be.core.Vec3.new(4.0,0.0,3.0),ring,false).z-3.0) < 0.001
+    assert on_edge(be.core.Vec3.new(9.5,0.0,-1.0),ring,true) == ring[3]
+}
+
+test "an edge may not cut through another" {
+    let p:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(5.0,0.0,5.0)]
+    assert cuts_through(p,be.core.Vec3.new(-5.0,0.0,5.0)) && !cuts_through(p,be.core.Vec3.new(5.0,0.0,0.0)) && !cuts_through(p,p[0])
+}
+
+test "stretches of wall join into a ring, in any order and direction" {
+    let c:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,9.0),be.core.Vec3.new(9.0,0.0,9.0),be.core.Vec3.new(9.0,0.0,0.0)]
+    let (ring,closed) = joined([(c[2],c[3]),(c[1],c[0]),(c[1],c[2]),(c[0],c[3])],2)
+    assert closed && ring.len() == 4
+    let (row,open) = joined([(c[2],c[3]),(c[1],c[0]),(c[1],c[2])],2)
+    assert !open && row.len() == 4 && (row[0] == c[0] && row[3] == c[3] || row[0] == c[3] && row[3] == c[0])
+}

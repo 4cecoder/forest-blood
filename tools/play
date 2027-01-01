@@ -23,10 +23,12 @@ Steps for run, in order:
   down:B up:B  press or let go mouse button B (1 left, 3 right)        press:B:S    hold it for S seconds
   look:DX,DY   move the mouse by that much       size:WxH     resize the window
   goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
+  face:WHAT    walk to the nearest of what a tool works on, by its name in the trace's "wood" (case), and aim at it
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
   idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
+  site:N       wake at crash site N (FOREST_SITE), wherever in the steps it stands; else any of them
   intro        play a new game's opening (else FOREST_SKIP_INTRO leaves it out), wherever in the steps it stands
   mem          memory in use now and at most, in MB
                (idle: smoke fails above MAX %, 5 if not given; the open world lives on while you stand still)
@@ -233,6 +235,8 @@ class Game:
         self.env.pop("WAYLAND_DISPLAY", None)
         if o.get("give"):
             self.env["FOREST_GIVE"] = o["give"]
+        if o.get("site"):
+            self.env["FOREST_SITE"] = o["site"]
         if not o.get("intro"):
             self.env["FOREST_SKIP_INTRO"] = "1"
         # The hidden screen has no graphics card, so the world is drawn on the desktop's, in a window that is never shown.
@@ -376,6 +380,8 @@ class Game:
             self.settle(was)
         elif verb == "goto":
             self.walk_to(int(rest))
+        elif verb == "face":
+            self.face(rest)
         elif verb == "size":
             self.x("windowsize", "--sync", self.window, *rest.split("x"))
             self.settle(was)
@@ -450,6 +456,38 @@ class Game:
             time.sleep(0.3)
         raise AssertionError(f"could not reach item {item}: {self.trace}")
 
+    def face(self, what):
+        """Walk to within a blow of the nearest `what` and look straight at it, round whatever stands in the way."""
+        last, side = None, 1
+        for _ in range(40):
+            spot = self.trace.get("wood", {}).get(what)
+            assert spot, f"no {what} near: {self.trace.get('wood')}"
+            here = self.trace["position"]
+            x, y, z = (a - b for a, b in zip(spot, here))
+            turn = (math.atan2(x, z) - self.trace["yaw"] + math.pi) % math.tau - math.pi
+            away = math.hypot(x, z)
+            tilt = math.atan2(y, away) - self.trace["pitch"]
+            if 1.5 < away < 4.2 and abs(turn) < 0.06 and abs(tilt) < 0.06:
+                return
+            stuck = last and away > 4.2 and math.dist(last, here) < 0.3
+            last = here
+            if stuck:
+                turn, side = turn + side * 1.3, -side
+            was = self.seen
+            # Radians to a pixel as measured on this screen, where X speeds up all but the smallest moves.
+            self.x("mousemove_relative", "--", str(round(turn / 0.01418)), str(round(-tilt / 0.01134)))
+            self.settle(was)
+            time.sleep(0.7)  # the mouse is smoothed, and the trace comes four times a second at most
+            if stuck:
+                self.step("hold:w:1.2")
+                last = None
+            elif away > 4.2:
+                self.step(f"hold:w:{min(max((away - 3.4) / 6, 0.05), 0.8):.2f}")
+            elif away < 1.5:
+                self.step("hold:s:0.12")
+            time.sleep(0.4)
+        raise AssertionError(f"could not reach the {what}: {self.trace.get('wood')} from {self.trace['position']}, off by {turn:.2f} and {tilt:.2f} at {away:.1f}")
+
     def close(self):
         running = self.game.poll() is None
         peak = 0
@@ -467,7 +505,8 @@ class Game:
 def play(steps, o):
     out = {"ok": True, "steps": []}
     given = ",".join(s[5:] for s in steps if s.startswith("give:"))
-    o, steps = dict(o, give=given, intro="intro" in steps), [s for s in steps if not s.startswith("give:") and s != "intro"]
+    site = next((s[5:] for s in steps if s.startswith("site:")), "")
+    o, steps = dict(o, give=given, site=site, intro="intro" in steps), [s for s in steps if not s.startswith(("give:", "site:")) and s != "intro"]
     place = seat()
     try:
         g = Game(o)
@@ -559,8 +598,10 @@ SMOKE = {
     "skip": ["intro"] + NEW + ["expect:\"act\": \"seat\"", "wait:2", "space", "until:\"act\": \"wake\"", "until:\"scene\": null", "expect:\"health\": 28.0", "shot:awake",
              # A saved game goes on without it.
              "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", "expect:\"scene\": null"],
-    # The plane axe swung once: one click, one blow.
-    "wood": NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.5", "click", 'until:"swings": 1', 'until:"blows": 1', "shot:swung"],
+    # A suitcase by the wreck, broken open with the plane axe: its cloth taken, saved, and open and empty again after loading.
+    "wood": ["site:3"] + NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.5", "face:case", "shot:shut", "click", 'until:"opened": 1', 'expect:"blows": 1', "wait:0.5", "shot:open", "goto:33", "e", 'until:"taken": 2', "shot:taken",
+                   "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1",
+                   "wait:0.5", "Return", "until:world", "wait:1", 'expect:"opened": 1', 'expect:"taken": 2', "shot:loaded"],
     # The graphics tab from the pause menu: each row that works is changed and shown, and the world is drawn with it.
     "settings": NEW + ["wait:1", "look:400,0", "hold:w:1", "wait:1", "shot:as-it-was", "Escape", "until:EXIT TO MAIN MENU", "Down", "Return", "until:DISPLAY SETTINGS", "click:270,94", "until:GRAPHIC SETTINGS",
                        "click:471,187", "until:ANTIALIASING: DISABLED", "click:471,222", "until:\"SHADOWS: DISABLED", "click:471,291", "until:DRAW DISTANCE: HIGH", "click:471,464", "until:GRASS DISTANCE: NEAR",

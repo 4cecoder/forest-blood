@@ -21,7 +21,7 @@ fn read_wood(text:str,cases:u64) -> Option<WoodFile> {
 
 fn begin_wood(mut ui:Ui,mut g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
     if ui.cards.is_empty() { return }
-    forest.host.strew(mut ui.cards[0].out,g.run.site%std.num.max(ui.cards[0].out.sites.len(),1)) // one crash site, one layout
+    forest.host.strew(mut ui.cards[0].out)
     if base == "" { return }
     let path = "$base.wood.json"
     let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,131072)) else { return }
@@ -73,6 +73,7 @@ fn start_blow(mut ui:Ui,mut g:Game) {
 
 fn step_wood(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { std.sys.Fs } {
     if ui.cards.is_empty() { return false }
+    let roamed = forest.host.roam_litter(mut ui.cards[0].out,g.session.eye.pos)
     let taken = grip(ui,mut g)
     if taken && g.wood.item != 0 { play_cue(mut ui,.Equip) }
     // A plan being placed takes the click for itself, and a sleeper swings nothing.
@@ -80,7 +81,7 @@ fn step_wood(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { std.sys.Fs } {
     let moving = g.wood.swing.on
     if forest.rules.step_swing(mut g.wood.swing,dt) { land_blow(mut ui,mut g) }
     if !g.wood.swing.on && g.wood.swing.again { g.wood.swing.again = false; start_blow(mut ui,mut g) }
-    moving || taken
+    moving || taken || roamed
 }
 
 // The nearest shut case, for whoever plays by script.
@@ -98,7 +99,7 @@ fn trace_wood(ui:Ui,g:Game) -> str {
     if ui.cards.is_empty() { return "" }
     let opened:u64 = 0
     for c in ui.cards[0].out.litter.cases { if c.open { opened += 1 } }
-    ",\"wood\":{\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
+    ",\"wood\":{\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"near\":${ui.cards[0].out.litter.roam.near},\"over\":${ui.cards[0].out.litter.roam.over},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
 }
 
 test "a kept list of opened cases comes back, and one that doesn't fit is refused" {

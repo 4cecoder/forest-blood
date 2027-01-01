@@ -5,7 +5,7 @@ system called `embers`; use your own word, and put it in every name, since all f
 
 ## 1. Find out what the original does
 
-`./unity` ([INSPECT.md](INSPECT.md)) lists the objects, components and scripts in your own copy. The scripts are .NET, so a .NET
+`./unity` ([inspector.md](reference/inspector.md)) lists the objects, components and scripts in your own copy. The scripts are .NET, so a .NET
 disassembler reads their rules; no native reverse engineering is needed. Keep dumps out of the repository. Note facts only: this field, this
 number, this order.
 

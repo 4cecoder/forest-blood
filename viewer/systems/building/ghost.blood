@@ -147,6 +147,7 @@ fn spook(mut out:Vec<Spook>,p:forest.host.PlanPiece,tint:[f32;4]) { if p.model >
 fn placing_pieces(ui:Ui,g:Game,plan:forest.host.Plan,p:Placing) -> Vec<forest.host.PlanPiece> {
     if !plan.free { return forest.host.raise_lot(plan,forest.host.whole_lot(p.kind,p.at,p.up,p.yaw),ui.cards[0].out,g.session).ghost }
     let ends = drawn_so_far(p)
+    if goes_on_top(p.kind) && !ends.is_empty() { return forest.host.raise_lot(plan,forest.host.drawn_lot(p.kind,ends),ui.cards[0].out,g.session).ghost }
     if ends.len() < 2 {
         // One log stands for the first point.
         return [forest.host.PlanPiece { model:l.model,at:be.core.Float4x4.translate(p.at).mul(l.at) } for l in plan.log]

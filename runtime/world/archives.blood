@@ -52,7 +52,8 @@ fn cast(b:[u8]) -> Cast fails { std.Malformed } {
     Cast { scene,matrices,owners,live,flags:forest.unity.renderer_flags(b)?,slots:forest.unity.material_slots(b)?,meshes,ids,children,stops:read_stops(b)? }
 }
 
-const LEVEL_FILES:[str;5] = ["level2","sharedassets2.assets","globalgamemanagers.assets","resources.assets","sharedassets1.assets"]
+// The last two hold what is scattered over the island, which the original loads beside level 2.
+const LEVEL_FILES:[str;7] = ["level2","sharedassets2.assets","globalgamemanagers.assets","resources.assets","sharedassets1.assets","level10","sharedassets10.assets"]
 
 /// The models a thing's script names, or its own mesh.
 fn script_names(s:Stock) -> Map<str,str> fails { std.Malformed } {

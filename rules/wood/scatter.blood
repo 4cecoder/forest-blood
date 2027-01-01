@@ -1,22 +1,34 @@
 namespace forest.rules
 
-// Where a zone's things lie: the same in one game on every machine. The zone's own numbers come from the installation;
-// the order of the dice is ours.
+// Where a zone's things lie: the same in every game on every machine. The zone's own numbers come from the installation;
+// in which order the dice are asked is ours.
 
 /// One thing of a zone: which of its kinds, where from the zone's middle, and how it's turned, in radians.
 @derive(Copy)
 pub struct Lie { pub kind:u64, pub x:f32, pub z:f32, pub turn:[f32;3] }
 
-/// How many lie there. Both ends can come up.
-pub fn lie_count(least:u64,most:u64,seed:u64) -> u64 {
-    if most <= least { return least }
-    least+be.core.hash_end(be.core.hash_word(be.core.HASH_START,seed))%(most-least+1)
+/// Unity's own dice: Marsaglia's xorshift128 ("Xorshift RNGs", 2003), its state filled from a seed as the engine does.
+@derive(Copy)
+pub struct UnityDice { at:[u32;4] }
+
+pub fn unity_dice(seed:u64) -> UnityDice {
+    let d = UnityDice { at:[(seed & 0xffffffff).to_u32(),0,0,0] }
+    for i in 1..4 { d.at[i] = ((d.at[i-1].to_u64()*1812433253+1) & 0xffffffff).to_u32() }
+    d
 }
 
-// A share from 0 up to 1 for one question about one thing.
-fn lie_dice(seed:u64,n:u64,ask:u64) -> f32 {
-    (be.core.hash_end(be.core.hash_word(be.core.hash_word(be.core.hash_word(be.core.HASH_START,seed),n),ask)) >> 40).to_f32()/16777216.0
+pub fn throw_dice(mut d:UnityDice) -> u32 {
+    let (x,w) = (d.at[0].to_u64(),d.at[3].to_u64())
+    let t = (x ^ (x << 11)) & 0xffffffff
+    d.at = [d.at[1],d.at[2],d.at[3],(w ^ (w >> 19) ^ t ^ (t >> 8)).to_u32()]
+    d.at[3]
 }
+
+/// From 0 to 1, both included: 23 bits of a throw.
+fn dice_share(mut d:UnityDice) -> f32 { (throw_dice(mut d) & 0x7fffff).to_f32()/8388607.0 }
+
+/// How many lie there. Both ends can come up.
+pub fn lie_count(mut d:UnityDice,least:u64,most:u64) -> u64 { if most <= least { least } else { least+throw_dice(mut d).to_u64()%(most-least+1) } }
 
 /// Which kind comes up at a share of all chances together. None if nothing has a chance.
 pub fn kind_at(chances:Vec<u64>,share:f32) -> Option<u64> {
@@ -28,32 +40,51 @@ pub fn kind_at(chances:Vec<u64>,share:f32) -> Option<u64> {
     .None
 }
 
-/// The `n`th thing of a zone, at its `go`th try: a place that won't do is thrown again.
-pub fn lie_at(chances:Vec<u64>,turns:Vec<[bool;3]>,radius:f32,seed:u64,n:u64,go:u64) -> Option<Lie> {
-    let .Some(kind) = kind_at(chances,lie_dice(seed,n,0)) else { return .None }
-    let away = radius*std.f32.sqrt(lie_dice(seed,n,10+go*2))
-    let way = lie_dice(seed,n,11+go*2)*6.2831853
+/// The next thing of a zone: which kind, and how it's turned. `lie_spot` then says where.
+pub fn next_lie(mut d:UnityDice,chances:Vec<u64>,turns:Vec<[bool;3]>) -> Option<Lie> {
+    let .Some(kind) = kind_at(chances,dice_share(mut d)) else { return .None }
     let turn:[f32;3] = [0.0;3]
-    for k in 0..3 { if turns[kind][k] { turn[k] = lie_dice(seed,n,1+k)*6.2831853 } }
-    .Some(Lie { kind,x:away*be.core.cos(way),z:away*be.core.sin(way),turn })
+    for k in 0..3 { if turns[kind][k] { turn[k] = dice_share(mut d)*6.2831853 } }
+    .Some(Lie { kind,x:0.0,z:0.0,turn })
+}
+
+/// A place within a zone's radius, as likely anywhere. One that won't do is thrown again.
+pub fn lie_spot(mut d:UnityDice,mut l:Lie,radius:f32) {
+    let away = radius*std.f32.sqrt(dice_share(mut d))
+    let way = dice_share(mut d)*6.2831853
+    l.x = away*be.core.cos(way)
+    l.z = away*be.core.sin(way)
 }
 
 /// Which of a case's possible things it holds.
-pub fn lot_of(lots:u64,seed:u64,n:u64) -> Option<u64> { if lots == 0 { .None } else { .Some(std.num.min((lie_dice(seed,n,5)*lots.to_f32()).to_u64(),lots-1)) } }
+pub fn lot_of(mut d:UnityDice,lots:u64) -> Option<u64> { if lots == 0 { .None } else { .Some(throw_dice(mut d).to_u64()%lots) } }
+
+// Worked out apart from this code, with Python's whole numbers.
+test "the dice throw the numbers that the generator's formulas give" {
+    let d = unity_dice(0)
+    assert d.at == [0, 1, 1812433254, 1900727103]
+    for n in [1900725526u32,1900725046u32,559298752u32,107093222u32,556206921u32] { assert throw_dice(mut d) == n }
+    let e = unity_dice(49242)
+    for n in [3483912974u32,4266105197u32,855186426u32] { assert throw_dice(mut e) == n }
+}
 
 test "a zone's things stay within it, use every kind by its chance, and come out the same again" {
     let chances:Vec<u64> = [300,0,100]
     let turns:Vec<[bool;3]> = [[false,true,false],[true,true,true],[true,true,true]]
     let seen:[u64;3] = [0;3]
     let far:u64 = 0
-    for n in 0..2000 {
-        let .Some(a) = lie_at(chances,turns,20.0,7,n,0) else { assert false; return }
+    let d = unity_dice(49242)
+    let again = unity_dice(49242)
+    for _ in 0..2000 {
+        let .Some(a) = next_lie(mut d,chances,turns) else { assert false; return }
+        lie_spot(mut d,mut a,20.0)
         let away = std.f32.sqrt(a.x*a.x+a.z*a.z)
         assert away <= 20.001
         if away > 14.142 { far += 1 }
         seen[a.kind] += 1
         if a.kind == 0 { assert a.turn[0] == 0.0 && a.turn[2] == 0.0 }
-        let .Some(b) = lie_at(chances,turns,20.0,7,n,0) else { assert false; return }
+        let .Some(b) = next_lie(mut again,chances,turns) else { assert false; return }
+        lie_spot(mut again,mut b,20.0)
         assert a.x == b.x && a.turn == b.turn
     }
     assert seen[1] == 0 && seen[0] > 1400 && seen[0] < 1600
@@ -61,25 +92,18 @@ test "a zone's things stay within it, use every kind by its chance, and come out
     assert far > 920 && far < 1080
 }
 
-test "another try moves a thing and leaves its kind and turn, and another seed moves all" {
-    let one = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,3,4,0)
-    let two = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,3,4,1)
-    let other = lie_at([1,1],[[true,true,true],[true,true,true]],10.0,4,4,0)
-    let (.Some(a),.Some(b),.Some(c)) = (one,two,other) else { assert false; return }
-    assert a.kind == b.kind && a.turn == b.turn && a.x != b.x && a.x != c.x
-}
-
 test "counts and lots reach both ends and nothing beyond" {
     let least:u64 = 99
     let most:u64 = 0
     let lots:[u64;3] = [0;3]
-    for s in 0..300 {
-        let n = lie_count(2,5,s)
+    let d = unity_dice(3)
+    for _ in 0..300 {
+        let n = lie_count(mut d,2,5)
         least = std.num.min(least,n)
         most = std.num.max(most,n)
-        if lot_of(3,s,1) is .Some(k) { lots[k] += 1 }
+        if lot_of(mut d,3) is .Some(k) { lots[k] += 1 }
     }
-    assert least == 2 && most == 5 && lie_count(8,8,1) == 8 && lie_count(8,0,1) == 8
-    assert lots[0] > 60 && lots[1] > 60 && lots[2] > 60 && lot_of(0,1,1).is_none()
+    assert least == 2 && most == 5 && lie_count(mut d,8,8) == 8 && lie_count(mut d,8,0) == 8
+    assert lots[0] > 60 && lots[1] > 60 && lots[2] > 60 && lot_of(mut d,0).is_none()
     assert kind_at([],0.5).is_none() && kind_at([0,0],0.5).is_none() && kind_at([1,1],1.0) == .Some(1)
 }

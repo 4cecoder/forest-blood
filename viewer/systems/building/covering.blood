@@ -1,0 +1,135 @@
+namespace viewer
+
+// Floors and roofs of the player's own. They lie on a ring of walls, a platform or a floor: the craft key changes between
+// all of it at once and points along its edge, and a roof is then pulled up to its height. The original's FloorArchitect
+// and RoofArchitect.
+
+/// What a floor or a roof can lie on: its edge, whether that goes all the way round, and the height of its top.
+struct Top { ring:Vec<be.core.Vec3>, closed:bool, y:f32 }
+
+/// Where the player's look meets a building.
+struct Met { stead:u64, at:be.core.Vec3, out:be.core.Vec3 }
+
+// How far off the original finds what to cover: its middle placer and a part more (castDistanceRatio).
+const COVER_REACH:f32 = 14.0
+/// On a building's points one of these can be no nearer the last: a floor's _minChunkLength.
+const NEXT_LEAST:f32 = 1.3
+
+fn goes_on_top(kind:u64) -> bool { if forest.rules.shape_of(kind) is .Some(s) { forest.rules.drawing_of(s).on_top } else { false } }
+
+fn look_way(g:Game) -> be.core.Vec3 {
+    let e = g.session.eye
+    let (s,c) = (be.core.sin(e.pitch),be.core.cos(e.pitch))
+    let flat = flat_ahead(g)
+    be.core.Vec3.new(flat.x*c,s,flat.z*c)
+}
+
+/// The nearest building that the look along `way` meets.
+fn building_hit(ui:Ui,g:Game,way:be.core.Vec3,far:f32) -> Option<Met> {
+    let from = g.session.eye.pos
+    let best:Option<Met> = .None
+    let least = far
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        if s.spot.sub(from).length() > s.reach+far { continue }
+        for b in s.up.blocks {
+            let .Some((d,n)) = forest.host.block_hit(b,from,way) else { continue }
+            if d < least { least = d; best = .Some(Met { stead:i,at:from.add(way.scale(d)),out:n }) }
+        }
+    }
+    best
+}
+
+/// What the building looked at offers to be covered, if it can carry anything.
+fn looked_top(ui:Ui,g:Game) -> Option<Top> {
+    let .Some(h) = building_hit(ui,g,look_way(g),COVER_REACH) else { return .None }
+    top_from(ui,g,h.stead)
+}
+
+fn top_from(ui:Ui,g:Game,i:u64) -> Option<Top> {
+    let kind = g.building.all[i].lot.kind
+    let .Some(s) = forest.rules.shape_of(kind) else { return .None }
+    let .Some(tall) = forest.rules.top_of(s,ui.cards[0].out.plans.all[plan_at(ui,kind)].log_size.x) else { return .None }
+    let own = forest.host.lot_points(g.building.all[i].lot)
+    if own.len() < 2 { return .None }
+    let y = own[0].y+tall
+    if forest.rules.drawing_of(s).ring { return .Some(Top { ring:own,closed:true,y }) }
+    // A wall's stretches are buildings of their own here.
+    let spans:Vec<(be.core.Vec3,be.core.Vec3)> = []
+    let me:u64 = 0
+    for k in 0..g.building.all.len() {
+        if g.building.all[k].lot.kind != kind { continue }
+        let p = forest.host.lot_points(g.building.all[k].lot)
+        if k == i { me = spans.len() }
+        if p.len() == 2 { spans.push((p[0],p[1])) }
+    }
+    let (ring,closed) = forest.rules.joined(spans,me)
+    .Some(Top { ring,closed,y })
+}
+
+fn at_height(ring:Vec<be.core.Vec3>,y:f32) -> Vec<be.core.Vec3> { [be.core.Vec3.new(p.x,y,p.z) for p in ring] }
+
+fn step_over(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
+    let .Some(s) = forest.rules.shape_of(p.kind) else { return false }
+    let wide = ui.cards[0].out.plans.all[k].log_size.x
+    let back = g.hands.second
+    g.hands.second = false
+    let press = take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE)) || click
+    if p.tall.is_some() {
+        if back { p.tall = .None; if p.fills { p.points = [] } else { p.points.truncate(p.points.len()-1) }; return false }
+        let (_,look) = aim(ui,g,ui.cards[0].out.plans.all[k].away)
+        let tall = be.core.min(be.core.max(look-p.points[0].y,forest.rules.ROOF_LEAST),forest.rules.roof_most(p.points,wide))
+        p.tall = .Some(tall)
+        p.clear = true
+        if press { add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,forest.host.roof_points(p.points,tall))) }
+        return press
+    }
+    if take_press(mut g,bit(ACT_CRAFT)) { p.fills = !p.fills; p.points = [] }
+    if p.fills || p.points.is_empty() { p.top = looked_top(ui,g) }
+    p.closes = false
+    p.clear = false
+    let .Some(t) = p.top else { p.points = []; p.at = aim(ui,g,1).0; return false }
+    let y = t.y-forest.rules.sinks(s)
+    if p.fills {
+        p.points = at_height(t.ring,y)
+        p.clear = t.ring.len() > 2
+        if p.clear && press { return ring_drawn(mut ui,mut g,mut p,s) }
+        return false
+    }
+    let n = p.points.len()
+    if back && n > 0 { p.points.truncate(n-1); return false }
+    let (at,_) = aim(ui,g,1)
+    let on = forest.rules.on_edge(at,t.ring,t.closed)
+    p.at = be.core.Vec3.new(on.x,y,on.z)
+    p.closes = n > 2 && flat_way(p.at,p.points[0]).length() < forest.rules.RING_SNAP
+    if p.closes { p.at = p.points[0] }
+    let turns = n < 2 || forest.rules.bends(flat_way(p.points[n-2],p.points[n-1]),flat_way(p.points[n-1],p.at),forest.rules.drawing_of(s).angle)
+    p.clear = n == 0 || p.closes || n < forest.rules.drawing_of(s).most && turns && flat_way(p.points[n-1],p.at).length() > NEXT_LEAST && !forest.rules.cuts_through(p.points,p.at)
+    if n > 2 && take_press(mut g,bit(ACT_ROTATE)) { return ring_drawn(mut ui,mut g,mut p,s) }
+    if !press || !p.clear { return false }
+    if p.closes { return ring_drawn(mut ui,mut g,mut p,s) }
+    p.points.push(p.at)
+    false
+}
+
+// The ring is whole: a floor is done, a roof wants its height.
+fn ring_drawn(mut ui:Ui,mut g:Game,mut p:Placing,s:forest.rules.Shape) -> bool {
+    if s is .Roof { p.tall = .Some(forest.rules.ROOF_LEAST); play_cue(mut ui,.PlacePlan); return false }
+    add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.points))
+    true
+}
+
+// While there is no ring yet, half a metre beside the edge stands for one, as in the original.
+fn drawn_over(p:Placing) -> Vec<be.core.Vec3> {
+    let ring = p.points.clone()
+    if p.top.is_none() { return [] }
+    if !p.fills && p.tall.is_none() && !p.closes { ring.push(p.at) }
+    if ring.len() == 1 { ring.push(ring[0].add(be.core.Vec3.new(1.0,0.0,0.0))) }
+    if ring.len() == 2 {
+        let way = flat_way(ring[0],ring[1])
+        let side = be.core.Vec3.new(way.z,0.0,-way.x).scale(0.5/be.core.max(way.length(),0.001))
+        ring.push(ring[1].add(side))
+        ring.push(ring[0].add(side))
+    }
+    if forest.rules.shape_of(p.kind) == .Some(.Roof) { forest.host.roof_points(ring,p.tall ?? forest.rules.ROOF_LEAST) } else { ring }
+}

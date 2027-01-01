@@ -7,19 +7,21 @@ namespace forest.host
 struct Find { what:forest.unity.Pickup, at:be.core.Vec3, reach:f32 }
 
 /// A prefab that zones scatter. `open` is a case with its lid up, or -1; `cloth` is what shows inside it.
-struct LitterKind { model:i32, open:i32 = -1, cloth:i32 = -1, rest:be.core.Float4x4, loose:bool,
+struct LitterKind { model:i32, later:[i32;2] = [-1;2], until:[f32;3] = [0.0;3], open:i32 = -1, cloth:i32 = -1, rest:be.core.Float4x4, loose:bool,
     /// The model's outermost corners. The lists of corners are gone once the graphics card has them.
     tips:Vec<be.core.Vec3> = [], finds:Vec<Find> = [], inside:Vec<Find> = [], lots:Vec<Option<u64>> = [] }
 
 /// A zone, with its middle as the wreck's own matrix sees it. `indoors` ones drop onto the cabin's floor.
-struct LitterZone { from:be.core.Vec3, least:u64, most:u64, radius:f32, far:f32, seed:u64, kinds:Vec<u64>, chances:Vec<u64>, turns:Vec<[bool;3]>, indoors:bool }
+struct LitterZone { from:be.core.Vec3, least:u64, most:u64, radius:f32, far:f32, seed:u64, kinds:Vec<u64>, chances:Vec<u64>, turns:Vec<[bool;3]>, indoors:bool,
+    /// Its middle is the world's own place, not the wreck's.
+    world:bool = false }
 
 /// A suitcase that lies out there: what is drawn of it, its middle, and the spots that are in reach once it's open.
 pub struct LitterCase { thing:u64, kind:u64, pub middle:be.core.Vec3, spots:Vec<(u64,be.core.Vec3)> = [],
     /// Things out of sight until then, each with the model it gets.
     hidden:Vec<(u64,i32)> = [], pub open:bool = false }
 
-pub struct Litter { kinds:Vec<LitterKind> = [], zones:Vec<LitterZone> = [], pub cases:Vec<LitterCase> = [], pub laid:u64 = 0 }
+pub struct Litter { kinds:Vec<LitterKind> = [], zones:Vec<LitterZone> = [], pub cases:Vec<LitterCase> = [], pub laid:u64 = 0, pub roam:Roam = Roam {} }
 
 /// Where spots wait until their case is open: nobody gets there.
 const SHUT_AWAY:f32 = -100000.0
@@ -39,29 +41,33 @@ fn litter_names(s:Stock,k:u64,c:Cast,scripts:Map<str,str>) -> LitterNames fails 
 fn read_litter(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,scripts:Map<str,str>,index:forest.unity.ComponentIndex) fails { std.Malformed } {
     let books:Vec<Option<LitterNames>> = []
     for k in 0..casts.len() {
-        let wanted = s.crates[k].name == "sharedassets2.assets" || s.crates[k].name == "resources.assets"
+        let wanted = s.crates[k].name == "sharedassets2.assets" || s.crates[k].name == "resources.assets" || s.crates[k].name == "sharedassets10.assets"
         if wanted && casts[k] is .Some(p) { books.push(.Some(litter_names(s,k,p,scripts)?)) } else { books.push(.None) }
     }
     let known = Map.new<str,u64>()
     // The level keeps this group switched off until the crash, so its zones count although they aren't live.
-    if named(c.scene,"PlaneGreebles") is .Some(id) && c.owners.lookup(id) is .Some(root) { read_zones(s,mut w,0,c,casts,scripts,index,books,mut known,root,false)? }
+    if named(c.scene,"PlaneGreebles") is .Some(id) && c.owners.lookup(id) is .Some(root) { read_zones(s,mut w,0,c,casts,scripts,index,books,mut known,.Some(root),false)? }
     let .Some(k) = s.names.lookup("sharedassets2.assets") else { return }
     let .Some(p) = casts[k] else { return }
     let .Some(root) = p.owners.lookup(WRECK) else { return }
-    if books[k] is .Some(b) { read_zones(s,mut w,k,p,casts,scripts,b.index,books,mut known,root,true)? }
+    if books[k] is .Some(b) { read_zones(s,mut w,k,p,casts,scripts,b.index,books,mut known,.Some(root),true)? }
+    // Then the island's own, in level 2 and in the scene beside it.
+    read_zones(s,mut w,0,c,casts,scripts,index,books,mut known,.None,false)?
+    let .Some(far) = s.names.lookup("level10") else { return }
+    if casts[far] is .Some(f) { read_zones(s,mut w,far,f,casts,scripts,forest.unity.components(s.crates[far].bytes)?,books,mut known,.None,false)? }
 }
 
-fn read_zones(s:Stock,mut w:Work,from:u64,c:Cast,casts:Vec<Option<Cast>>,scripts:Map<str,str>,index:forest.unity.ComponentIndex,books:Vec<Option<LitterNames>>,mut known:Map<str,u64>,root:u64,live:bool) fails { std.Malformed } {
-    let back = w.out.hull_from.inverse()
+fn read_zones(s:Stock,mut w:Work,from:u64,c:Cast,casts:Vec<Option<Cast>>,scripts:Map<str,str>,index:forest.unity.ComponentIndex,books:Vec<Option<LitterNames>>,mut known:Map<str,u64>,root:Option<u64>,live:bool) fails { std.Malformed } {
+    let back = if root.is_some() { w.out.hull_from.inverse() } else { be.core.Float4x4.IDENTITY }
     for one in index.components {
         if !one.enabled { continue }
         let .Some(k) = follow(s,from,one.script) else { continue }
         if (scripts.lookup("$k/${one.script.path}") ?? "") != "GreebleZone" { continue }
         let .Some(i) = c.owners.lookup(one.owner.path) else { continue }
-        if !under(c,i,root) || live && !c.live[i] { continue }
+        if root is .Some(r) { if !under(c,i,r) || live && !c.live[i] { continue } } else if !c.live[i] { continue }
         let .Some(at) = s.crates[from].at.lookup(one.id) else { continue }
         let z = forest.unity.scatter(s.crates[from].bytes,s.crates[from].dir.entries[at])?
-        let out = LitterZone { from:back.transform(c.matrices[i].transform(be.core.Vec3.ZERO)),least:z.least,most:z.most,radius:z.radius.to_f32(),far:z.far.to_f32(),seed:z.seed,kinds:[],chances:[],turns:[],indoors:live }
+        let out = LitterZone { from:back.transform(c.matrices[i].transform(be.core.Vec3.ZERO)),least:z.least,most:z.most,radius:z.radius.to_f32(),far:z.far.to_f32(),seed:z.seed,kinds:[],chances:[],turns:[],indoors:live,world:root.is_none() }
         for d in z.kinds {
             let .Some(f) = follow(s,from,d.prefab) else { continue }
             let .Some(kind) = litter_kind(s,mut w,f,casts,books,mut known,d.prefab.path)? else { continue }
@@ -105,6 +111,7 @@ fn litter_kind(s:Stock,mut w:Work,k:u64,casts:Vec<Option<Cast>>,books:Vec<Option
     let .Some(root) = c.owners.lookup(path) else { return .None }
     let out = LitterKind { model:add_model(s,mut w,k,c,litter_pieces(c,b,root,.None)),rest:unscaled(c.matrices[root]),loose:b.falls.contains(path) }
     out.finds = finds_under(s,k,c,b,root,root)?
+    if out.model < 0 { stand_in_kind(s,mut w,k,casts,books,c,b,root,mut out)? }
     // Taken before what is in the case adds its own kinds.
     let n = w.out.litter.kinds.len()
     known.insert(key,n)
@@ -209,29 +216,34 @@ fn litter_rise(l:Land,tips:Vec<be.core.Vec3>,m:be.core.Float4x4,at:be.core.Vec3)
     rise
 }
 
-/// Lay out what the plane strewed about. Call it once, after `crash`. The spots it adds follow the level's own, always in
-/// the same order for one `game`, so a saved list of what was taken still fits.
-pub fn strew(mut o:Outdoors,game:u64) {
+/// Lay out what the plane strewed about. Call it once, after `crash`. One crash site always gets the same things in the
+/// same places, so the spots, which follow the level's own, keep their numbers and a saved list of them still fits.
+pub fn strew(mut o:Outdoors) {
     if o.hull.1 == 0 { return }
     for z in 0..o.litter.zones.len() {
         let zone = o.litter.zones[z]
-        let middle = o.hull_from.transform(zone.from)
-        let seed = be.core.hash_word(be.core.hash_word(game,zone.seed),z)
-        for n in 0..forest.rules.lie_count(zone.least,zone.most,seed) {
-            for go in 0..6 {
-                let .Some(l) = forest.rules.lie_at(zone.chances,zone.turns,zone.radius,seed,n,go) else { break }
+        let middle = if zone.world { zone.from } else { o.hull_from.transform(zone.from) }
+        // Caves lie under the land, and what is in them isn't laid out yet.
+        if zone.world && middle.y < (ground_height(o.land,middle.x,middle.z) ?? middle.y)-DEEP { continue }
+        // Zones saved without a seed get their number, or they would all lie alike.
+        let d = forest.rules.unity_dice(if zone.seed != 0 { zone.seed } else { z+1 })
+        for _ in 0..forest.rules.lie_count(mut d,zone.least,zone.most) {
+            let .Some(l) = forest.rules.next_lie(mut d,zone.chances,zone.turns) else { break }
+            for _ in 0..6 {
+                forest.rules.lie_spot(mut d,mut l,zone.radius)
                 let p = be.core.Vec3.new(middle.x+l.x,middle.y,middle.z+l.z)
-                if put_litter(mut o,zone.kinds[l.kind],p,l.turn,zone.far,zone.indoors,seed,n) { break }
+                if put_litter(mut o,mut d,zone.kinds[l.kind],p,l.turn,zone.far,zone.indoors,zone.world) { break }
             }
         }
     }
+    keep_room(mut o,ROAM_ROOM)
 }
 
 // False when that is no place for it: off the map, in the sea, or in the cabin from a zone that lies outside.
-fn put_litter(mut o:Outdoors,kind:u64,p:be.core.Vec3,turn:[f32;3],far:f32,indoors:bool,seed:u64,n:u64) -> bool {
+fn put_litter(mut o:Outdoors,mut d:forest.rules.UnityDice,kind:u64,p:be.core.Vec3,turn:[f32;3],far:f32,indoors:bool,world:bool) -> bool {
     let .Some(h) = ground_height(o.land,p.x,p.z) else { return false }
     let floor = wreck_floor(o,be.core.Vec3.new(p.x,if indoors { p.y } else { h+1.0 },p.z))
-    if h < SEA_LEVEL+0.3 || floor.is_some() != indoors || o.litter.kinds[kind].model < 0 { return false }
+    if !world && h < SEA_LEVEL+0.3 || world && (h < SEA_LEVEL) != (p.y < SEA_LEVEL) || floor.is_some() != indoors || o.litter.kinds[kind].model < 0 { return false }
     let k = o.litter.kinds[kind]
     let up = if floor.is_some() { unit(o.hull_from.rotate(be.core.Vec3.new(0.0,1.0,0.0))) } else { slope_at(o.land,p.x,p.z) }
     let m = litter_turn(up,turn,k.rest,k.loose)
@@ -239,11 +251,15 @@ fn put_litter(mut o:Outdoors,kind:u64,p:be.core.Vec3,turn:[f32;3],far:f32,indoor
     let y = if floor is .Some(f) { f-h+litter_rise(o.land,k.tips,m,be.core.Vec3.new(p.x,h,p.z)) } else { litter_rise(o.land,k.tips,m,be.core.Vec3.new(p.x,h,p.z)) }
     if !k.loose { y -= g.reach*SUNK }
     let at = be.core.Float4x4.translate(be.core.Vec3.new(p.x,y,p.z)).mul(m)
-    add_thing(mut o,at,[k.model,-1,-1,-1],[far+g.reach,0.0,0.0,0.0])
+    let end = far+g.reach
+    let until:[f32;4] = if k.later == [-1,-1] { [end,0.0,0.0,0.0] } else { [be.core.min(k.until[0],end),be.core.min(k.until[1],end),be.core.min(k.until[2],end),0.0] }
+    add_thing(mut o,at,[k.model,k.later[0],k.later[1],-1],until)
     let thing = o.things.len()-1
     o.litter.laid += 1
     for f in o.litter.kinds[kind].finds { add_find(mut o,f,at,[thing],false) }
-    if o.litter.kinds[kind].open >= 0 { fill_case(mut o,kind,thing,at,far,seed,n) }
+    // What can't be taken comes and goes with the player.
+    if o.litter.kinds[kind].open >= 0 { fill_case(mut o,mut d,kind,thing,at,far) }
+    else if world && o.litter.kinds[kind].finds.is_empty() { o.litter.roam.all.push(o.things[thing].clone()); o.things.truncate(thing) }
     true
 }
 
@@ -254,11 +270,12 @@ fn add_find(mut o:Outdoors,f:Find,at:be.core.Float4x4,shows:Vec<u64>,shut:bool) 
 }
 
 // The cloth and the one thing that a case holds are there from the start, out of sight and reach until it's open.
-fn fill_case(mut o:Outdoors,kind:u64,thing:u64,at:be.core.Float4x4,far:f32,seed:u64,n:u64) {
+fn fill_case(mut o:Outdoors,mut d:forest.rules.UnityDice,kind:u64,thing:u64,at:be.core.Float4x4,far:f32) {
     let cloth = o.litter.kinds[kind].cloth
-    let lot:Option<u64> = if forest.rules.lot_of(o.litter.kinds[kind].lots.len(),seed,n) is .Some(i) { o.litter.kinds[kind].lots[i] } else { .None }
+    let lot:Option<u64> = if forest.rules.lot_of(mut d,o.litter.kinds[kind].lots.len()) is .Some(i) { o.litter.kinds[kind].lots[i] } else { .None }
     let case = LitterCase { thing,kind,middle:at.transform(be.core.Vec3.ZERO) }
-    if cloth >= 0 {
+    // Cloth without a picture of its own can still be taken.
+    if cloth >= 0 || !o.litter.kinds[kind].inside.is_empty() {
         add_thing(mut o,at,[-1,-1,-1,-1],[far,0.0,0.0,0.0])
         case.hidden.push((o.things.len()-1,cloth))
         for f in o.litter.kinds[kind].inside { case.spots.push(add_find(mut o,f,at,[o.things.len()-1],true)) }
@@ -307,24 +324,26 @@ priv fn case_world() -> Outdoors {
     o
 }
 
-test "cases lie on the land round the wreck, wherever it came down, and the same again in one game" {
+test "cases lie on the land round the wreck, wherever it came down, and the same again in every game" {
     let a = case_world()
-    strew(mut a,5)
+    strew(mut a)
     assert a.litter.kinds[0].tips.len() == 3
     assert a.litter.cases.len() == 8 && a.litter.laid == 8 && a.props.spots.len() == 16
     for c in a.litter.cases {
         assert be.core.Vec3.new(c.middle.x-300.0,0.0,c.middle.z).length() <= 20.01 && be.core.abs(c.middle.y-50.5) < 0.001
     }
     let b = case_world()
-    strew(mut b,5)
+    strew(mut b)
     let other = case_world()
-    strew(mut other,6)
-    assert a.litter.cases[3].middle == b.litter.cases[3].middle && a.litter.cases[3].middle != other.litter.cases[3].middle
+    other.litter.zones[0].seed = 8
+    strew(mut other)
+    for i in 0..8 { assert a.litter.cases[i].middle == b.litter.cases[i].middle }
+    assert a.litter.cases[3].middle != other.litter.cases[3].middle
 }
 
 test "a shut case keeps what it holds out of sight and reach, and gives it once when opened" {
     let o = case_world()
-    strew(mut o,5)
+    strew(mut o)
     let c = o.litter.cases[2]
     let (thing,cloth,lot) = (c.thing,c.hidden[0].0,c.hidden[1].0)
     for s in o.props.spots { assert s.at.y < -1000.0 }
@@ -336,13 +355,44 @@ test "a shut case keeps what it holds out of sight and reach, and gives it once 
     assert open_case(mut o,2).is_empty() && open_case(mut o,99).is_empty()
 }
 
+test "an island zone keeps its own place, one in a cave is left out, and only what can be taken stays among the things" {
+    let o = case_world()
+    o.litter.zones[0].world = true
+    o.litter.zones[0].from = be.core.Vec3.new(-500.0,50.0,200.0)
+    o.litter.kinds[0].open = -1
+    strew(mut o)
+    assert o.litter.laid == 8 && o.litter.roam.all.len() == 8 && o.props.spots.is_empty()
+    for t in o.litter.roam.all { assert be.core.Vec3.new(t.middle.x+500.0,0.0,t.middle.z-200.0).length() <= 20.01 }
+    let taken = case_world()
+    taken.litter.zones[0].world = true
+    taken.litter.zones[0].kinds = [1]
+    taken.litter.zones[0].from = be.core.Vec3.new(-500.0,50.0,200.0)
+    strew(mut taken)
+    assert taken.litter.roam.all.is_empty() && taken.props.spots.len() == 8 && taken.things.len() == 8
+    let cave = case_world()
+    cave.litter.zones[0].world = true
+    cave.litter.zones[0].from = be.core.Vec3.new(-500.0,40.0,200.0)
+    strew(mut cave)
+    assert cave.litter.laid == 0
+}
+
+test "cloth that has no model can be taken from an open case all the same" {
+    let o = case_world()
+    o.litter.kinds[0].cloth = -1
+    strew(mut o)
+    let got:Vec<u64> = open_case(mut o,0)
+    let cloth:u64 = 0
+    for i in got { if o.props.spots[i].what.item == 33 && o.props.spots[i].at.y > 0.0 { cloth += 1 } }
+    assert cloth >= 1
+}
+
 test "nothing is strewn in the sea or off the map" {
     let o = case_world()
     o.land.origin = be.core.Vec3.new(-1000.0,20.0,-1000.0)
-    strew(mut o,5)
+    strew(mut o)
     assert o.litter.laid == 0
     o = case_world()
     o.hull_from = be.core.Float4x4.translate(be.core.Vec3.new(5000.0,50.0,0.0))
-    strew(mut o,5)
+    strew(mut o)
     assert o.litter.laid == 0
 }

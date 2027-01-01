@@ -23,7 +23,7 @@ fn snapshots(text:str) -> Vec<Snapshot> fails { std.Malformed,std.Overflow } {
 fn eye_for(mut out:forest.host.Outdoors,one:Snapshot) -> (be.core.Vec3,f32) needs { std.sys.Stdio } {
     let (x,y,z,yaw) = (one.spot[0],one.spot[1],one.spot[2],one.spot[3])
     let wake:Option<(be.core.Vec3,f32)> = if y >= 9000.0 { forest.host.crash(mut out,(y-9000.0).to_u64()) } else { .None }
-    if wake.is_some() && out.litter.laid == 0 { forest.host.strew(mut out,(y-9000.0).to_u64()%std.num.max(out.sites.len(),1)) }
+    if wake.is_some() && out.litter.laid == 0 { forest.host.strew(mut out) }
     if wake is .Some(w) { x += w.0.x; y = w.0.y+4.281+(y-be.core.floor(y))*100.0; z += w.0.z; yaw += w.1; std.sys.Stdio.eprintln("wake $x $y $z $yaw ground ${forest.host.ground_height(out.land,x,z) ?? 0.0}") }
     (be.core.Vec3.new(x,if y < 0.0 { (forest.host.ground_height(out.land,x,z) ?? 0.0)-y } else { y },z),yaw)
 }
@@ -39,18 +39,21 @@ fn world_pictures(data:str,text:str) -> bool needs { Display,Gl,std.sys.Clock,st
     let screen = Display.screen(display)
     let window = Display.window(display,Display.root(display,screen),0,0,64,64,0,0,0)
     if !open_gl(display,window,screen) { std.sys.Stdio.eprintln("No OpenGL 4.3"); return false }
-    let .Ok(out) = (try forest.host.open_outdoors(data,false)) else { std.sys.Stdio.eprintln("Can't read the world"); return false }
-    let read = std.sys.Clock.now()
-    std.sys.Stdio.eprintln("read ${(read-began)/1000000} ms: ${out.things.len()} things, ${out.models.len()} models, ${out.covers.len()} covers, ${out.sheets.len()} sheets, ${out.corners.len()/forest.host.SHAPE} corners, ${out.sites.len()} sites")
+    let read = try forest.host.open_outdoors(data,false)
+    if read is .Err(e) { std.sys.Stdio.eprintln("Can't read the world: it stops at byte ${e.at}"); return false }
+    let .Ok(out) = move read else { return false }
+    let opened = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("read ${(opened-began)/1000000} ms: ${out.things.len()} things, ${out.models.len()} models, ${out.covers.len()} covers, ${out.sheets.len()} sheets, ${out.corners.len()/forest.host.SHAPE} corners, ${out.sites.len()} sites")
     for i in 0..out.covers.len() {
         let k = out.covers[i]
         if k.albedo >= 0 && out.sheets[k.albedo.cast_unsigned()].mips == 0 { std.sys.Stdio.eprintln("no picture for cover $i") }
         if k.bump >= 0 && out.sheets[k.bump.cast_unsigned()].mips == 0 { std.sys.Stdio.eprintln("no bumps for cover $i") }
     }
     let .Some(card) = make_card(move out) else { return false }
-    std.sys.Stdio.eprintln("upload ${(std.sys.Clock.now()-read)/1000000} ms")
+    std.sys.Stdio.eprintln("upload ${(std.sys.Clock.now()-opened)/1000000} ms")
     for one in wanted {
         let (eye,yaw) = eye_for(mut card.out,one)
+        let _ = forest.host.roam_litter(mut card.out,eye)
         let t = be.raster.Target.new(one.w,one.h,1)
         let s = sight(eye,yaw,one.spot[4],75.0,one.w.to_f32()/one.h.to_f32())
         // The eye starts afresh, used to the light here.

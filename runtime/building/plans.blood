@@ -36,7 +36,9 @@ pub struct Plan {
     /// It is drawn from point to point, and not put down whole.
     pub free:bool,
     /// For those: one log of what stands when finished, one of the floor on it, and both logs' boxes.
-    pub log:Vec<PlanPiece>, pub deck:Vec<PlanPiece>, pub log_size:be.core.Vec3, pub deck_size:be.core.Vec3
+    pub log:Vec<PlanPiece>, pub deck:Vec<PlanPiece>, pub log_size:be.core.Vec3, pub deck_size:be.core.Vec3,
+    /// A rock wall's pieces, for one rock to five.
+    pub chunks:Vec<Vec<PlanPiece>>
 }
 
 pub struct Plans { pub all:Vec<Plan> = [], pub at:Map<u64,u64> = Map.new<u64,u64>() }
@@ -254,47 +256,17 @@ fn read_plans(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:M
     for k in 1..s.crates.len() { if casts[k] is .Some(a) { for e in a.scene.entities { if e.name.contains("Model") { tags[k].insert(e.id.clone(),e.name.clone()) } } } }
     for b in all {
         let p = Plan { kind:b.kind,away:b.away,corners:b.corners.to_f32(),group:b.group,ground:ground_of(b),anywhere:b.has("IgnoreLookAtCollision"),
-            ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,built:[],unlit:[],lit:[],solids:[],uses:[],free:false,log:[],deck:[],log_size:be.core.Vec3.ZERO,deck_size:be.core.Vec3.ZERO }
+            ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,built:[],unlit:[],lit:[],solids:[],uses:[],free:false,log:[],deck:[],log_size:be.core.Vec3.ZERO,deck_size:be.core.Vec3.ZERO,chunks:[] }
         if follow(s,0,b.ghost) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.ghost.path) is .Some(t) { read_ghost(s,mut w,k,a,y,t,mut p)? }
         if follow(s,0,b.built) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.built.path) is .Some(t) { read_built(s,mut w,k,a,y,t,tags[k],mut p)? }
         let (low,high) = bounds_of(w.out.models,w.out.corners,if p.ghost.is_empty() { p.built.clone() } else { p.ghost.clone() })
         p.low = low
         p.high = high
-        p.free = p.ghost.is_empty()
+        p.free = p.ghost.is_empty() || forest.rules.shape_of(p.kind).is_some()
         read_logs(s,mut w,casts,mut p)
         w.out.plans.at.insert(p.kind,w.out.plans.all.len())
         w.out.plans.all.push(p)
     }
-}
-
-/// The prefabs in the shared archive that the finished pieces of free-form buildings are copies of.
-fn log_prefab(kind:u64) -> str {
-    match kind { 271 => "ExLog_WallBuilt", 280 => "ExLog_WallDefensiveBuilt", 272 => "ExLog_StickFenceBuilt", 274 => "ExLog_BoneFenceBuilt", 85 => "ExLog_FoundationBuilt", _ => "" }
-}
-const DECK_PREFAB:str = "ExLog_FloorBuilt_3"
-
-fn read_logs(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,mut p:Plan) {
-    let name = log_prefab(p.kind)
-    if name == "" { return }
-    p.log = named_pieces(s,mut w,casts,name)
-    let (a,b) = bounds_of(w.out.models,w.out.corners,p.log)
-    p.log_size = b.sub(a)
-    if p.kind != 85 { return }
-    p.deck = named_pieces(s,mut w,casts,DECK_PREFAB)
-    let (c,d) = bounds_of(w.out.models,w.out.corners,p.deck)
-    p.deck_size = d.sub(c)
-}
-
-fn named_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> Vec<PlanPiece> {
-    for k in 1..s.crates.len() {
-        let .Some(c) = casts[k] else { continue }
-        for e in c.scene.entities {
-            if e.name != name { continue }
-            let .Some(t) = tree_of(c,e.id) else { continue }
-            return place_pieces(s,mut w,k,c,t,[i for i in t.all if shown(c,i)])
-        }
-    }
-    []
 }
 
 fn find_list(s:Stock,names:Map<str,str>,index:forest.unity.ComponentIndex) -> Option<u64> {

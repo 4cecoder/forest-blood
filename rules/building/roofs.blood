@@ -1,0 +1,58 @@
+namespace forest.rules
+
+// A roof over a ring of points: the original's RoofArchitect. Rows of logs go up from both sides to a ridge, which is lower
+// over the shorter rows.
+
+/// RoofArchitect._minHeight.
+pub const ROOF_LEAST:f32 = 2.0
+/// _maxLogScale over _maxScaleLogCost: how many of the model's lengths one of the player's logs makes, in a roof and in a
+/// floor of its own.
+pub const ROOF_MAKES:f32 = 2.5
+pub const FLOOR_MAKES:f32 = 1.25
+
+/// The highest that a roof over this ring goes.
+pub fn roof_most(ring:Vec<be.core.Vec3>,wide:f32) -> f32 {
+    let (rows,_) = chord_rows(ring,wide)
+    be.core.max(rows.to_f32()*wide*0.25,ROOF_LEAST)
+}
+
+pub fn roof_logs(ring:Vec<be.core.Vec3>,tall:f32,log:be.core.Vec3) -> Vec<Timber> {
+    let out:Vec<Timber> = []
+    let (_,rows) = chord_rows(ring,log.x)
+    let (longest,shortest) = (0.0f32,1.0e9f32)
+    for (a,b) in rows { let d = b.sub(a).length(); longest = be.core.max(longest,d); shortest = be.core.min(shortest,d) }
+    for (a,b) in rows {
+        let d = b.sub(a).length()
+        let part = if longest-shortest < 0.0001 { 0.0 } else { (longest-d)/(longest-shortest) }
+        let ridge = a.add(b).scale(0.5).add(be.core.Vec3.new(0.0,(1.0-part*(1.0-shortest/longest))*tall,0.0))
+        for from in [a,b] {
+            let way = ridge.sub(from)
+            let n = be.core.max(be.core.ceil(way.length()/(log.z*2.0)),1.0).to_u64()
+            let long = way.length()/n.to_f32()/log.z
+            for i in 0..n { out.push(Timber { at:faced(from.add(way.scale(i.to_f32()/n.to_f32())),way,be.core.Vec3.new(1.0,1.0,long)),long }) }
+        }
+    }
+    out
+}
+
+const ROOF_LOG:be.core.Vec3 = be.core.Vec3 { x:1.33,y:1.38,z:7.3 }
+
+test "a roof rises from both sides to one ridge" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.new(0.0,5.0,0.0),be.core.Vec3.new(0.0,5.0,12.0),be.core.Vec3.new(10.0,5.0,12.0),be.core.Vec3.new(10.0,5.0,0.0)]
+    let r = roof_logs(ring,4.0,ROOF_LOG)
+    // Twelve metres and what hangs over make eleven rows of two.
+    assert r.len() == 22
+    for t in r {
+        assert t.at.determinant() > 0.0 && be.core.abs(t.at.c3.y-5.0) < 0.001
+        let end = t.at.transform(be.core.Vec3.new(0.0,0.0,ROOF_LOG.z))
+        assert be.core.abs(end.y-9.0) < 0.01 && be.core.abs(end.x-5.0) < 0.01
+    }
+    assert be.core.abs(roof_most(ring,1.33)-11.0*1.33*0.25) < 0.001
+}
+
+test "a roof over a triangle is lower where it's narrow" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,12.0),be.core.Vec3.new(10.0,0.0,0.0)]
+    let (low,high) = (1.0e9f32,0.0f32)
+    for t in roof_logs(ring,4.0,ROOF_LOG) { let y = t.at.transform(be.core.Vec3.new(0.0,0.0,ROOF_LOG.z)).y; low = be.core.min(low,y); high = be.core.max(high,y) }
+    assert be.core.abs(high-4.0) < 0.01 && low < 2.0
+}

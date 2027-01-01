@@ -3,6 +3,9 @@
 Pick an [issue](https://github.com/4cecoder/forest-blood/issues), say in it that you're on it, and read [docs/WIRING.md](docs/WIRING.md): it shows how a
 system is put together and joined to the game. Issues marked **in progress** have somebody on them already, so ask first.
 
+The habits behind the code, the commands and the automation are in [docs/PRACTICES.md](docs/PRACTICES.md). [docs/BLOOD.md](docs/BLOOD.md) is about the language, and
+[docs/PORTING.md](docs/PORTING.md) about when to use a library, port something or write it.
+
 ## What never goes in
 
 - The game's files, or anything taken from them: models, pictures, screenshots, sounds, texts, decompiled code.

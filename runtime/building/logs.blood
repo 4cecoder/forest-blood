@@ -1,0 +1,48 @@
+namespace forest.host
+
+// The models that buildings drawn from point to point are put together from: prefabs in the shared archive, by name
+// (the fields of the original's Prefabs script).
+
+fn log_prefab(s:forest.rules.Shape) -> str {
+    match s {
+        .Fence { f } => match f { .Wall => "ExLog_WallBuilt", .Spiked => "ExLog_WallDefensiveBuilt", .Sticks => "ExLog_StickFenceBuilt", .Bones => "ExLog_BoneFenceBuilt", .Rocks => "StoneWall_1U" },
+        .Foundation => "ExLog_FoundationBuilt",
+        .Floor => DECK_PREFAB,
+        .Roof => "ExLog_RoofBuilt",
+        .Stairs => "ExLog_StairsBuilt_2"
+    }
+}
+const DECK_PREFAB:str = "ExLog_FloorBuilt_3"
+const POST_PREFAB:str = "ExLog_StairsStiltBuilt"
+const ROCK_PREFABS:[str;5] = ["StoneWall_1U","StoneWall_2U","StoneWall_3U","StoneWall_4U","StoneWall_51U"]
+
+fn read_logs(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,mut p:Plan) {
+    let .Some(shape) = forest.rules.shape_of(p.kind) else { return }
+    let (log,size) = sized_pieces(s,mut w,casts,log_prefab(shape))
+    p.log = log
+    p.log_size = size
+    if forest.rules.fence_of(p.kind) == .Some(.Rocks) { for name in ROCK_PREFABS { p.chunks.push(named_pieces(s,mut w,casts,name)) } }
+    if shape == .Foundation || shape == .Stairs {
+        let (deck,thick) = sized_pieces(s,mut w,casts,if shape == .Stairs { POST_PREFAB } else { DECK_PREFAB })
+        p.deck = deck
+        p.deck_size = thick
+    }
+}
+
+fn sized_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> (Vec<PlanPiece>,be.core.Vec3) {
+    let all = named_pieces(s,mut w,casts,name)
+    let (low,high) = bounds_of(w.out.models,w.out.corners,all)
+    (all,high.sub(low))
+}
+
+fn named_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> Vec<PlanPiece> {
+    for k in 1..s.crates.len() {
+        let .Some(c) = casts[k] else { continue }
+        for e in c.scene.entities {
+            if e.name != name { continue }
+            let .Some(t) = tree_of(c,e.id) else { continue }
+            return place_pieces(s,mut w,k,c,t,[i for i in t.all if shown(c,i)])
+        }
+    }
+    []
+}

@@ -1,0 +1,36 @@
+namespace forest.rules
+
+// Plans that hang on something, and plans of the book that turn into one of two by what the player looks at: the
+// original's VerticalSnap and CeilingSnap, and its InOutWaterSwap, HorizontalSnapSwap and VerticalSnapSwap.
+
+/// Hangs on a wall; or on a wall or floor, leaning with it; or under a ceiling.
+@derive(Copy, Eq)
+pub enum Mount { Wall, Face, Ceiling }
+
+pub fn mount_of(kind:u64) -> Option<Mount> {
+    match kind { 2100 | 2200 | 2300 | 2400 | 2420 | 2421 => .Some(.Wall), 2000 | 2001 => .Some(.Face), 431 | 2410 => .Some(.Ceiling), _ => .None }
+}
+
+/// How far the original looks for what to hang on (_raycastDistance).
+pub fn mount_reach(m:Mount) -> f32 { if m is .Ceiling { 3.0 } else { 5.0 } }
+
+/// Whether a face whose normal goes up by `up` will do.
+pub fn mount_takes(m:Mount,up:f32) -> bool { match m { .Wall => be.core.abs(up) < 0.5, .Face => true, .Ceiling => up < -0.5 } }
+
+/// The two that a plan of the book may become: first where the place asks for it, then anywhere else. 5000 is a trap for
+/// fish in water or rabbits on land, 5010 a walkway low over the ground or a floor, and 5030 a holder for weapons on a wall
+/// or on the ground. 5020 should be a platform on a cliff's side; the cliffs aren't told from other rocks here, so it's
+/// always the one that stands.
+pub fn swap_of(kind:u64) -> Option<(u64,u64)> {
+    match kind { 5000 => .Some((365,360)), 5010 => .Some((349,82)), 5020 => .Some((160,160)), 5030 => .Some((2300,2310)), _ => .None }
+}
+
+/// HorizontalSnapSwap._raycastDistance: it looks this far up and down from the ghost, half each way.
+pub const WALKWAY_LOW:f32 = 1.0
+
+test "mounts ask for their faces, and swaps have two sides" {
+    assert mount_of(2300) == .Some(.Wall) && mount_of(60).is_none()
+    assert mount_takes(.Wall,0.1) && !mount_takes(.Wall,1.0) && mount_takes(.Face,1.0) && mount_takes(.Ceiling,-1.0) && !mount_takes(.Ceiling,1.0)
+    for k in [5000u64,5010,5020,5030] { assert swap_of(k).is_some() }
+    assert swap_of(82).is_none() && mount_reach(.Ceiling) == 3.0
+}

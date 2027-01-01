@@ -1,0 +1,113 @@
+namespace forest.rules
+
+// Stairs drawn from point to point: the original's StairsArchitect2. Half logs lie across the way with posts under the
+// corners; where two flights meet there is a landing of five.
+
+/// StairsArchitect2._maxEdge, and how much of a flight a landing takes, in log widths.
+pub const FLIGHT_MOST:f32 = 24.0
+const LANDING:f32 = 3.0
+const LANDING_LOGS:u64 = 5
+// The stilt's model is this long standing and leaning, as the script has it.
+const POST_TALL:f32 = 4.5
+const POST_LEANING:f32 = 4.68
+
+/// One piece: a step, or else a post.
+@derive(Copy)
+pub struct StairPiece { pub at:be.core.Float4x4, pub post:bool }
+
+pub struct Flights { pub pieces:Vec<StairPiece>, pub solids:Vec<(be.core.Float4x4,be.core.Vec3)> }
+
+/// Whether a flight may go from the last point to `p`: long enough for its height, and not too long.
+pub fn flight_fits(points:Vec<be.core.Vec3>,p:be.core.Vec3,log:be.core.Vec3) -> bool {
+    if points.is_empty() { return true }
+    let last = points[points.len()-1]
+    let way = p.sub(last)
+    let flat = flat_of(way).length()
+    if flat > log.z || points.len() >= 2 { flat -= log.x*LANDING }
+    if points.len() >= 2 && last.y > p.y { flat -= log.x*LANDING }
+    way.length() > log.x && flat*1.1 >= be.core.abs(way.y) && way.length() < FLIGHT_MOST
+}
+
+/// `log` is a step's box: wide, high, and long across the way. `low` is the ground under each point.
+pub fn stair_pieces(points:Vec<be.core.Vec3>,low:Vec<f32>,log:be.core.Vec3) -> Flights {
+    let out = Flights { pieces:[],solids:[] }
+    let (w,n) = (log.x,points.len())
+    // The point whose landing is built already, counted from 1, and whether the last flight had none.
+    let landed:u64 = 0
+    let bare = true
+    for i in 1..n {
+        let rises = points[i].y > points[i-1].y || landed == i
+        let (from,to) = if rises { (i,i-1) } else { (i-1,i) }
+        landed = from+1
+        let (top,foot) = (points[from],points[to])
+        let flat = flat_of(foot.sub(top))
+        if flat.length() < 0.001 { continue }
+        let step = flat.scale(w/flat.length())
+        let across = be.core.Vec3.new(0.0,1.0,0.0).cross(flat)
+        let count = be.core.ceil(flat.length()/w)
+        let was = bare
+        bare = i+1 == n && flat.length() < log.z
+        let start = top.add(step.scale(if bare { 0.5 } else { 2.5 }))
+        let ramp = foot.sub(step.scale(if was { 0.0 } else { 2.5 })).sub(start)
+        stand_post(mut out,top,low[from],w)
+        let at = top
+        if !bare { landing(mut out,top.sub(step.scale(2.5)),step,across,log); at = top.add(step.scale(2.5)); count -= LANDING }
+        if !was { count -= LANDING }
+        count = be.core.max(count,1.0)
+        let long = ramp.length()
+        out.pieces.push(StairPiece { at:leaning(start.sub(be.core.Vec3.new(0.0,0.75,0.0)),ramp.scale(-1.0),long/POST_LEANING),post:true })
+        let each = step.add(be.core.Vec3.new(0.0,ramp.y/count,0.0))
+        for _ in 0..count.to_u64() { out.pieces.push(StairPiece { at:faced(at,across,be.core.Vec3.splat(1.0)),post:false }); at = at.add(each) }
+        out.solids.push((faced(start.add(ramp.scale(0.5)).sub(be.core.Vec3.new(0.0,0.34,0.0)),ramp,be.core.Vec3.splat(1.0)),be.core.Vec3.new(log.z,log.y,long)))
+        // Between two flights that both go up from here.
+        if !rises && i+1 < n && points[i+1].y >= points[i].y {
+            at = at.sub(step.scale(0.65))
+            stand_post(mut out,at.add(step.scale(2.0)),low[to],w)
+            landing(mut out,at,step,across,log)
+        }
+    }
+    out
+}
+
+fn landing(mut out:Flights,from:be.core.Vec3,step:be.core.Vec3,across:be.core.Vec3,log:be.core.Vec3) {
+    for k in 0..LANDING_LOGS { out.pieces.push(StairPiece { at:faced(from.add(step.scale(k.to_f32())),across,be.core.Vec3.splat(1.0)),post:false }) }
+    let middle = from.add(step.scale(2.0)).sub(be.core.Vec3.new(0.0,0.34,0.0))
+    out.solids.push((faced(middle,across,be.core.Vec3.splat(1.0)),be.core.Vec3.new(log.x*5.5,log.y,log.z)))
+}
+
+fn stand_post(mut out:Flights,at:be.core.Vec3,low:f32,wide:f32) {
+    let deep = at.y-low
+    if deep <= wide*2.0 { return }
+    out.pieces.push(StairPiece { at:be.core.Float4x4.translate(at).mul(be.core.Float4x4.scaling(be.core.Vec3.new(1.0,deep/POST_TALL,1.0))),post:true })
+}
+
+const STEP_LOG:be.core.Vec3 = be.core.Vec3 { x:1.34,y:0.68,z:7.2 }
+
+test "a flight goes from its foot up to a landing, with a post under it" {
+    let a = be.core.Vec3.ZERO
+    let b = be.core.Vec3.new(0.0,6.0,13.4)
+    let s = stair_pieces([a,b],[0.0,0.0],STEP_LOG)
+    let (steps,posts) = (0u64,0u64)
+    for p in s.pieces { assert p.at.determinant() > 0.0; if p.post { posts += 1 } else { steps += 1 } }
+    // Ten widths long: five on the landing, and seven on the way down.
+    assert steps == 12 && posts == 2 && s.solids.len() == 2
+    let top = s.pieces[1].at.c3
+    assert top.y == 6.0 && be.core.abs(top.z-(13.4+2.5*1.34)) < 0.01
+    // The last step is near the ground at the foot.
+    let last = s.pieces[s.pieces.len()-1].at.c3
+    assert last.y > 0.0 && last.y < 1.2 && last.z < 2.1
+}
+
+test "two flights up share one landing, and a valley has one too" {
+    let way:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,4.0,13.4),be.core.Vec3.new(13.4,8.0,13.4)]
+    assert stair_pieces(way,[0.0,0.0,0.0],STEP_LOG).solids.len() == 4
+    let dip:Vec<be.core.Vec3> = [be.core.Vec3.new(0.0,4.0,0.0),be.core.Vec3.new(0.0,0.0,13.4),be.core.Vec3.new(13.4,4.0,13.4)]
+    assert stair_pieces(dip,[0.0,0.0,0.0],STEP_LOG).solids.len() == 5
+}
+
+test "a flight may not be too steep or too long" {
+    let a:Vec<be.core.Vec3> = [be.core.Vec3.ZERO]
+    assert flight_fits(a,be.core.Vec3.new(0.0,5.0,10.0),STEP_LOG) && !flight_fits(a,be.core.Vec3.new(0.0,9.0,10.0),STEP_LOG)
+    assert !flight_fits(a,be.core.Vec3.new(0.0,1.0,25.0),STEP_LOG) && !flight_fits(a,be.core.Vec3.new(0.0,0.0,1.0),STEP_LOG)
+    assert flight_fits([],a[0],STEP_LOG)
+}

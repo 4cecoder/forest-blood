@@ -2,7 +2,7 @@
 
 [![check](https://github.com/4cecoder/forest-blood/actions/workflows/check.yml/badge.svg)](https://github.com/4cecoder/forest-blood/actions/workflows/check.yml) [![MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-Forest Blood is a from-scratch re-creation of the engine of **The Forest** (2018, Unity 5.6) in the [Blood programming language](https://blood-lang.org/).
+Forest Blood is a re-creation of the engine of **The Forest** (2018, Unity 5.6) in the [Blood programming language](https://blood-lang.org/).
 It reads the copy of the game that you own, draws the island with OpenGL 4.6, and plays natively on Linux without Unity, Mono, Wine or Proton.
 
 **No game files are included.** There are no models, pictures, sounds, music or code of the original here, and no installed file is changed. You need your own
@@ -21,12 +21,12 @@ desktop copy of the game. This is an unofficial fan project, not made, endorsed 
 | Inventory and crafting mat | items, recipes, equipping |
 | Survival | health, energy, fullness, thirst, cold, saving and loading |
 | Survival guide and story | the book, to-do list, passengers, clues |
-| Building | plans with ghosts, filling them, first shelters, fires and storage |
+| Building | plans with ghosts, filling them, shelters, fires, storage, walls, floors, roofs and stairs |
 | Sound | the FMOD banks, decoded and mixed in Blood |
 | Live coding | new code goes into the running game without closing it |
 
-**Not there yet:** enemies and animals, network play, rain, caves, chopping trees, people in the opening, roofs and floors of your own design, and a few hundred
-smaller things. Loading peaks at about 3 GB of memory. Only Steam build 20229486 on Linux x86-64 has been tested; macOS and Windows have no window yet.
+**Not there yet:** enemies and animals, network play, rain, caves, people in the opening, working traps, and many
+smaller things: [docs/GAPS.md](docs/GAPS.md). Loading peaks at about 3 GB of memory. Only Steam build 20229486 on Linux x86-64 has been tested; macOS and Windows have no window yet.
 
 ## Play
 
@@ -55,43 +55,31 @@ If Blood warns about your Clang, name another with `BLOOD_CC=/path/to/clang`.
 
 Every key can be changed under OPTIONS. Saves and settings are in `~/.local/share/forest-blood`, never in the game's folder.
 
-## Work on it
+## Help build it
+
+The [roadmap](ROADMAP.md) has five steps, and [issue 21](https://github.com/4cecoder/forest-blood/issues/21) lists the work. Pick an issue, read
+[docs/WIRING.md](docs/WIRING.md), and run:
 
 ```sh
-tools/play check                 # types, lint, unit tests and the build. Needs no game files but for the last steps of play
-tools/play smoke                 # plays menus, a new game, saving, building on a hidden screen
-tools/play leaks                 # does things over and over; fails if memory grows
-tools/play live                  # a window to play in, whose code can change meanwhile:
-tools/play live push             # build this folder and put it into that window
-tools/play help                  # every step and option; each command prints JSON, for scripts and AI agents
+tools/play check                 # types, lint, tests and the build; needs no game files
+tools/play smoke                 # plays the game by script on a hidden screen
+tools/play live                  # a window to play in, which takes new code while you play
 ```
 
-| Folder | Holds |
+| To find | See |
 | --- | --- |
-| `src` | readers for Unity 5.6 files: bytes in, facts out |
-| `rules` | what the game does: numbers in, numbers out |
-| `runtime` | the installation, read into what the game needs; saves |
-| `viewer` | window, graphics card, sound, screens, the loop |
-| `live` | the small program that keeps the window while the code changes |
-| `cli` | `unity`, an inspector of Unity files |
-
-Each system (`care`, `building`, `story`, `world`, `sound` and so on) has its own folder in `rules`, `runtime` and `viewer/systems`, so that several people can
-work at once: [docs/SYSTEMS.md](docs/SYSTEMS.md). More: [live coding](docs/LIVE.md) · [inspecting Unity files](docs/INSPECT.md) ·
-[mods](docs/mods.md) · [finding and keeping an installation](docs/desktop-host.md).
-
-Pull requests are welcome: the [roadmap](https://github.com/4cecoder/forest-blood/issues/21) lists what is missing and in which order,
-[docs/WIRING.md](docs/WIRING.md) shows how to build and join a system, and [CONTRIBUTING.md](CONTRIBUTING.md) says what goes in and what never does.
-Report security faults [privately](SECURITY.md).
+| Everything, by what you want to do | [docs](docs/README.md) |
+| How the code is divided | [docs/SYSTEMS.md](docs/SYSTEMS.md) |
+| What is missing | [docs/GAPS.md](docs/GAPS.md) |
+| The original's folders and levels | [docs/original/FILES.md](docs/original/FILES.md) |
+| What changed lately | [CHANGELOG.md](CHANGELOG.md) |
+| How to write good Blood, and when to port | [docs/BLOOD.md](docs/BLOOD.md), [docs/PORTING.md](docs/PORTING.md) |
+| What a change needs, and what never goes in | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Credits
 
-Maths and the software rasterizer are from [Blood Engine](https://github.com/4cecoder/bloodengine) ([MIT](vendor/bloodengine/LICENSE)). The readers of Unity
-files follow the layouts in [UnityPy](https://github.com/K0lb3/UnityPy), [AssetStudio](https://github.com/Perfare/AssetStudio)
-([MIT](licenses/UnityReaders-MIT.txt)) and [AssetsTools.NET](https://github.com/nesrak1/AssetsTools.NET) ([MIT](licenses/AssetsTools-MIT.txt)).
-
-The game's sounds are read from its FMOD banks: what each event plays and how (after [FModBankParser](https://github.com/Masusder/FModBankParser), [Apache 2.0](licenses/FModBankParser-Apache-2.0.txt)) and the Vorbis samples, decoded by Blood code written from the public Vorbis I specification. FMOD leaves the codebooks out of its samples; the twelve sets that the game names were made with [libvorbis](https://github.com/xiph/vorbis) ([BSD](licenses/libvorbis-BSD.txt)). Sound goes to PulseAudio or PipeWire, else to ALSA, each opened while the game runs. `FOREST_SOUND=off` plays nothing, `FOREST_SOUND=file:PATH.wav` writes the mix down instead. Echoes, equalizers, snapshots and sends are not read.
-
-Crunched textures are unpacked by a Blood port of [Crunch](https://github.com/Unity-Technologies/crunch) ([licence](licenses/Crunch-LICENSE.txt)). The title's and the world's film look follows the formulas of Unity's [Post Processing Stack v1](https://github.com/Unity-Technologies/PostProcessing/tree/v1) ([MIT](licenses/PostProcessingStack-MIT.txt)) and the Academy's ACES 1.0.3, with the settings in your installed game. Edges are smoothed in the way of Timothy Lottes' FXAA.
+Maths and the software rasterizer come from [Blood Engine](https://github.com/4cecoder/bloodengine). Parts are ported from UnityPy, AssetStudio, AssetsTools.NET,
+Crunch, FModBankParser, libvorbis and Unity's Post Processing Stack: [the full list with licences](docs/reference/credits.md).
 
 ## Licence
 

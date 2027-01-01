@@ -8,7 +8,7 @@ INSTALL="$HOME/.local/share/Steam/steamapps/common/The Forest"
 ./unity navigate "$INSTALL" 27 "g$(printf '%059d' 0 | tr 0 .)" tests/mod-example.json
 ```
 
-The [example](../tests/mod-example.json) starts two original messages on successive milestones and scales gravity by half. The second command enables gravity and advances 60 steps. Expect `events_completed` to reach 2 and the final message to read “Sensors calibrated”. In an unobstructed view with the installed 60 Hz timestep and gravity of −16 on Y, this camera drops about 4.07 units. A controlled character may have different physics.
+The [example](../../tests/mod-example.json) starts two original messages on successive milestones and scales gravity by half. The second command enables gravity and advances 60 steps. Expect `events_completed` to reach 2 and the final message to read “Sensors calibrated”. In an unobstructed view with the installed 60 Hz timestep and gravity of −16 on Y, this camera drops about 4.07 units. A controlled character may have different physics.
 
 ## Format
 

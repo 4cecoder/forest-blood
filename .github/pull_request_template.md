@@ -10,3 +10,4 @@
 - [ ] `tools/play check` passes
 - [ ] `tools/play smoke` passes, or I don't have the game
 - [ ] No game files, screenshots, game texts or decompiled code
+- [ ] A line in `CHANGELOG.md`, and `docs/GAPS.md` up to date

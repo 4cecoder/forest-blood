@@ -32,6 +32,29 @@ pub fn look_hit(o:Outdoors,s:Session,from:be.core.Vec3,ahead:be.core.Vec3,far:f3
     if solid < far-0.01 { .Some(solid) } else { .None }
 }
 
+/// Where a look meets a building's box: how far along `way`, and which way the face there looks. Balls and posts are left out.
+pub fn block_hit(b:Block,from:be.core.Vec3,way:be.core.Vec3) -> Option<(f32,be.core.Vec3)> {
+    if b.size.len() != 3 || be.core.abs(b.at.determinant()) < 1.0e-9 { return .None }
+    let back = b.at.inverse()
+    let o = back.transform(from).sub(b.center)
+    let d = back.rotate(way)
+    let half:[f32;3] = [b.size[0].to_f32()*0.5,b.size[1].to_f32()*0.5,b.size[2].to_f32()*0.5]
+    let at:[f32;3] = [o.x,o.y,o.z]
+    let go:[f32;3] = [d.x,d.y,d.z]
+    let (near,far,face) = (0.0f32,1.0e9f32,3u64)
+    for k in 0..3 {
+        if be.core.abs(go[k]) < 1.0e-7 { if be.core.abs(at[k]) > half[k] { return .None }; continue }
+        let (one,two) = ((-half[k]-at[k])/go[k],(half[k]-at[k])/go[k])
+        let first = be.core.min(one,two)
+        if first > near { near = first; face = k }
+        far = be.core.min(far,be.core.max(one,two))
+    }
+    if near > far || face == 3 { return .None }
+    let side:f32 = if go[face] > 0.0 { -1.0 } else { 1.0 }
+    let n = b.at.rotate(be.core.Vec3.new(if face == 0 { side } else { 0.0 },if face == 1 { side } else { 0.0 },if face == 2 { side } else { 0.0 }))
+    .Some((near,n.scale(1.0/be.core.max(n.length(),1.0e-6))))
+}
+
 /// Whether anything solid reaches into a box. `at` must not stretch.
 pub fn box_blocked(s:Session,at:be.core.Float4x4,low:be.core.Vec3,high:be.core.Vec3) -> bool {
     let half = high.sub(low).scale(0.5)
@@ -103,4 +126,13 @@ test "a floor over the land is stood on, a roof high over it isn't, and a box in
     let r = gallery_fixture()
     add_solid(mut r.solids,be.core.Float4x4.translate(be.core.Vec3.new(0.0,110.0,0.0)),[4.0,1.0,4.0],be.core.Vec3.ZERO)
     assert floor_under(o,r,here).land
+}
+
+test "a look meets the near face of a turned box, and misses what is beside it" {
+    let b = box_block(forest.rules.faced(be.core.Vec3.new(0.0,1.0,10.0),be.core.Vec3.new(1.0,0.0,0.0),be.core.Vec3.splat(1.0)),be.core.Vec3.new(2.0,4.0,6.0))
+    let .Some((d,n)) = block_hit(b,be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,1.0)) else { assert false; return }
+    assert be.core.abs(d-9.0) < 0.001 && n.z < -0.999
+    assert block_hit(b,be.core.Vec3.new(4.0,0.0,0.0),be.core.Vec3.new(0.0,0.0,1.0)).is_none() && block_hit(b,be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,-1.0)).is_none()
+    let .Some((_,up)) = block_hit(b,be.core.Vec3.new(0.0,9.0,10.0),be.core.Vec3.new(0.0,-1.0,0.0)) else { assert false; return }
+    assert up.y > 0.999
 }

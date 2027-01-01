@@ -48,11 +48,14 @@ fn post(at:be.core.Vec3,down:f32) -> be.core.Float4x4 {
 }
 
 /// How many of the player's logs the pieces take: each log is used up before the next is begun (StackLogsByScale).
-pub fn logs_for(all:Vec<Timber>) -> u64 {
+pub fn logs_for(all:Vec<Timber>) -> u64 { logs_making(all,LOG_MAKES) }
+
+/// The same where one log makes `makes` lengths.
+pub fn logs_making(all:Vec<Timber>,makes:f32) -> u64 {
     let left:f32 = 0.0
     let n:u64 = 0
     for t in all {
-        if left <= 0.0 { n += 1; left = LOG_MAKES }
+        if left <= 0.0 { n += 1; left = makes }
         left -= t.long
     }
     n
@@ -62,10 +65,25 @@ pub fn logs_for(all:Vec<Timber>) -> u64 {
 /// `log` is the floor log's box; its model begins at zero and runs along z.
 pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> {
     let out:Vec<Timber> = []
-    if ring.len() < 3 { return out }
+    let (_,rows) = chord_rows(ring,log.x*1.025)
+    for (a,b) in rows {
+        let way = b.sub(a)
+        let n = be.core.max(be.core.ceil(way.length()/(log.z*2.0)),1.0).to_u64()
+        let long = way.length()/n.to_f32()/log.z
+        for i in 0..n {
+            let at = a.add(way.scale(i.to_f32()/n.to_f32()))
+            out.push(Timber { at:faced(be.core.Vec3.new(at.x,y,at.z),way,be.core.Vec3.new(1.0,1.0,long)),long })
+        }
+    }
+    out
+}
+
+/// How many rows `wide` apart cover a ring, and where each begins and ends, at the height of the first corner.
+fn chord_rows(ring:Vec<be.core.Vec3>,wide:f32) -> (u64,Vec<(be.core.Vec3,be.core.Vec3)>) {
+    let out:Vec<(be.core.Vec3,be.core.Vec3)> = []
+    if ring.len() < 3 { return (0,out) }
     let first = ring[1].sub(ring[0])
     let (right,_,ahead) = axes_along(be.core.Vec3.new(first.x,0.0,first.z))
-    let wide = log.x*1.025
     let lo = be.core.Vec3.new(1.0e9,0.0,1.0e9)
     let hi = be.core.Vec3.new(-1.0e9,0.0,-1.0e9)
     let flat:Vec<be.core.Vec3> = []
@@ -76,7 +94,7 @@ pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> 
         lo = lo.min(q)
         hi = hi.max(q)
     }
-    // Corners on the outside go out a little further, so that the floor covers the beams.
+    // Corners on the outside go out a little further, so that it covers the beams.
     let over = 0.65*wide
     for k in 0..flat.len() {
         let p = flat[k]
@@ -87,17 +105,9 @@ pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> 
     let rows = be.core.ceil((hi.z-lo.z+2.0*over)/wide).to_u64()
     for r in 0..rows {
         let z = from+r.to_f32()*wide
-        for (x0,x1) in chords(flat,z+0.001) {
-            let long = x1-x0
-            let n = be.core.max(be.core.ceil(long/(log.z*2.0)),1.0).to_u64()
-            let each = long/n.to_f32()
-            for i in 0..n {
-                let at = ring[0].add(right.scale(x0+each*i.to_f32())).add(ahead.scale(z))
-                out.push(Timber { at:faced(be.core.Vec3.new(at.x,y,at.z),right,be.core.Vec3.new(1.0,1.0,each/log.z)),long:each/log.z })
-            }
-        }
+        for (x0,x1) in chords(flat,z+0.001) { let on = ring[0].add(ahead.scale(z)); out.push((on.add(right.scale(x0)),on.add(right.scale(x1)))) }
     }
-    out
+    (rows,out)
 }
 
 // Where a line at `z` is inside the polygon.

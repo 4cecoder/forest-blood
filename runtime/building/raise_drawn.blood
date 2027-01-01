@@ -1,0 +1,90 @@
+namespace forest.host
+
+// Floors, roofs and stairs of the player's own: their rules' pieces as models, and what is solid of them.
+
+// What pieces there are, in a box round the points.
+fn raised_drawn(points:Vec<be.core.Vec3>,tall:f32,logs:u64,pieces:Vec<PlanPiece>,move blocks:Vec<Block>) -> Raised {
+    let lo = be.core.Vec3.splat(1.0e9)
+    let hi = be.core.Vec3.splat(-1.0e9)
+    for p in points { lo = lo.min(p); hi = hi.max(p) }
+    lo.y -= 0.5
+    hi.y += tall
+    from_pieces(be.core.Float4x4.translate(lo.add(hi).scale(0.5)),hi.sub(lo).scale(0.5),forest.rules.LOG,logs,pieces,blocks)
+}
+
+// A box round a log that begins at its own zero and runs along z, `over` above that.
+fn log_block(t:forest.rules.Timber,size:be.core.Vec3,over:f32) -> Block {
+    let way = t.at.rotate(be.core.Vec3.new(0.0,0.0,1.0))
+    let middle = t.at.transform(be.core.Vec3.new(0.0,over,size.z*0.5))
+    box_block(forest.rules.faced(middle,way,be.core.Vec3.splat(1.0)),be.core.Vec3.new(size.x*1.03,size.y,size.z*t.long))
+}
+
+// The height between a half log's own zero and its middle, from its prefab: 0.54 up and then 0.3 down.
+const HALF_LOG_OVER:f32 = 0.24
+// The same for a roof's whole log.
+const ROOF_LOG_OVER:f32 = 0.39
+
+fn raise_floor(p:Plan,ring:Vec<be.core.Vec3>) -> Raised {
+    if ring.len() < 3 { return raised_drawn(ring,0.5,0,[],[]) }
+    let rows = forest.rules.floor_rows(ring,ring[0].y,p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    let blocks:Vec<Block> = []
+    for t in rows { pieces.append_move(moved_by(t.at,p.log)); blocks.push(log_block(t,p.log_size,HALF_LOG_OVER)) }
+    raised_drawn(ring,1.0,forest.rules.logs_making(rows,forest.rules.FLOOR_MAKES),pieces,blocks)
+}
+
+/// A roof's last point is over its first: how high it goes.
+pub fn roof_points(ring:Vec<be.core.Vec3>,tall:f32) -> Vec<be.core.Vec3> {
+    let out = ring.clone()
+    if !ring.is_empty() { out.push(ring[0].add(be.core.Vec3.new(0.0,tall,0.0))) }
+    out
+}
+
+fn raise_roof(p:Plan,points:Vec<be.core.Vec3>) -> Raised {
+    if points.len() < 4 { return raised_drawn(points,0.5,0,[],[]) }
+    let ring = points.clone()
+    let tall = ring[ring.len()-1].y-ring[0].y
+    ring.truncate(ring.len()-1)
+    let logs = forest.rules.roof_logs(ring,tall,p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    let blocks:Vec<Block> = []
+    for t in logs { pieces.append_move(moved_by(t.at,p.log)); blocks.push(log_block(t,be.core.Vec3.new(p.log_size.x,0.8,p.log_size.z),ROOF_LOG_OVER)) }
+    raised_drawn(ring,tall+1.0,forest.rules.logs_making(logs,forest.rules.ROOF_MAKES),pieces,blocks)
+}
+
+fn raise_stairs(p:Plan,points:Vec<be.core.Vec3>,o:Outdoors,s:Session) -> Raised {
+    let low:Vec<f32> = [floor_under(o,s,be.core.Vec3.new(q.x,q.y-4.0,q.z)).y for q in points]
+    let all = forest.rules.stair_pieces(points,low,p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    for t in all.pieces { pieces.append_move(moved_by(t.at,if t.post { p.deck } else { p.log })) }
+    let blocks:Vec<Block> = [box_block(b.0,b.1) for b in all.solids]
+    raised_drawn(points,1.0,all.pieces.len(),pieces,blocks)
+}
+
+fn drawn_plan(kind:u64,log:be.core.Vec3) -> Plan {
+    let one:Vec<PlanPiece> = [PlanPiece { model:3,at:be.core.Float4x4.IDENTITY }]
+    Plan { kind,away:1,corners:0.75,group:0,ground:forest.rules.Ground {},anywhere:false,ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,
+        built:[],unlit:[],lit:[],solids:[],uses:[],free:true,log:one.clone(),deck:one,log_size:log,deck_size:be.core.Vec3.ZERO,chunks:[] }
+}
+
+test "a floor and a roof are raised from their points, and cost logs" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.new(0.0,5.0,0.0),be.core.Vec3.new(0.0,5.0,12.0),be.core.Vec3.new(10.0,5.0,12.0),be.core.Vec3.new(10.0,5.0,0.0)]
+    let f = raise_floor(drawn_plan(82,be.core.Vec3.new(1.39,0.69,12.7)),ring)
+    assert f.ghost.len() == f.blocks.len() && f.needs[0].item == 78 && f.needs[0].amount > 4 && f.needs[0].amount < f.ghost.len()
+    let r = raise_roof(drawn_plan(81,be.core.Vec3.new(1.33,1.38,7.3)),roof_points(ring,4.0))
+    assert r.ghost.len() == 22 && away_from(r,be.core.Vec3.new(5.0,9.5,6.0)) == 0.0
+    assert raise_floor(drawn_plan(82,be.core.Vec3.splat(1.0)),[]).ghost.is_empty()
+}
+
+test "a floor, a roof and stairs come back from a save as they were drawn, piece for piece" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.new(0.1,5.3,-0.7),be.core.Vec3.new(0.3,5.3,11.9),be.core.Vec3.new(10.7,5.3,12.1),be.core.Vec3.new(9.9,5.3,0.2)]
+    let flight:Vec<be.core.Vec3> = [be.core.Vec3.new(0.1,0.0,0.3),be.core.Vec3.new(0.2,4.1,11.7)]
+    let lots:Vec<Lot> = [drawn_lot(82,ring),drawn_lot(81,roof_points(ring,3.66)),drawn_lot(83,flight)]
+    for i in 0..3 { lots[i].given = [i+1]; lots[i].done = i == 1 }
+    let .Some(back) = lots_from(std.json.encode(LotFile { version:1,lots:lots.clone() })) else { assert false; return }
+    assert back == lots
+    let (floor,roof) = (drawn_plan(82,be.core.Vec3.new(1.39,0.69,12.7)),drawn_plan(81,be.core.Vec3.new(1.33,1.38,7.3)))
+    assert raise_floor(floor,lot_points(back[0])).blocks.len() == raise_floor(floor,ring).blocks.len()
+    assert raise_roof(roof,lot_points(back[1])).blocks.len() == raise_roof(roof,roof_points(ring,3.66)).blocks.len()
+    assert lot_points(back[2]) == flight
+}

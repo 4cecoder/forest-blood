@@ -4,17 +4,17 @@ namespace forest.rules
 // WallDefensive kinds. Everything is worked out from one log's box: its width, its height and its length.
 
 @derive(Copy, Eq)
-pub enum Fence { Wall, Spiked, Sticks, Bones }
+pub enum Fence { Wall, Spiked, Sticks, Bones, Rocks }
 
 pub fn fence_of(kind:u64) -> Option<Fence> {
-    match kind { 271 => .Some(.Wall), 280 => .Some(.Spiked), 272 => .Some(.Sticks), 274 => .Some(.Bones), _ => .None }
+    match kind { 271 => .Some(.Wall), 280 => .Some(.Spiked), 272 => .Some(.Sticks), 274 => .Some(.Bones), 273 => .Some(.Rocks), _ => .None }
 }
 
 /// The item that a log is, from the chunks' _logItemId.
 pub const LOG:u64 = 78
 
 /// What one piece costs: a log, a stick or a bone (_logItemId of each kind's chunk).
-pub fn fence_item(f:Fence) -> u64 { match f { .Wall | .Spiked => LOG, .Sticks => 57, .Bones => 178 } }
+pub fn fence_item(f:Fence) -> u64 { match f { .Wall | .Spiked => LOG, .Sticks => 57, .Bones => 178, .Rocks => 53 } }
 
 /// WallArchitect._closureSnappingDistance, _maxPoints and _minAngleBetweenEdges; FoundationArchitect has its own two.
 pub const RING_SNAP:f32 = 2.5
@@ -27,11 +27,11 @@ const SPREAD:f32 = 4.0
 
 /// The longest stretch that is one building of its own.
 pub fn longest(f:Fence,log:be.core.Vec3) -> f32 {
-    match f { .Wall => log.z*2.0, .Spiked => log.z*5.49, .Sticks | .Bones => log.z*5.0*SPREAD }
+    match f { .Wall => log.z*2.0, .Spiked => log.z*5.49, .Sticks | .Bones => log.z*5.0*SPREAD, .Rocks => ROCK*ROCKS_MOST.to_f32() }
 }
 
 /// How near the last point a new one may not be.
-pub fn nearest(f:Fence,log:be.core.Vec3) -> f32 { match f { .Wall => log.x, _ => log.z } }
+pub fn nearest(f:Fence,log:be.core.Vec3) -> f32 { match f { .Wall => log.x, .Rocks => ROCK, _ => log.z } }
 
 /// The points along an edge, its ends included, so that no stretch is longer than `most`.
 pub fn edge_points(a:be.core.Vec3,b:be.core.Vec3,most:f32) -> Vec<be.core.Vec3> {
@@ -75,7 +75,7 @@ fn placed(at:be.core.Vec3,x:be.core.Vec3,y:be.core.Vec3,z:be.core.Vec3) -> be.co
 
 /// Where each piece of one stretch stands. Each is one of its cost.
 pub fn fence_pieces(f:Fence,a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
-    match f { .Wall => wall_logs(a,b,log), .Spiked => spikes(a,b,log), .Sticks => sticks(a,b,log), .Bones => bones(a,b,log) }
+    match f { .Wall => wall_logs(a,b,log), .Spiked => spikes(a,b,log), .Sticks => sticks(a,b,log), .Bones => bones(a,b,log), .Rocks => [rock_row(a,b)] }
 }
 
 fn up(h:f32) -> be.core.Vec3 { be.core.Vec3.new(0.0,h,0.0) }
@@ -126,6 +126,22 @@ fn bones(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4
     out
 }
 
+// RockFenceChunkArchitect: one piece of wall for one to five rocks in a row, each this far on, and sunk a little.
+const ROCK:f32 = 0.9
+const ROCKS_MOST:u64 = 5
+const ROCK_SUNK:f32 = 0.15
+
+/// How many rocks long a stretch is, and what it costs.
+pub fn rocks_in(a:be.core.Vec3,b:be.core.Vec3) -> u64 { std.num.min(be.core.max(be.core.round(flat_of(b.sub(a)).length()/ROCK),1.0).to_u64(),ROCKS_MOST) }
+pub fn rocks_cost(long:u64) -> u64 { match long { 1 => 2, 2 | 3 => 4, 4 => 8, _ => 9 } }
+
+// The model's first rock is at its zero and the others go back from it. It's stretched a little to end where the next begins.
+fn rock_row(a:be.core.Vec3,b:be.core.Vec3) -> be.core.Float4x4 {
+    let way = b.sub(a)
+    let n = rocks_in(a,b).to_f32()
+    faced(a.add(way.scale(0.5/n)).sub(up(ROCK_SUNK)),way.scale(-1.0),be.core.Vec3.new(1.0,1.0,way.length()/(n*ROCK)))
+}
+
 /// What stops the player at one stretch: a box of this size, whose middle and turn the matrix gives. A spiked wall's box is
 /// a guess; the others are the chunk's own.
 pub fn fence_solid(f:Fence,a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> (be.core.Float4x4,be.core.Vec3) {
@@ -133,7 +149,8 @@ pub fn fence_solid(f:Fence,a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> (b
     let size = match f {
         .Wall => be.core.Vec3.new(1.75,0.9*WALL_TALL.to_f32()*log.x,long),
         .Spiked => be.core.Vec3.new(log.x,log.y,long),
-        .Sticks | .Bones => be.core.Vec3.new(log.z*2.0,log.y,long)
+        .Sticks | .Bones => be.core.Vec3.new(log.z*2.0,log.y,long),
+        .Rocks => be.core.Vec3.new(ROCK,2.25,long)
     }
     (faced(a.add(b).scale(0.5).add(up(size.y*0.5)),b.sub(a),be.core.Vec3.splat(1.0)),size)
 }
@@ -179,4 +196,12 @@ test "an edge may go on or turn, but not fold back" {
     let on = be.core.Vec3.new(1.0,0.0,0.0)
     assert bends(on,on,30.0) && bends(on,be.core.Vec3.new(0.0,0.0,1.0),30.0)
     assert !bends(on,be.core.Vec3.new(-1.0,0.0,0.1),30.0) && bends(on,be.core.Vec3.new(-1.0,0.0,1.0),30.0)
+}
+
+test "a rock wall is cut into pieces of up to five rocks" {
+    let b = be.core.Vec3.new(0.0,0.0,4.5)
+    assert rocks_in(be.core.Vec3.ZERO,b) == 5 && rocks_cost(5) == 9 && rocks_cost(1) == 2 && rocks_in(be.core.Vec3.ZERO,be.core.Vec3.new(1.7,0.0,0.0)) == 2
+    let r = fence_pieces(.Rocks,be.core.Vec3.ZERO,b,be.core.Vec3.splat(1.0))
+    assert r.len() == 1 && be.core.abs(r[0].transform(be.core.Vec3.new(0.0,0.0,-3.6)).z-4.05) < 0.001 && r[0].determinant() > 0.0
+    assert be.core.abs(longest(.Rocks,be.core.Vec3.ZERO)-4.5) < 0.001 && fence_item(.Rocks) == 53
 }

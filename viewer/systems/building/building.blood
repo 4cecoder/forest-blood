@@ -1,7 +1,7 @@
 namespace viewer
 
 // Building from the survival book. This file keeps what stands and says who takes each step; placing.blood chooses a place,
-// filling.blood brings a plan its ingredients, hearth.blood and stores.blood are what finished things do, marks.blood shows
+// drawing.blood and covering.blood draw from point to point, filling.blood brings a plan its ingredients, hearth.blood and stores.blood are what finished things do, marks.blood shows
 // what the player can do, and ghost.blood and flames.blood draw.
 
 /// One plan or building: what is kept of it, what it consists of, and what shows of it now.
@@ -38,6 +38,7 @@ fn begin_building(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Cloc
 /// Whether the book can hand this plan over to be placed.
 fn can_plan(ui:Ui,kind:u64) -> bool {
     if ui.cards.is_empty() { return false }
+    if forest.rules.swap_of(kind) is .Some(s) { return can_plan(ui,s.1) }
     let .Some(k) = forest.host.plan_of(ui.cards[0].out.plans,kind) else { return false }
     let p = ui.cards[0].out.plans.all[k]
     if p.free { !p.log.is_empty() } else { !p.needs.is_empty() }
@@ -86,7 +87,7 @@ fn trace_building(ui:Ui,g:Game) -> str {
         if s.lot.flame.lit { lit += 1 }
         for n in s.lot.given { given += n }
     }
-    let placing = if g.building.placing is .Some(p) { "{\"kind\":${p.kind},\"clear\":${p.clear},\"points\":${p.points.len()}}" } else { "null" }
+    let placing = if g.building.placing is .Some(p) { "{\"kind\":${p.kind},\"clear\":${p.clear},\"points\":${p.points.len()},\"tall\":${p.tall ?? 0.0},\"at\":[${p.at.x},${p.at.y},${p.at.z}],\"yaw\":${p.yaw},\"pieces\":${ui.cards[0].ghosts.pieces.len()}}" } else { "null" }
     let near = match g.building.near { .Nothing => "", .Plan { at } => "plan ${g.building.all[at].lot.kind}", .Spot { at,.. } => "use ${g.building.all[at].lot.kind}" }
     ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)}}"
 }

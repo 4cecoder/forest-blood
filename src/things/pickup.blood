@@ -49,6 +49,20 @@ pub fn story_pickup(b:[u8],entry:Entry,numbered:bool) -> Pickup fails { std.Malf
     out
 }
 
+// A bonus may begin below none, so that there often is none. Read as none, which makes it a little commoner than it was.
+fn none_below(b:[u8],mut c:Cursor) -> u64 fails { std.Malformed } {
+    let n = number(b,mut c,4)?
+    if n >= 0x80000000 { return 0 }
+    if n > 10000 { fail std.Malformed { at:c.pos-4 } }
+    n
+}
+
+test "a bonus from below none reads as none, and one that is far too large is refused" {
+    let b:[u8] = [255,255,255,255,2,0,0,0,255,255,0,0]
+    let c = Cursor { pos:0,end:12,be:false }
+    assert none_below(b,mut c)? == 0 && none_below(b,mut c)? == 2 && (try none_below(b,mut c)).is_err()
+}
+
 /// A PassengerView: which passenger it is.
 pub fn passenger(b:[u8],entry:Entry) -> u64 fails { std.Malformed } {
     check_range(entry.offset,entry.size,b.len())?
@@ -66,7 +80,7 @@ fn read_pickup(b:[u8],mut c:Cursor,edible:bool) -> Pickup fails { std.Malformed 
     out.least = counted(b,mut c,10000)?
     out.most = counted(b,mut c,10000)?
     out.item = counted(b,mut c,100000)?
-    for _ in 0..counted(b,mut c,32)? { out.extra.push((counted(b,mut c,10000)?,counted(b,mut c,10000)?,counted(b,mut c,100000)?)) }
+    for _ in 0..counted(b,mut c,32)? { out.extra.push((none_below(b,mut c)?,counted(b,mut c,10000)?,counted(b,mut c,100000)?)) }
     advance(mut c,8)? // weapon bonus and its amount
     out.presses = counted(b,mut c,3)?
     let flags:[bool;13] = [false;13]

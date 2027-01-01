@@ -1,0 +1,57 @@
+# Testing and playing by script
+
+`tools/play` builds, tests and plays the game on a hidden screen. Each command prints one JSON object and exits with 0 when all is well, so that scripts and AI
+agents can use it. `check` needs no game files; the others need the game, Xvnc, xdotool and xwd.
+
+| Before | Run |
+| --- | --- |
+| every commit | `tools/play check` |
+| every pull request | `tools/play smoke` |
+| a change to what is done over and over, loaded or freed | `tools/play leaks` |
+
+## Everything it can do
+
+```text
+Play and test Forest Blood without a desktop. Made for AI agents and scripts: every command prints one JSON object.
+
+  tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
+  tools/play smoke              play the standard scenarios side by side and check them
+  tools/play check              types, lint, unit tests and the build, side by side
+  tools/play leaks [NAME...]    do the same things over and over, and fail if memory grows, on the computer or the card
+  tools/play all                check, then smoke
+  tools/play doctor             will the game run on this screen? What is wrong and how to mend it; shows no window
+  tools/play view X Y Z YAW PITCH [FILE.png]   a picture of the world from there on the real graphics card. Y below 0 is
+                                metres over the ground; 9000+N is beside the place of waking at crash site N
+  tools/play live               a real window on the desktop whose code can change while it is played. Then, after every change:
+  tools/play live push          build this folder's code and put it into that window, without ending the game (live status: how
+                                it is). See docs/LIVE.md
+  tools/play compare A.png B.png   how far two pictures differ (0 = same)
+
+Steps for run, in order:
+  KEY          press a key: Return Escape Up Down Left Right space a..z F1 (X key names)
+  hold:KEY:S   hold a key for S seconds          type:TEXT    type letters
+  body:KEYS:WHAT:LEAST:MOST   hold keys (w, shift+w) and see a number of the trace's body between two
+  move:X,Y     put the mouse there               click[:X,Y]  left click (rclick: the right)
+  at:THING     in the bag: put the mouse on an item's number, mat:NUMBER for one on the crafting mat, or cog
+  down:B up:B  press or let go mouse button B (1 left, 3 right)        press:B:S    hold it for S seconds
+  look:DX,DY   move the mouse by that much       size:WxH     resize the window
+  goto:ITEM    face the nearest thing to take with that item's number, and walk until it's in reach
+  face:WHAT    walk to the nearest of what a tool works on, by its name in the trace's "wood" (case), and aim at it
+  wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
+  shot:NAME    save a PNG, and the state beside it
+  give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
+  idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
+  site:N       wake at crash site N (FOREST_SITE), wherever in the steps it stands; else any of them
+  intro        play a new game's opening (else FOREST_SKIP_INTRO leaves it out), wherever in the steps it stands
+  mem          memory in use now and at most, in MB
+               (idle: smoke fails above MAX %, 5 if not given; the open world lives on while you stand still)
+
+FOREST_SOUND=file:PATH.wav writes down what would be heard; otherwise games started here are silent.
+
+Options (before the steps): --level N (0 = title), --out DIR, --binary PATH, --install DIR, --saves DIR (kept between
+runs; else a fresh folder), --size WxH, --gl software (don't borrow the desktop's graphics card). Exit code 0 = all well, 1 = something failed, 2 = could not start.
+
+Example: tools/play run until:OPTIONS Return Return Return until:world shot:start hold:w:2 shot:walked
+Needs Xvnc, xdotool and xwd. It never opens a window on your own screen.
+
+```

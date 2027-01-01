@@ -7,14 +7,18 @@ struct Placing {
     kind:u64, turn:f32 = 0.0, turning:f32 = 0.0,
     at:be.core.Vec3 = be.core.Vec3.ZERO, up:be.core.Vec3 = be.core.Vec3.ZERO, yaw:f32 = 0.0, clear:bool = false,
     /// Free-form: the points set so far, and whether the next one closes the ring.
-    points:Vec<be.core.Vec3> = [], closes:bool = false
+    points:Vec<be.core.Vec3> = [], closes:bool = false,
+    /// The plan of the book that this one came from, where that may become either of two.
+    swap:u64 = 0,
+    /// A floor or a roof: what it goes on, whether it takes all of that, and a roof's height once its ring is drawn.
+    top:Option<Top> = .None, fills:bool = true, tall:Option<f32> = .None
 }
 
 const DEGREES:f32 = 57.29577951
 
 fn start_placing(mut ui:Ui,mut g:Game,kind:u64) {
     if std.mem.take(mut ui.book) is .Some(b) { b.chosen = .None; ui.book = .Some(b) }
-    g.building.placing = .Some(Placing { kind })
+    g.building.placing = .Some(Placing { kind:if forest.rules.swap_of(kind) is .Some(s) { s.1 } else { kind },swap:kind })
     g.building.near = .Nothing
     // The press that chose it in the book doesn't put it down.
     g.hands.struck = false
@@ -23,6 +27,7 @@ fn start_placing(mut ui:Ui,mut g:Game,kind:u64) {
 /// True when the picture changes, which is always: the ghost shimmers.
 fn step_placing(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     let .Some(p) = std.mem.take(mut g.building.placing) else { return false }
+    swap_kind(ui,g,mut p)
     let k = plan_at(ui,p.kind)
     if g.hands.held & bit(ACT_ROTATE) != 0 && p.points.is_empty() {
         p.turning += dt
@@ -31,7 +36,7 @@ fn step_placing(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     let click = g.hands.struck
     g.hands.struck = false
     let free = ui.cards[0].out.plans.all[k].free
-    let over = if free { step_points(mut ui,mut g,mut p,k,click) } else { step_whole(mut ui,mut g,mut p,k,click) }
+    let over = if free { if goes_on_top(p.kind) { step_over(mut ui,mut g,mut p,k,click) } else { step_points(mut ui,mut g,mut p,k,click) } } else { step_whole(mut ui,mut g,mut p,k,click) }
     if !over { g.building.placing = .Some(p) } else { play_cue(mut ui,.PlacePlan) }
     show_ghosts(mut ui,g)
     true
@@ -51,6 +56,7 @@ fn aim(ui:Ui,g:Game,away:u64) -> (be.core.Vec3,f32) {
 }
 
 fn step_whole(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
+    if forest.rules.mount_of(p.kind) is .Some(m) { return step_mount(mut ui,mut g,mut p,m,click) }
     let plan = ui.cards[0].out.plans.all[k]
     let (at,look) = aim(ui,g,plan.away)
     p.yaw = g.session.eye.yaw*DEGREES+p.turn
@@ -82,56 +88,38 @@ fn step_whole(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
     true
 }
 
-/// What the ghost of a free-form plan shows: the edges so far, and one to the place looked at.
-fn drawn_so_far(p:Placing) -> Vec<be.core.Vec3> { let out = p.points.clone(); out.push(p.at); out }
-
-fn flat_way(a:be.core.Vec3,b:be.core.Vec3) -> be.core.Vec3 { be.core.Vec3.new(b.x-a.x,0.0,b.z-a.z) }
-
-// Draw from point to point: a click sets one, the build key sets the last, the other button takes one back and the rotate
-// key closes the ring.
-fn step_points(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
-    let plan = ui.cards[0].out.plans.all[k]
-    let fence = forest.rules.fence_of(p.kind)
-    let n = p.points.len()
-    let (at,look) = aim(ui,g,plan.away)
+/// Which of its two a plan of the book is here.
+fn swap_kind(ui:Ui,g:Game,mut p:Placing) {
+    let .Some((here,else_)) = forest.rules.swap_of(p.swap) else { return }
+    if !p.points.is_empty() || p.tall.is_some() { return }
+    let (at,look) = aim(ui,g,1)
     let f = forest.host.floor_under(ui.cards[0].out,g.session,at)
-    p.at = be.core.Vec3.new(at.x,f.y,at.z)
-    if fence.is_none() {
-        // A foundation is level: its first corner's height is everybody's.
-        p.at.y = if n > 0 { p.points[0].y } else { be.core.min(be.core.max(look,f.y),f.y+forest.rules.HANG_MOST)+plan.log_size.y*0.5 }
+    let it = match p.swap {
+        5000 => f.wet,
+        5010 => f.land && look < f.y+forest.rules.WALKWAY_LOW && looked_top(ui,g).is_none(),
+        5030 => building_hit(ui,g,look_way(g),forest.rules.mount_reach(.Wall)) is .Some(h) && forest.rules.mount_takes(.Wall,h.out.y),
+        _ => false
     }
-    let most = if fence.is_some() { forest.rules.WALL_POINTS } else { forest.rules.FOUNDATION_POINTS }
-    let bend = if fence.is_some() { forest.rules.WALL_ANGLE } else { forest.rules.FOUNDATION_ANGLE }
-    let least = if fence is .Some(w) { forest.rules.nearest(w,plan.log_size) } else { plan.log_size.x }
-    p.closes = n > 2 && flat_way(p.at,p.points[0]).length() < forest.rules.RING_SNAP
-    if p.closes { p.at = p.points[0] }
-    let far = n == 0 || flat_way(p.points[n-1],p.at).length() > least
-    let turns = n < 2 || forest.rules.bends(flat_way(p.points[n-2],p.points[n-1]),flat_way(p.points[n-1],p.at),bend)
-    p.clear = n < most && far && turns
-    if g.hands.second && n > 0 { p.points.truncate(n-1); g.hands.second = false; return false }
-    let build = take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE))
-    let closing = n > 2 && take_press(mut g,bit(ACT_ROTATE))
-    if closing { finish_points(mut ui,mut g,p,true); return true }
-    // The build key ends with a last point, or without one where there is no room for it.
-    if (click || build) && p.clear {
-        let ring = p.closes
-        if !ring { p.points.push(p.at) }
-        if ring || build && enough(p) { finish_points(mut ui,mut g,p,ring || fence.is_none()); return true }
-    } else if build && enough(p) { finish_points(mut ui,mut g,p,fence.is_none()); return true }
-    false
+    p.kind = if it { here } else { else_ }
 }
 
-// A wall needs two points, a foundation three.
-fn enough(p:Placing) -> bool { p.points.len() >= (if forest.rules.fence_of(p.kind).is_some() { 2u64 } else { 3u64 }) }
-
-// Each stretch of a wall is a building of its own; a foundation is one.
-fn finish_points(mut ui:Ui,mut g:Game,p:Placing,ring:bool) {
-    let .Some(f) = forest.rules.fence_of(p.kind) else { add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.points)); return }
-    let most = forest.rules.longest(f,ui.cards[0].out.plans.all[plan_at(ui,p.kind)].log_size)
-    for i in 1..p.points.len()+(if ring { 1 } else { 0 }) {
-        let (a,b) = (p.points[i-1],p.points[i%p.points.len()])
-        let cut = forest.rules.edge_points(a,b,most)
-        for j in 1..cut.len()-1 { cut[j].y = forest.host.floor_under(ui.cards[0].out,g.session,cut[j]).y }
-        for j in 1..cut.len() { add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,[cut[j-1],cut[j]])) }
+// What hangs: on the building looked at, or under the one overhead.
+fn step_mount(mut ui:Ui,mut g:Game,mut p:Placing,m:forest.rules.Mount,click:bool) -> bool {
+    let way = look_way(g)
+    let far = forest.rules.mount_reach(m)
+    let hit = building_hit(ui,g,if m is .Ceiling { be.core.Vec3.new(0.0,1.0,0.0) } else { way },far)
+    p.clear = false
+    p.up = be.core.Vec3.new(0.0,1.0,0.0)
+    p.yaw = g.session.eye.yaw*DEGREES+p.turn
+    p.at = g.session.eye.pos.add(way.scale(far*0.8))
+    if hit is .Some(h) && forest.rules.mount_takes(m,h.out.y) {
+        p.at = h.at
+        p.clear = true
+        if m is .Wall { p.yaw = be.core.atan2(h.out.x,h.out.z)*DEGREES }
+        // Skins lie flat on what they are on, except under it.
+        if m is .Face && h.out.y > -0.9 { p.up = h.out }
     }
+    if !p.clear || !(take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE)) || click) { return false }
+    add_stead(mut ui,mut g,forest.host.whole_lot(p.kind,p.at,p.up,p.yaw))
+    true
 }
