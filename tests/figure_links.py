@@ -39,7 +39,7 @@ def main():
         assert report["seat_cycles"] == 5, report
         mappings = runpy.run_path(str(ROOT / "tools/clip_report.py"))["BINDINGS"]
         expected = {key for (_, key), role in mappings.items() if role.startswith(("hold ", "strike ", "carry"))}
-        assert len(expected) == 22 and set(report["hand_actions"]) == expected, report
+        assert len(expected) == 28 and set(report["hand_actions"]) == expected, report
         companion = any(link["role"] == "seat companion" and link["bones"] == link["linked_bones"] > 0
                         for link in report["links"])
         assert any(gap["code"] == "N103" for gap in report["gaps"]) == (not companion)

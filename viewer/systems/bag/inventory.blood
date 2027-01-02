@@ -42,6 +42,7 @@ fn run_inventory(mut ui:Ui,mut g:Game) -> bool needs { Display,Gl,std.sys.Clock,
     play_cue(mut ui,.OpenBag)
     let now = std.sys.Clock.now()
     let d = OpenBag { before:now,lived:now }
+    d.frame.light = forest.host.inventory_light(g.run.time)
     let left = mat_loop(mut ui,mut mat,mut g,mut d)
     // Parts that aren't on their weapon yet come back, and the crafting mat is emptied.
     if d.fitting is .Some(f) { forest.rules.end_fitting(mat.scene.catalog,mut g.bag,f) }

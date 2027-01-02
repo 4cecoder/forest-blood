@@ -1,0 +1,79 @@
+namespace forest.host
+
+pub struct HeldModel { pub model:i32, pub offset:be.core.Float4x4 }
+
+// Owner IDs in the installed player hierarchy. Never use the similarly named
+// inventory renderers, pickup meshes or inactive collision helpers.
+fn held_models(s:Stock,mut w:Work,k:u64,c:Cast) {
+    let .Some(axe) = c.owners.lookup("8726") else { return }
+    let .Some(parent) = c.ids.lookup(c.scene.transforms[axe].parent.path) else { return }
+    let .Some(socket) = c.ids.lookup(c.scene.transforms[parent].parent.path) else { return }
+    let names = names_of(c)
+    if names.lookup(c.scene.transforms[socket].owner.path) != .Some("rightHandHeld") { return }
+    let back = c.matrices[socket].inverse()
+    let choices:Vec<(u64,str)> = [
+        (57,"11959"),(105,"14291"),(53,"12214"),(106,"13730"),(56,"8617"),(177,"9080"),
+        (141,"13231"),(145,"9933"),(142,"9579"),(61,"8517"),(44,"10293"),
+        (86,"9075"),(87,"12035"),(88,"12203"),(95,"10049"),(96,"11250"),(138,"9908"),
+        (178,"13530"),(180,"10409"),(184,"11577"),(257,"12080"),(265,"10883"),(82,"8710"),
+        (46,"10063"),(81,"8611"),(175,"8805"),(43,"10959"),(291,"11291"),
+        (94,"8581"),(130,"9687")
+    ]
+    for (item,owner) in choices {
+        let .Some(i) = c.owners.lookup(owner) else { continue }
+        if !under(c,i,socket) { continue }
+        let model = add_model(s,mut w,k,c,[(owner.clone(),be.core.Float4x4.IDENTITY)])
+        if model < 0 { continue }
+        w.out.figures.held.insert(item,HeldModel { model,offset:back.mul(c.matrices[i]) })
+        w.out.figures.report.held_models.push(item)
+    }
+    // Compound handhelds share one socket transform and retain material slots.
+    for (item,root) in [(267u64,"10398"),(294u64,"11491"),(71u64,"11477")] {
+        let .Some(i) = c.owners.lookup(root) else { continue }
+        if !under(c,i,socket) { continue }
+        let pieces:Vec<(str,be.core.Float4x4)> = []
+        for f in c.scene.filters {
+            let .Some(j) = c.owners.lookup(f.owner.path) else { continue }
+            if under(c,j,i) { pieces.push((f.owner.path.clone(),back.mul(c.matrices[j]))) }
+        }
+        let model = add_model(s,mut w,k,c,pieces)
+        if model < 0 { continue }
+        w.out.figures.held.insert(item,HeldModel { model,offset:be.core.Float4x4.IDENTITY })
+        w.out.figures.report.held_models.push(item)
+    }
+    for e in s.crates[k].dir.entries {
+        if e.class_id != 137 { continue }
+        let .Ok(found) = (try forest.unity.skinned_renderer(s.crates[k].bytes,e)) else { continue }
+        let .Some(r) = found else { continue }
+        let item:u64 = match r.owner {
+            "14344" => 281, "10394" => 230, "12687" => 306, "10766" => 79, "11386" => 279, "10306" => 261, _ => 0
+        }
+        if item == 0 { continue }
+        let .Some(i) = c.owners.lookup(r.owner) else { continue }
+        if !under(c,i,socket) { continue }
+        // Renderer transforms can be far outside the rig. Bake the installed
+        // joint palette into socket space once, without exporting a mesh.
+        let slots:Vec<u32> = []
+        let frames:Vec<be.core.Float4x4> = []
+        for bone in r.bones {
+            let .Some(j) = c.ids.lookup(bone.path) else { break }
+            if bone.file != 0 || !under(c,j,socket) { break }
+            slots.push(frames.len().to_u32())
+            frames.push(back.mul(c.matrices[j]))
+        }
+        if slots.is_empty() || slots.len() != r.bones.len() { continue }
+        let .Some(part) = skin_model(s,mut w,k,r,slots,.Always,"held $item") else { continue }
+        let data:Vec<u32> = []
+        if !skin_frame(part,frames,mut data) { continue }
+        let n = part.model.to_u64()
+        let base = w.out.models[n].base*SHAPE
+        let reach:f32 = 0.0
+        for j in 0..data.len() {
+            w.out.corners[base+j] = std.f32.from_bits(data[j])
+            if j%SHAPE == 2 { reach = be.core.max(reach,row_vec(w.out.corners,base+j-2).length()) }
+        }
+        w.out.models[n].reach = reach
+        w.out.figures.held.insert(item,HeldModel { model:part.model.cast_signed(),offset:be.core.Float4x4.IDENTITY })
+        w.out.figures.report.held_models.push(item)
+    }
+}

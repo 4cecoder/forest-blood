@@ -11,7 +11,7 @@ pub struct Showing { pub view:u32, pub copies:u64 = 1,
     /// It's on the body.
     pub worn:bool = false }
 
-pub struct MatFrame { pub w:u64 = 0, pub h:u64 = 0, pub px:Vec<u32> = [], pub who:Vec<u32> = [] }
+pub struct MatFrame { pub light:f32 = 1.0, pub w:u64 = 0, pub h:u64 = 0, pub px:Vec<u32> = [], pub who:Vec<u32> = [] }
 
 @derive(Copy)
 struct Nail { p:be.core.Vec3, n:be.core.Vec3, t:be.core.Vec3, side:f32, u:f32, v:f32 }
@@ -530,7 +530,7 @@ pub fn draw_mat(mut m:MatScene,mut f:MatFrame,showing:Vec<Showing>,w:u64,h:u64,m
         kept.dark = hits_over(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,.SunThings),SUN_SIDE,SUN_SIDE,kept.ground.clone())
         kept.shaded = still
     }
-    if f.w != w || f.h != h { f = MatFrame { w,h,px:Vec.filled<u32>(w*h,0),who:Vec.filled<u32>(w*h,SCENERY) } }
+    if f.w != w || f.h != h { f = MatFrame { light:f.light,w,h,px:Vec.filled<u32>(w*h,0),who:Vec.filled<u32>(w*h,SCENERY) } }
     if part.w > 0 && part.h > 0 { draw_part(mut m,kept,mut f,part,from,eye) }
     m.kept = kept
     true
@@ -551,7 +551,7 @@ fn draw_part(mut m:MatScene,kept:Kept,mut f:MatFrame,part:Window,from:MatAim,eye
         for k in 0..out.len() { out[k] = lit_point(scene,kept.world,hits[strip*part.w*8+k],kept.dark,from,eye.eye,zoom) }
     })
     if m.gain == 0.0 { m.gain = mat_exposure(light) }
-    let px = finish_film(light,part,f.w,f.h,m.gain,m.lut)
+    let px = finish_film(light,part,f.w,f.h,m.gain*f.light,m.lut)
     for y in 0..part.h {
         for x in 0..part.w {
             let hit = hits[y*part.w+x]
@@ -662,4 +662,15 @@ test "the scenery's shadow with things laid over it is the shadow of both, in wh
         for k in 0..whole.len() { assert whole[k].near == laid[k].near; if laid[k].near > ground[k].near { over += 1 } }
         assert flats.len() == 3 && over > 1000
     }
+}
+
+pub fn inventory_light(time:f32) -> f32 {
+    let sky = daylight(time)
+    0.16+0.84*be.core.saturate(sky.up*3.0)
+}
+
+test "inventory follows daylight but keeps a readable night floor" {
+    assert inventory_light(180.0) > 0.1 && inventory_light(180.0) < 0.25
+    assert inventory_light(FIRST_TIME) > 0.99
+    assert inventory_light(85.0) > inventory_light(180.0) && inventory_light(85.0) < inventory_light(0.0)
 }
