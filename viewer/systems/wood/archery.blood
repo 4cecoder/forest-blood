@@ -7,7 +7,7 @@ struct Archery {
     pull:f32 = 0.0, zoom:f32 = 0.0, recovery:f32 = 0.0, shots:u64 = 0,
     primary:bool = false, secondary:bool = false, release:bool = false,
     arrows:Vec<Arrow> = [], impact:f32 = 0.0,
-    contact:be.core.Vec3 = be.core.Vec3.ZERO, tint:u32 = 0, lodged:Option<Arrow> = .None, linger:f32 = 0.0
+    contact:be.core.Vec3 = be.core.Vec3.ZERO, tint:u32 = 0
 }
 struct Arrow { bolt:bool, damage:f32, at:be.core.Vec3, velocity:be.core.Vec3, age:f32 = 0.0 }
 
@@ -42,8 +42,6 @@ fn fire_arrow(mut b:Archery,mut bag:forest.rules.Satchel,item:u64,at:be.core.Vec
 
 fn fly_arrows(mut ui:Ui,mut g:Game,dt:f32) {
     g.wood.bow.impact = be.core.max(0.0,g.wood.bow.impact-dt)
-    g.wood.bow.linger = be.core.max(0.0,g.wood.bow.linger-dt)
-    if g.wood.bow.linger == 0.0 { g.wood.bow.lodged = .None }
     if g.wood.bow.arrows.is_empty() { return }
     let left:Vec<Arrow> = []
     for arrow in move std.mem.take(mut g.wood.bow.arrows) {
@@ -76,8 +74,8 @@ fn fly_arrows(mut ui:Ui,mut g:Game,dt:f32) {
             g.wood.bow.contact = arrow.at
             g.wood.bow.tint = tint
             if arrow.bolt && solid {
-                g.wood.bow.lodged = .Some(arrow)
-                g.wood.bow.linger = 12.0
+                let d = arrow.velocity.normalize()
+                lodge_bolt(mut ui.cards[0],mut g.wood,BoltSite { x:arrow.at.x,y:arrow.at.y,z:arrow.at.z,dx:d.x,dy:d.y,dz:d.z })
             }
         } else if arrow.age < 6.0 { left.push(arrow) }
     }

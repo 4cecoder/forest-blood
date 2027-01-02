@@ -156,7 +156,10 @@ Press F9, type 306, press Enter and close F9 to inspect the crossbow.
 The crossbow uses its own string, limb and bolt attachments. Give yourself
 bolts with F9, 307, Enter before testing. The last shot leaves an empty rail.
 Run `python3 tests/crossbow.py` to check a two-shot cycle in a private save.
-Solid hits display the last bolt for up to 12 seconds. Other bows and internal
+Aim at an embedded bolt within reach and press E to recover it. Solid hits
+remain in the world across saves until collected. A full inventory leaves the
+bolt in place. Water and wildlife hits do not create pickups. Run
+`python3 tests/bolt_pickup.py` to exercise recovery. Other bows and internal
 weapon parts currently keep their rest pose. Some tools share generic
 swing clips. An icon is used when no 3D model is submitted.
 

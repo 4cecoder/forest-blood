@@ -33,18 +33,16 @@ fn flying_bolt(mut c:Card,g:Game) {
     if c.out.figures.bow_slots.len() < 4 { return }
     let .Some(rig) = c.out.figures.crossbow else { return }
     let slot = c.out.figures.bow_slots[3]
-    if g.wood.bow.lodged is .Some(stuck) { show_bolt(mut c,slot,rig.bolt,stuck,0.78) }
     for arrow in g.wood.bow.arrows {
         if !arrow.bolt { continue }
-        show_bolt(mut c,slot,rig.bolt,arrow,0.96)
+        show_bolt(mut c,slot,rig.bolt,arrow.at,arrow.velocity.normalize(),0.96)
     }
 }
 
-fn show_bolt(mut c:Card,slot:u64,model:i32,arrow:Arrow,length:f32) {
-    let forward = arrow.velocity.normalize()
+fn show_bolt(mut c:Card,slot:u64,model:i32,point:be.core.Vec3,forward:be.core.Vec3,length:f32) {
     let up = if be.core.abs(forward.y) > 0.99 { be.core.Vec3.new(1.0,0.0,0.0) } else { be.core.Vec3.new(0.0,1.0,0.0) }
     let turn = be.core.Quat.look_rotation(forward,up)
-    let at = be.core.Float4x4.trs_quat(arrow.at.sub(forward.scale(length)),turn,be.core.Vec3.splat(1.0))
+    let at = be.core.Float4x4.trs_quat(point.sub(forward.scale(length)),turn,be.core.Vec3.splat(1.0))
     forest.host.put_thing(mut c.out,slot,model,at,160.0)
 }
 
