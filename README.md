@@ -105,6 +105,27 @@ Crunch, FModBankParser, libvorbis and Unity's Post Processing Stack: [the full l
 [MIT](LICENSE) for this project's own code. Ported and vendored parts keep their licences, in `licenses/` and `vendor/bloodengine/`. The licence covers
 nothing of The Forest itself, which belongs to Endnight Games.
 
+### Item diagnostics
+
+Press **F9** in the world to browse the installed catalog. Tab cycles through
+all items, melee data, equipment, binding gaps and right-hand items. The last
+group includes ranged weapons. Use Up/Down, Page Up/Down or type an ID in the
+current filter. Backspace clears the number. Escape or F9 closes the panel.
+
+**Enter changes the current inventory.** It equips a copy, granting one if
+needed, or adds one non-equipment item. Carry limits apply. Use a test save.
+The world keeps running. Close the panel and click to try a swing.
+
+Opening F9 writes `item-report.json` beside the saves. Each row includes
+the catalog ID, name, slot and binding flags. I101 means no inventory view,
+I102 means no dedicated right-hand rig, I103 means no icon reference and
+C101 means missing grip clips. Some items intentionally lack views or icons.
+The weapon flag checks decoded melee data. A successful equip does not imply
+that an item's model, animation or use action is implemented.
+
+Run `python3 tests/item_panel.py` with a built viewer and local installation
+to browse, equip, add an item and swing in an isolated save.
+
 ### Figure diagnostics
 
 A world load writes `figure-report.json` in the save directory, normally
