@@ -73,6 +73,10 @@ fn held_models(s:Stock,mut w:Work,k:u64,c:Cast) {
             if j%SHAPE == 2 { reach = be.core.max(reach,row_vec(w.out.corners,base+j-2).length()) }
         }
         w.out.models[n].reach = reach
+        if item == 306 {
+            w.out.figures.crossbow = bind_crossbow(s,mut w,k,c,r,part)
+            if w.out.figures.crossbow.is_none() { gap(mut w.out.figures,"C306",s.crates[k].name,r.owner,"check crossbow joints, bolt and weapon clips") }
+        }
         w.out.figures.held.insert(item,HeldModel { model:part.model.cast_signed(),offset:be.core.Float4x4.IDENTITY })
         w.out.figures.report.held_models.push(item)
     }

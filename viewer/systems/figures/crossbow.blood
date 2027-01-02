@@ -1,0 +1,64 @@
+namespace viewer
+
+fn weapon_cycle(remaining:f32,ammo:u64) -> (u64,f32,bool) {
+    let elapsed = CROSS_SECONDS-remaining
+    if remaining > 0.0 && elapsed < RELEASE_SECONDS { return (3578,elapsed,false) }
+    if ammo == 0 { return (3282,0.0,false) }
+    if remaining <= 0.0 { return (3474,0.0,true) }
+    let time = elapsed-RELEASE_SECONDS
+    (3389,time,time >= 0.65)
+}
+
+fn bow_mesh(mut c:Card,g:Game,socket:be.core.Float4x4) needs { Gl } {
+    if c.out.figures.bow_slots.len() < 4 { return }
+    let (id,time,show) = weapon_cycle(g.wood.bow.recovery,forest.rules.count_of(g.bag.owned,307))
+    let .Some(pose) = forest.host.crossbow_pose(c.out,id,time,mut c.figures.updates) else { return }
+    Gl.bind_buffer(ARRAY,c.vertices)
+    Gl.part_of_words(ARRAY,(pose.base*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+    c.figures.weapon_cycle = pose.clip
+    c.figures.string_at = pose.string
+    for i in 0..pose.pieces.len() {
+        if i == 0 && !show { continue }
+        let (model,at) = pose.pieces[i]
+        // Clear the stock in the first-person view. The bolt mesh runs along local +Z.
+        if i == 0 { at = at.mul(be.core.Float4x4.trs_quat(be.core.Vec3.new(0.0,0.064,0.12),be.core.Quat.IDENTITY,be.core.Vec3.splat(1.0))) }
+        let slot = c.out.figures.bow_slots[i]
+        forest.host.put_thing(mut c.out,slot,model,socket.mul(at),5.0)
+    }
+}
+
+fn flying_bolt(mut c:Card,g:Game) {
+    c.figures.weapon_cycle = 0
+    for slot in c.out.figures.bow_slots { c.out.things[slot].models = [-1;4] }
+    if c.out.figures.bow_slots.len() < 4 { return }
+    let .Some(rig) = c.out.figures.crossbow else { return }
+    let slot = c.out.figures.bow_slots[3]
+    if g.wood.bow.lodged is .Some(stuck) { show_bolt(mut c,slot,rig.bolt,stuck,0.78) }
+    for arrow in g.wood.bow.arrows {
+        if !arrow.bolt { continue }
+        show_bolt(mut c,slot,rig.bolt,arrow,0.96)
+    }
+}
+
+fn show_bolt(mut c:Card,slot:u64,model:i32,arrow:Arrow,length:f32) {
+    let forward = arrow.velocity.normalize()
+    let up = if be.core.abs(forward.y) > 0.99 { be.core.Vec3.new(1.0,0.0,0.0) } else { be.core.Vec3.new(0.0,1.0,0.0) }
+    let turn = be.core.Quat.look_rotation(forward,up)
+    let at = be.core.Float4x4.trs_quat(arrow.at.sub(forward.scale(length)),turn,be.core.Vec3.splat(1.0))
+    forest.host.put_thing(mut c.out,slot,model,at,160.0)
+}
+
+fn bow_trace(c:Card) -> str {
+    let v = c.figures.string_at
+    let loaded = !c.out.figures.bow_slots.is_empty() && c.out.things[c.out.figures.bow_slots[0]].models[0] >= 0
+    "\"weapon_clip\":${c.figures.weapon_cycle},\"bolt\":$loaded,\"string\":[${v.x},${v.y},${v.z}]"
+}
+
+test "the crossbow fires before the reload and never draws a phantom last bolt" {
+    assert weapon_cycle(0.0,1) == (3474,0.0,true)
+    assert weapon_cycle(CROSS_SECONDS,1) == (3578,0.0,false)
+    assert weapon_cycle(3.5,1).0 == 3389 && !weapon_cycle(3.5,1).2
+    assert weapon_cycle(0.5,1).2
+    assert weapon_cycle(0.5,0) == (3282,0.0,false)
+    assert weapon_cycle(0.0,0) == (3282,0.0,false)
+}

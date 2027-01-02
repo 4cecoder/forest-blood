@@ -153,7 +153,10 @@ The shot speeds, damage, contact intervals and handheld lighting are approximati
 ### Night and held equipment checks
 
 Press F9, type 306, press Enter and close F9 to inspect the crossbow.
-The held model follows the player socket. Bow limbs and other internal
+The crossbow uses its own string, limb and bolt attachments. Give yourself
+bolts with F9, 307, Enter before testing. The last shot leaves an empty rail.
+Run `python3 tests/crossbow.py` to check a two-shot cycle in a private save.
+Solid hits display the last bolt for up to 12 seconds. Other bows and internal
 weapon parts currently keep their rest pose. Some tools share generic
 swing clips. An icon is used when no 3D model is submitted.
 

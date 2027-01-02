@@ -71,6 +71,7 @@ fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
 fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" || ui.cards.is_empty() { return "" }; ",\"rabbit_held\":${g.figures.rabbit.is_some()},\"rabbit_prompt\":\"${g.figures.trap_hint}\",\"hunt\":${forest.host.hunt_trace(ui.cards[0].out,g.session.eye.pos)},\"wildlife\":${g.figures.wildlife},\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
 
 fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
+    flying_bolt(mut c,g)
     c.figures.red_paint = forest.rules.red_painted(g.vitals)
     let lamp = available_light(g)
     c.ghosts.carried = []
@@ -101,7 +102,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
             if weapon is .Some(local) {
                 // Shift the whole hand rig together so the sight clears the reticle.
                 let aim = g.wood.bow.zoom
-                let pitch = if modern { 0.08 } else if g.wood.item == 306 { aim*0.32 } else { aim*0.13 }
+                let pitch = if modern { 0.08 } else if g.wood.item == 306 { 0.075+aim*0.285+0.06*be.core.saturate((g.wood.bow.recovery-3.792)/RELEASE_SECONDS) } else { aim*0.13 }
                 let yaw = if g.wood.item == 79 || g.wood.item == 279 { aim*0.17 } else { 0.0 }
                 let turn = camera.mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),yaw)).mul(be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),pitch))
                 let view = be.core.Float4x4.trs_quat(s.eye,turn,be.core.Vec3.splat(1.0))
@@ -120,6 +121,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
                 let start = c.out.models[part.model.to_u64()].base*forest.host.SHAPE
                 Gl.bind_buffer(ARRAY,c.vertices)
                 Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+                if g.wood.item == 306 && !g.wood.carrying { bow_mesh(mut c,g,view.mul(local)) }
                 return
             }
         } }

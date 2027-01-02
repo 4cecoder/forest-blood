@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PLAYER = "globalgamemanagers.assets"
 BINDINGS = {
+    (PLAYER, 3474): "crossbow loaded", (PLAYER, 3282): "crossbow unloaded",
+    (PLAYER, 3578): "crossbow fire", (PLAYER, 3389): "crossbow reload",
     (PLAYER, 3635): "axe windup", (PLAYER, 3659): "axe hit",
     (PLAYER, 3675): "axe miss", (PLAYER, 3681): "axe hit recovery",
     (PLAYER, 3684): "axe miss recovery", (PLAYER, 3326): "rabbit idle",

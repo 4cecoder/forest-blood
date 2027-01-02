@@ -1,0 +1,65 @@
+namespace forest.host
+
+// Weapon clips use paths relative to crossbowHeld, independently of the player skeleton.
+pub struct CrossbowRig {
+    part:SkinPart, joints:Vec<Joint>, loaded:Cycle, empty:Cycle, fire:Cycle, reload:Cycle,
+    fittings:Vec<Fitting>, string:u32, pub bolt:i32
+}
+
+fn bind_crossbow(s:Stock,mut w:Work,k:u64,c:Cast,r:forest.unity.SkinnedRenderer,part:SkinPart) -> Option<CrossbowRig> {
+    let .Some(root) = c.owners.lookup("13894") else { return .None }
+    let names = names_of(c)
+    let paths = Map.new<u32,u32>()
+    let by_owner = Map.new<str,u32>()
+    let joints:Vec<Joint> = []
+    let todo:Vec<(u64,i32,str)> = [(root,-1,"")]
+    while !todo.is_empty() {
+        let (i,up,path) = todo[todo.len()-1].clone()
+        todo.truncate(todo.len()-1)
+        let t = c.scene.transforms[i]
+        let q = t.rotation
+        let n = joints.len().to_u32()
+        paths.insert(path_number(path),n)
+        by_owner.insert(t.owner.path.clone(),n)
+        joints.push(Joint { up,place:vec3_of(t.position),turn:be.core.Quat.new(q[0].to_f32(),q[1].to_f32(),q[2].to_f32(),q[3].to_f32()).normalize(),size:vec3_of(t.scale),used:true })
+        for j in c.children.lookup(t.id) ?? [] {
+            let name = names.lookup(c.scene.transforms[j].owner.path) ?? ""
+            todo.push((j,n.cast_signed(),if path == "" { name } else { "$path/$name" }))
+        }
+    }
+    let mesh = part.clone()
+    mesh.slots = []
+    for bone in r.bones {
+        let .Some(i) = c.ids.lookup(bone.path) else { return .None }
+        let .Some(slot) = by_owner.lookup(c.scene.transforms[i].owner.path) else { return .None }
+        mesh.slots.push(slot)
+    }
+    let a = s.crates[k]
+    let .Some(loaded) = bind_cycle(a,3474,paths) else { return .None }
+    let .Some(empty) = bind_cycle(a,3282,paths) else { return .None }
+    let .Some(fire) = bind_cycle(a,3578,paths) else { return .None }
+    let .Some(reload) = bind_cycle(a,3389,paths) else { return .None }
+    let .Some(string) = by_owner.lookup("13662") else { return .None }
+    let fittings:Vec<Fitting> = []
+    for owner in ["12772","12369","14206"] {
+        let .Some(joint) = by_owner.lookup(owner) else { return .None }
+        let model = add_model(s,mut w,k,c,[(owner.clone(),be.core.Float4x4.IDENTITY)])
+        if model < 0 { return .None }
+        fittings.push(Fitting { joint,model:model.cast_unsigned(),show:.Always })
+    }
+    .Some(CrossbowRig { part:mesh,joints,loaded,empty,fire,reload,string,bolt:fittings[0].model.cast_signed(),fittings })
+}
+
+pub struct WeaponPose { pub clip:u64, pub base:u64, pub string:be.core.Vec3, pub pieces:Vec<(i32,be.core.Float4x4)> = [] }
+
+pub fn crossbow_pose(o:Outdoors,clip:u64,seconds:f32,mut data:Vec<u32>) -> Option<WeaponPose> {
+    let .Some(r) = o.figures.crossbow else { return .None }
+    let pose = r.joints.clone()
+    let cycle = match clip { 3578 => r.fire, 3389 => r.reload, 3282 => r.empty, _ => r.loaded }
+    sample_cycle(cycle,be.core.min(cycle.clip.stop,cycle.clip.start+seconds),mut pose)
+    let frames = joint_frames(pose)
+    if !skin_frame(r.part,frames,mut data) { return .None }
+    let result = WeaponPose { clip,base:o.models[r.part.model.to_u64()].base*SHAPE,string:spot_of(frames[r.string.to_u64()]) }
+    for f in r.fittings { result.pieces.push((f.model.cast_signed(),frames[f.joint.to_u64()])) }
+    .Some(result)
+}

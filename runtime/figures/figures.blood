@@ -20,6 +20,7 @@ pub struct FigureReport {
 }
 
 pub struct Bodies {
+    pub crossbow:Option<CrossbowRig> = .None, pub bow_slots:Vec<u64> = [],
     pub held:Map<u64,HeldModel> = Map.new<u64,HeldModel>(),
     pub report:FigureReport = FigureReport {},
     pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0, pub left_slot:u64 = 0, pub wick:Option<be.core.Vec3> = .None,
@@ -133,6 +134,7 @@ fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names
     w.out.figures.hand_slot = spare_thing(mut w.out,mut free)
     w.out.figures.tool_slot = spare_thing(mut w.out,mut free)
     w.out.figures.left_slot = spare_thing(mut w.out,mut free)
+    for _ in 0..4 { let slot = spare_thing(mut w.out,mut free); w.out.figures.bow_slots.push(slot) }
 }
 
 /// Background passengers cannot satisfy the separate seat companion role.
