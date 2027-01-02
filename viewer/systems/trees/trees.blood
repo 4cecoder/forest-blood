@@ -74,7 +74,9 @@ fn hit_trees(mut ui:Ui,mut g:Game,tool:forest.unity.Weapon) -> bool {
 
 fn chop_tree(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
     if g.wood.item != 261 { play_cue(mut ui,.HitWood) } // a stick is heard too, and does no harm
-    if tool.bite <= 0.0 { return }
+    // The powered saw does not supply an axe bite. Two points per accepted contact is tuned here.
+    let bite = if g.wood.item == 261 { 2.0 } else { tool.bite }
+    if bite <= 0.0 { return }
     let maple = ui.cards[0].out.trees.trees[kind].maple
     let i = match begun_at(g,stem) {
         .Some(have) => have,
@@ -88,7 +90,7 @@ fn chop_tree(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
     let m = ui.cards[0].out.trees.trees[kind].middles
     let middles:[be.core.Vec3;4] = [at.transform(m[0]),at.transform(m[1]),at.transform(m[2]),at.transform(m[3])]
     let side = forest.rules.side_hit(middles,g.session.eye.pos,g.trees.begun[i].bole) ?? 0
-    match forest.rules.chop(mut g.trees.begun[i].bole,side,tool.bite,maple,g.trees.clock) {
+    match forest.rules.chop(mut g.trees.begun[i].bole,side,bite,maple,g.trees.clock) {
         .Nothing | .Marked => {}
         .Notch { .. } | .Through => { forest.host.show_side(mut ui.cards[0].out,g.trees.begun[i].shows,stem,side,g.trees.begun[i].bole.worn[side]) }
         .Falls => { fell_tree(mut ui,mut g,i) }

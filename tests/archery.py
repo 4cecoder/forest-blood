@@ -49,3 +49,13 @@ with session(give="83:6,307:3") as g:
     )
     assert cut["fuel"] < before["fuel"] and g.trace["wood"]["action"] == 3545
     assert g.trace["wood"]["blows"] <= cut["blows"] + 1 and cut["tool"]
+    g.steps(
+        "stem:tree",
+        "down:1",
+        'until:"falling": 1',
+        "up:1",
+        'until:"falling": 0',
+        "shot:felled",
+    )
+    assert g.trace["trees"]["felled"] == 1
+    assert g.trace["wood"]["swings"] == before["swings"]
