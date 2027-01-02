@@ -1,11 +1,15 @@
 namespace viewer
 
+const RELEASE_SECONDS:f32 = 0.18
+const CROSS_SECONDS:f32 = 3.792+RELEASE_SECONDS
+
 struct Archery {
     pull:f32 = 0.0, zoom:f32 = 0.0, recovery:f32 = 0.0, shots:u64 = 0,
     primary:bool = false, secondary:bool = false, release:bool = false,
-    arrows:Vec<Arrow> = [], impact:f32 = 0.0
+    arrows:Vec<Arrow> = [], impact:f32 = 0.0,
+    contact:be.core.Vec3 = be.core.Vec3.ZERO, tint:u32 = 0, lodged:Option<Arrow> = .None, linger:f32 = 0.0
 }
-struct Arrow { damage:f32, at:be.core.Vec3, velocity:be.core.Vec3, age:f32 = 0.0 }
+struct Arrow { bolt:bool, damage:f32, at:be.core.Vec3, velocity:be.core.Vec3, age:f32 = 0.0 }
 
 fn ammunition(item:u64) -> u64 {
     match item { 79 | 279 => 83, 306 => 307, _ => 0 }
@@ -29,8 +33,8 @@ fn fire_arrow(mut b:Archery,mut bag:forest.rules.Satchel,item:u64,at:be.core.Vec
     let ammo = ammunition(item)
     let nth = if ammo == 83 { forest.rules.arrow_copy(bag,item) } else { 0 }
     if ammo == 0 || b.recovery > 0.0 || !forest.rules.take_copy(mut bag,ammo,.Bag,nth) { return false }
-    b.arrows.push(Arrow { damage:if item == 306 || b.pull >= 0.9 { 2.0 } else { 1.0 },at,velocity:ahead.scale(shot_speed(item,b.pull)) })
-    b.recovery = if item == 306 { 3.792 } else { 0.833 }
+    b.arrows.push(Arrow { bolt:item == 306,damage:if item == 306 || b.pull >= 0.9 { 2.0 } else { 1.0 },at,velocity:ahead.scale(shot_speed(item,b.pull)) })
+    b.recovery = if item == 306 { CROSS_SECONDS } else { 0.833 }
     b.shots += 1
     b.pull = 0.0
     true
@@ -38,10 +42,14 @@ fn fire_arrow(mut b:Archery,mut bag:forest.rules.Satchel,item:u64,at:be.core.Vec
 
 fn fly_arrows(mut ui:Ui,mut g:Game,dt:f32) {
     g.wood.bow.impact = be.core.max(0.0,g.wood.bow.impact-dt)
+    g.wood.bow.linger = be.core.max(0.0,g.wood.bow.linger-dt)
+    if g.wood.bow.linger == 0.0 { g.wood.bow.lodged = .None }
     if g.wood.bow.arrows.is_empty() { return }
     let left:Vec<Arrow> = []
     for arrow in move std.mem.take(mut g.wood.bow.arrows) {
         let hit = ""
+        let solid = false
+        let tint:u32 = 0xeac595
         let rest = be.core.min(dt,0.25)
         while rest > 0.0 {
             let step = be.core.min(rest,0.01)
@@ -49,15 +57,28 @@ fn fly_arrows(mut ui:Ui,mut g:Game,dt:f32) {
             arrow.age += step
             arrow.velocity.y += g.session.gravity.y*step
             let next = arrow.at.add(arrow.velocity.scale(step))
-            if forest.host.hunt(mut ui.cards[0].out,g.session,arrow.at,next,arrow.damage,0.09) { hit = cue_sound(.HitFlesh).path; break }
-            if forest.host.shot_blocked(g.session,arrow.at,next) { hit = "event:/combat/bow/arrow_hit"; break }
-            if next.y <= (land_at(ui.cards[0].out,next)) { hit = "event:/combat/bow/arrow_hit_ground"; break }
-            if forest.host.player_water(ui.cards[0].out,next).is_some() { hit = "event:/combat/bow/arrow_hits_water"; break }
+            if forest.host.hunt(mut ui.cards[0].out,g.session,arrow.at,next,arrow.damage,0.09) { arrow.at = next; tint = 0xab4436; hit = cue_sound(.HitFlesh).path; break }
+            let fraction = forest.host.shot_fraction(g.session,arrow.at,next)
+            if fraction < 1.0 {
+                arrow.at = arrow.at.add(next.sub(arrow.at).scale(fraction))
+                solid = true
+                hit = "event:/combat/bow/arrow_hit"
+                break
+            }
+            let ground = land_at(ui.cards[0].out,next)
+            if next.y <= ground { arrow.at = be.core.Vec3.new(next.x,ground,next.z); solid = true; hit = "event:/combat/bow/arrow_hit_ground"; break }
+            if forest.host.player_water(ui.cards[0].out,next).is_some() { arrow.at = next; tint = 0xc0eaff; hit = "event:/combat/bow/arrow_hits_water"; break }
             arrow.at = next
         }
         if hit != "" {
             order(mut ui,.Impact { path:hit,at:arrow.at,gain_db:0.0,semitones:0.0 })
-            g.wood.bow.impact = 0.15
+            g.wood.bow.impact = 0.24
+            g.wood.bow.contact = arrow.at
+            g.wood.bow.tint = tint
+            if arrow.bolt && solid {
+                g.wood.bow.lodged = .Some(arrow)
+                g.wood.bow.linger = 12.0
+            }
         } else if arrow.age < 6.0 { left.push(arrow) }
     }
     g.wood.bow.arrows = left
@@ -90,8 +111,8 @@ fn step_archery(mut ui:Ui,mut g:Game,dt:f32) {
     let aiming = if cross { b.secondary && b.recovery == 0.0 } else { b.pull > 0.0 }
     b.zoom = be.core.saturate(b.zoom+dt*(if aiming { 5.0 } else { -7.0 }))
     if b.recovery > 0.0 {
-        g.wood.action = if cross { 3368 } else { 3679 }
-        g.wood.elapsed = (if cross { 3.792 } else { 0.833 })-b.recovery
+        g.wood.action = if !cross { 3679 } else if b.recovery > 3.792 || forest.rules.count_of(g.bag.owned,307) == 0 { 3290 } else { 3368 }
+        g.wood.elapsed = if cross { be.core.max(0.0,3.792-b.recovery) } else { 0.833-b.recovery }
     } else if cross && aiming { g.wood.action = 3205 }
     else if !cross && aiming {
         g.wood.action = if b.pull < 1.0 { 3612 } else { 3649 }
@@ -108,16 +129,26 @@ fn draw_archery(mut ui:Ui,g:Game) {
     let e = g.session.eye
     let s = sight(e.pos,e.yaw,e.pitch,bow_fov(ui,g),ui.w.to_f32()/ui.h.to_f32())
     for arrow in b.arrows {
-        if on_screen(s,arrow.at) is .Some((x,y,z)) && z > 1.0 {
+        if !arrow.bolt && on_screen(s,arrow.at) is .Some((x,y,z)) && z > 1.0 {
             block(mut ui,cx+x*TALL*0.5-1.5,y*TALL*0.5+1.5,3.0,3.0,0xffdb96,0.9)
+        }
+    }
+    if b.impact > 0.0 && on_screen(s,b.contact) is .Some((x,y,z)) {
+        let t = 1.0-b.impact/0.24
+        let radius = be.core.clamp(180.0/z,6.0,34.0)
+        for i in 0..9 {
+            let angle = i.to_f32()*2.4
+            let reach = radius*t*(0.5+(i%3).to_f32()*0.3)
+            let dx = reach*be.core.cos(angle)
+            let dy = reach*be.core.sin(angle)+radius*t*(1.0-t*1.6)
+            block(mut ui,cx+x*TALL*0.5+dx,y*TALL*0.5+dy,2.5,2.5,b.tint,1.0-t)
         }
     }
     if !g.wood.aim_help { return }
     let n = forest.rules.count_of(g.bag.owned,ammo)
     let cross = ammo == 307
     let label = if cross { "BOLTS" } else { "ARROWS" }
-    let tip = if b.recovery > 0.0 { if cross { "Reloading" } else { "Nocking" } }
-        else if n == 0 { "Out of ammo" }
+    let tip = if n == 0 { "Out of ammo" } else if b.recovery > 0.0 { if cross { "Reloading" } else { "Nocking" } }
         else if cross { "Hold RMB to aim    LMB to fire" }
         else if b.pull > 0.0 { "Release to fire    RMB to cancel" }
         else { "Hold LMB to draw" }
@@ -126,7 +157,7 @@ fn draw_archery(mut ui:Ui,g:Game) {
     block(mut ui,cx-width*0.5-10.0,-350.0,width+20.0,28.0,0,0.6)
     words(mut ui,1,text,cx-width*0.5,-369.0,16.0,WHITE,1.0)
     if b.recovery > 0.0 || b.pull > 0.0 {
-        let fill = if b.recovery > 0.0 { 1.0-b.recovery/(if cross { 3.792 } else { 0.833 }) } else { b.pull }
+        let fill = if b.recovery > 0.0 { 1.0-b.recovery/(if cross { CROSS_SECONDS } else { 0.833 }) } else { b.pull }
         block(mut ui,cx-width*0.5,-378.0,width*fill,3.0,0x90e2ca,1.0)
     }
     let gap = 4.0+9.0*(1.0-b.zoom)

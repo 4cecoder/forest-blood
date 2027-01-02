@@ -213,7 +213,12 @@ test "short capsules collapse to spheres and side hits past the ends miss" {
 
 /// Sweep the projectile segment against the same indexed geometry used for movement.
 pub fn shot_blocked(s:Session,at:be.core.Vec3,to:be.core.Vec3) -> bool {
+    shot_fraction(s,at,to) < 1.0
+}
+
+pub fn shot_fraction(s:Session,at:be.core.Vec3,to:be.core.Vec3) -> f32 {
     let delta = to.sub(at)
+    let nearest:f32 = 1.0
     let tested:u64 = 0
     for code in near_codes(s,at.add(delta.scale(0.5)),delta.length()*0.5+CAMERA_RADIUS) {
         let i = (code & 0x3fffffff).to_u64()
@@ -223,7 +228,7 @@ pub fn shot_blocked(s:Session,at:be.core.Vec3,to:be.core.Vec3) -> bool {
             2 => { let b = s.solids.spheres[i]; sphere_fraction(at.sub(b.center),delta,b.radius) }
             _ => capsule_fraction(s.solids.capsules[i],at,delta)
         }
-        if fraction < 1.0 { return true }
+        nearest = be.core.min(nearest,fraction)
     }
-    false
+    nearest
 }
