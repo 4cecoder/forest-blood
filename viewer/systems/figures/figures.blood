@@ -110,7 +110,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
                 }
                 if lit && c.out.figures.held.lookup(lamp) is .Some(model) { forest.host.put_thing(mut c.out,left,model.model,view.mul(light_at),4.0) }
                 if g.wood.light.flame > 0.0 && c.out.figures.held.lookup(g.wood.item) is .Some(tool) && tool.tip.lengthsq() > 0.0 {
-                    c.ghosts.carried.push(Blaze { at:view.mul(local).transform(tool.tip.scale(0.9)),wide:0.12,tall:0.24,seed:2.0 })
+                    c.ghosts.carried.push(Blaze { at:view.mul(local).transform(tool.tip.scale(if g.wood.item == 105 { 0.63 } else { 0.9 })),wide:0.12,tall:0.24,seed:2.0 })
                 }
                 if axe { forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0) }
                 else if g.trees.shoulder.logs == 0 && c.out.figures.held.lookup(g.wood.item) is .Some(held) {

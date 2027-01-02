@@ -27,3 +27,35 @@ with session() as g:
     assert g.trace["wood"]["light"] == 0
     g.steps("l", "wait:1.5", "shot:on")
     assert g.trace["wood"]["light"] == 51
+
+# The crafted stick carries its wrap from the mat through the bag to the hand.
+with session(give="57:1,33:1") as g:
+    g.steps(
+        "wait:1",
+        "i",
+        'until:"open": true',
+        "at:57",
+        "press:3",
+        "at:33",
+        "press:3",
+        'until:"cog": true',
+        "space",
+        "wait:3",
+        "g",
+        "wait:0.6",
+        "i",
+        "wait:1",
+        "F9",
+        "1",
+        "0",
+        "5",
+        "Return",
+        "F9",
+        "wait:1",
+        "l",
+        "wait:1",
+        "hold:l:1.1",
+        "shot:torch",
+    )
+    assert g.trace["wood"]["held"] == 105 and g.trace["wood"]["flame"] > 0
+    assert g.trace["care"]["warm"]
