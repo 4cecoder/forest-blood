@@ -105,6 +105,30 @@ Crunch, FModBankParser, libvorbis and Unity's Post Processing Stack: [the full l
 [MIT](LICENSE) for this project's own code. Ported and vendored parts keep their licences, in `licenses/` and `vendor/bloodengine/`. The licence covers
 nothing of The Forest itself, which belongs to Endnight Games.
 
+### Animation inventory
+
+Build the inspector and run `python3 tools/clip_report.py "/path/to/TheForest_Data" > clips.csv`.
+This scans top-level serialized levels and assets. It leaves the installation
+untouched. Asset bundles and mods in subdirectories are outside the scan.
+
+Filter by `engine_mapping` for configured actions or unmapped clips. Filter
+`closest_avatars` by rig name and compare `overlap` with `transform_paths`.
+A full match means every non-root transform path was found. Multiple avatars
+can share those paths. This cannot establish the intended actor or action.
+A false `parsed` flag means the name was readable but the clip decoder failed.
+
+The installed clip list is separate from the live `figure-report.json`.
+Check `seat_cycles` for seated rigs and `hand_actions` for successfully bound
+additional clips. The front-seat mover uses the flight controller. Other
+passengers alternate among three idle variants by renderer order and use a
+different loop during the fall. Phase offsets and action timing are approximate.
+
+The F9 Clips flag includes supported hand poses even where the item still
+uses an icon or has no dedicated model. Carrying logs takes priority over
+equipped items. Ranged poses do not provide projectile gameplay. Run
+`python3 tests/figure_links.py` and `python3 tests/hand_actions.py` after
+building the viewer to check bindings and equipment changes in private saves.
+
 ### Item diagnostics
 
 Press **F9** in the world to browse the installed catalog. Tab cycles through

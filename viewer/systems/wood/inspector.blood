@@ -20,6 +20,8 @@ fn scan_items(m:forest.host.MatScene,r:forest.host.FigureReport) -> Vec<ItemRow>
         let equipment = (f.kinds & forest.unity.KIND_EQUIPMENT) != 0
         let rig = f.id == 80 && weapon && r.arms && r.axe && r.weapon_socket
         let clips = rig && r.axe_clips
+        let action = forest.host.hand_action(f.id,0,0.0,0.0)
+        for id in r.hand_actions { if id == action { clips = true } }
         let issues = ""
         if !view { issues = "I101 " }
         if equipment && f.slot == 0 && !rig { issues = "${issues}I102 " }
