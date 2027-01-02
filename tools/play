@@ -32,7 +32,7 @@ Steps for run, in order:
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
-  stand:X:Z:YAW      begin a new game at that place on the map, looking that way (FOREST_STAND), wherever in the steps it stands
+  stand:X:Z:YAW[:EYE_Y]  begin a new game at that place on the map, looking that way (FOREST_STAND), wherever in the steps it stands
   built:KIND:X:Z,..  finished buildings in a new game (FOREST_BUILT), wherever in the steps it stands
   plan:KIND    take that plan from the survival book
   idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT

@@ -40,6 +40,8 @@ fn paint_world(mut ui:Ui,mut g:Game,mut world:be.raster.Target) needs { Gl,std.s
     let aspect = world.w.to_f32()/world.h.to_f32()
     let (s,time) = scene_sight(ui,g,aspect) ?? (sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),aspect),g.run.time)
     ui.cards[0].looks = ui.set.looks
+    ui.cards[0].rainy = g.care.rain
+    step_wake(mut ui.cards[0].water.wake,forest.host.surface_contact(g.session),g.things.clock.to_f32())
     ui.cards[0].figures.anchor = preview_anchor(ui.preview_figure,ui.cards[0].figures.anchor,s)
     if ui.preview_figure { prepare_hands(mut ui.cards[0].figures,g,s) } else { player_mesh(mut ui.cards[0],g,s) }
     draw_outdoors(mut ui.cards[0],s,time,std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world)

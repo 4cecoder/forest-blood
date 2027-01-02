@@ -13,7 +13,7 @@ pub struct PoolLook { pub sheets:[i64;4], pub local:bool, pub numbers:[f32;19], 
 @derive(Copy)
 struct Wet { back:be.core.Float4x4, half:be.core.Vec3, top:f32, tall:f32 }
 
-pub struct Waters { pub pools:Vec<Pool> = [], pub looks:Vec<PoolLook> = [], wet:Vec<Wet> = [] }
+pub struct Waters { pub hull:Option<be.core.Float4x4> = .None, pub pools:Vec<Pool> = [], pub looks:Vec<PoolLook> = [], wet:Vec<Wet> = [] }
 
 /// The sea's level as it is drawn: Ceto's own, not the 41.9 of the original's fog.
 pub const SEA_LEVEL:f32 = 41.5
@@ -47,6 +47,9 @@ fn over_wet(w:Wet,x:f32,z:f32) -> bool {
 }
 
 fn read_water(s:Stock,mut w:Work,c:Cast) fails { std.Malformed } {
+    if named(c.scene,"Yacht") is .Some(id) && c.owners.lookup(id) is .Some(i) && c.live[i] {
+        w.out.waters.hull = .Some(c.matrices[i].inverse())
+    }
     let kinds = Map.new<str,Option<u64>>()
     for i in 0..c.live.len() {
         if !c.live[i] || !shown(c,i) { continue }
@@ -139,8 +142,25 @@ test "water is as high as its box's top, over the ground only, and is found in c
 
 /// Match the ocean renderer where thin trigger boxes miss a deep swimmer.
 pub fn player_water(o:Outdoors,p:be.core.Vec3) -> Option<f32> {
+    if dry_hull(o.waters,p) { return .None }
     let wet = water_over(o,p)
     if wet.is_some() || p.y > SEA_LEVEL { return wet }
     if ground_height(o.land,p.x,p.z) is .Some(y) && y <= p.y+0.1 { return .Some(SEA_LEVEL) }
     .None
+}
+
+// Conservative inner waterline in the yacht root frame. Keep the deep
+// water below the keel and the water outside the hull swimmable.
+pub fn dry_hull(w:Waters,p:be.core.Vec3) -> bool {
+    let .Some(back) = w.hull else { return false }
+    let q = back.transform(p)
+    q.y > -33.0 && q.y < -24.0 && q.x > -20.0 && q.x < 21.0 &&
+        be.core.abs(q.z) < be.core.min(5.9,7.0-0.32*be.core.max(q.x,0.0))
+}
+
+test "cabin floor stays dry while swimmers outside and below the hull stay wet" {
+    let w = Waters { hull:.Some(be.core.Float4x4.IDENTITY) }
+    assert dry_hull(w,be.core.Vec3.new(-6.0,-31.0,0.0))
+    assert !dry_hull(w,be.core.Vec3.new(-6.0,-31.0,8.0))
+    assert !dry_hull(w,be.core.Vec3.new(-6.0,-36.0,0.0))
 }

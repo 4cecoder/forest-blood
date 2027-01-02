@@ -223,3 +223,11 @@ pub fn walk(mut s:Session,wish:Wish,floor:Option<f32>) -> bool {
     event_step(mut s.events,s.eye.pos)
     stirs
 }
+
+/// Surface touched by the player, excluding deep dives.
+pub fn surface_contact(s:Session) -> Option<be.core.Vec3> {
+    let .Some(y) = s.water else { return .None }
+    let p = feet(s)
+    if y < p.y || y-p.y > BODY_TALL+0.3 { return .None }
+    .Some(be.core.Vec3.new(p.x,y,p.z))
+}

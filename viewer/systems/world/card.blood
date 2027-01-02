@@ -4,6 +4,7 @@ namespace viewer
 
 /// The world on the card.
 struct Card {
+    rainy:bool = false,
     out:forest.host.Outdoors,
     thing:Shade, land:Shade, dark_thing:Shade, dark_land:Shade, film:Shade, smooth:Shade,
     at:[i32;4], dark_at:[i32;4], // things: card, tile, color, kind

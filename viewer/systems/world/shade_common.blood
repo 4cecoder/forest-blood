@@ -75,7 +75,13 @@ float sunlit(vec3 world,vec3 n) {
 
 const SHADOW_PIXEL:str = """
 in vec2 uv; uniform sampler2D albedo; uniform vec4 kind;
-void main() { if (kind.x >= 0.0 && kind.w > 0.5 && texture(albedo,uv).a < kind.x) discard; }
+flat in float lodFade;
+void main() {
+    if (lodFade != 0.0) {
+        float mask = fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715))));
+        if ((lodFade > 0.0) == (mask < abs(lodFade))) discard;
+    }
+ if (kind.x >= 0.0 && kind.w > 0.5 && texture(albedo,uv).a < kind.x) discard; }
 """
 
 const NO_PIXEL:str = """

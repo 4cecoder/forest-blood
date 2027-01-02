@@ -27,6 +27,7 @@ extern service Gl {
     fn arrays(n:i32,@ptr mut ids:[u32]) = "glGenVertexArrays"
     fn bind_array(id:u32) = "glBindVertexArray"
     fn enable_input(at:u32) = "glEnableVertexAttribArray"
+    fn disable_input(at:u32) = "glDisableVertexAttribArray"
     fn input(at:u32,size:i32,kind:u32,whole:u8,stride:i32,offset:u64) = "glVertexAttribPointer"
     fn each(at:u32,instances:u32) = "glVertexAttribDivisor"
     fn draw(mode:u32,first:i32,count:i32) = "glDrawArrays"

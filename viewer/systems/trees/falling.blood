@@ -11,14 +11,20 @@ fn step_falling(mut ui:Ui,mut g:Game,dt:f32) -> bool {
         let .Some(k) = forest.host.tree_kind(ui.cards[0].out,f.stem) else { continue }
         let w = ui.cards[0].out.trees.trees[k].fell
         let at = ui.cards[0].out.things[ui.cards[0].out.trees.stems[f.stem].thing].at
+        let landed = f.by.landed
         let now = {
             let o:view forest.host.Outdoors = ui.cards[0].out
             forest.rules.step_topple(mut f.by,w,at.transform(be.core.Vec3.ZERO),f.to,g.session.gravity.y,dt,|p| land_at(o,p))
         }
         let m = forest.host.leaning(at,w.cut,f.to,f.by.lean)
+        if !landed && (f.by.landed || now == .Breaks) {
+            timber_sound(mut ui,.TreeLands,w.long,m.transform(be.core.Vec3.new(0.0,w.cut+w.middle,0.0)))
+        }
         if now == .Breaks {
             forest.host.clear_thing(mut ui.cards[0].out,mut g.trees.free,f.thing)
-            play_cue(mut ui,.TreeLands)
+            if landed && w.long >= 11.0 {
+                order(mut ui,.Impact { path:"event:/player/build/tree_log_bounce",at:m.transform(be.core.Vec3.new(0.0,w.cut,0.0)),gain_db:-6.0,semitones:-1.0 })
+            }
             let gives = ui.cards[0].out.trees.trees[k].gives.clone()
             for (kind,p) in gives { lay_drop(mut ui,mut g,kind,m.transform(p),m.rotate(be.core.Vec3.new(0.0,1.0,0.0)),false) }
             continue
@@ -71,4 +77,28 @@ fn step_bits(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     }
     g.trees.bits = left
     true
+}
+
+// The installed trunks span approximately 7 to 14 world units.
+fn timber_mix(length:f32) -> (f32,f32) {
+    let weight = be.core.saturate((length-7.0)/7.0)
+    (-3.0+4.0*weight,0.8-3.0*weight)
+}
+
+fn timber_sound(mut ui:Ui,cue:Cue,length:f32,at:be.core.Vec3) {
+    let (gain_db,semitones) = timber_mix(length)
+    let path = if cue == .TreeFalls && length < 11.0 { "event:/player/build/tree_fall_med" } else { cue_sound(cue).path }
+    ui.sound.last = .Some(cue)
+    ui.sound.cues += 1
+    if cue == .TreeFalls && length >= 11.0 {
+        order(mut ui,.Impact { path:"event:/player/build/tree_break",at,gain_db:-5.0,semitones })
+    }
+    order(mut ui,.Impact { path,at,gain_db,semitones })
+}
+
+test "long trunks sound deeper and louder within a bounded range" {
+    let (small,high) = timber_mix(6.78)
+    let (big,low) = timber_mix(14.0)
+    assert big > small && low < high && big <= 1.0
+    assert timber_mix(200.0) == timber_mix(14.0)
 }

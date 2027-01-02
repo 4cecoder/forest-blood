@@ -8,7 +8,13 @@ uniform sampler2D coats[9]; // soot, metal, scratches, the mixing map, their shi
 uniform vec4 places[9]; uniform vec4 paint; uniform vec4 accent; // accent.w: how wide the edge between the two paints is
 out vec4 result;
 vec3 bumps(vec4 c) { vec2 d = c.ag*2.0-1.0; return vec3(d,sqrt(1.0-min(dot(d,d),1.0))); }
+flat in float lodFade;
 void main() {
+    if (lodFade != 0.0) {
+        float mask = fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715))));
+        if ((lodFade > 0.0) == (mask < abs(lodFade))) discard;
+    }
+
     vec4 soot = texture(coats[0],uv*places[0].xy+places[0].zw);
     vec4 metal = texture(coats[1],uv*places[1].xy+places[1].zw);
     vec4 marks = texture(coats[2],uv*places[2].xy+places[2].zw);
