@@ -136,3 +136,11 @@ test "water is as high as its box's top, over the ground only, and is found in c
     o.waters.wet = [cave,lake]
     assert water_over(o,be.core.Vec3.new(20.0,0.0,0.0)) == .None && water_over(o,be.core.Vec3.new(20.0,12.5,0.0)) == .None
 }
+
+/// Match the ocean renderer where thin trigger boxes miss a deep swimmer.
+pub fn player_water(o:Outdoors,p:be.core.Vec3) -> Option<f32> {
+    let wet = water_over(o,p)
+    if wet.is_some() || p.y > SEA_LEVEL { return wet }
+    if ground_height(o.land,p.x,p.z) is .Some(y) && y <= p.y+0.1 { return .Some(SEA_LEVEL) }
+    .None
+}

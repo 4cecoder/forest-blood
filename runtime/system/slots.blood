@@ -51,7 +51,7 @@ pub fn default_keys() -> Vec<u32> { [k for k in DEFAULT_KEYS] }
 /// How the world is drawn: the rows of the graphics tab that do something. The defaults are all that there is.
 @derive(Copy, Eq, std.Json)
 pub struct Looks {
-    pub edges:bool = true, pub shadows:bool = true, pub far:u64 = 2, pub grass_far:u64 = 2, pub grass_thick:u64 = 3,
+    pub edges:bool = true, pub shadows:bool = true, pub far:u64 = 3, pub grass_far:u64 = 2, pub grass_thick:u64 = 3,
     pub bend:bool = true, pub glare:bool = true, pub grain:bool = true, pub table:bool = true
 }
 
@@ -148,7 +148,7 @@ test "older settings keep what was chosen and get the new looks; a look out of r
     s.looks.far = 9
     s.looks.grain = false
     let back = read_settings_text(std.json.encode(s))
-    assert back.looks.far == 2 && !back.looks.grain && back.fov == 90
+    assert back.looks.far == 3 && !back.looks.grain && back.fov == 90
 }
 
 test "a literal first version slot restores the old world position without site and time" {

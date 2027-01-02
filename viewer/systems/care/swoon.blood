@@ -45,7 +45,7 @@ fn step_swoon(mut ui:Ui,mut g:Game,around:forest.rules.Around,dt:f32) -> bool ne
     if g.care.swooned < swoon_length(g.care.swoon) { return true }
     match g.care.swoon {
         .Struck => { come_to(mut g,bed_of(ui)); swoon(mut g,.Coming) }
-        .Dozing => { g.run.time = forest.rules.sleep(mut g.vitals,around); swoon(mut g,.Waking) }
+        .Dozing => { g.run.time = forest.rules.sleep(mut g.vitals,around); let _ = slept_here(mut ui,mut g); swoon(mut g,.Waking) }
         .Coming | .Waking | .None => { swoon(mut g,.None) }
     }
     true

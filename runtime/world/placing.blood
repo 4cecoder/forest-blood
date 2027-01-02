@@ -101,9 +101,14 @@ fn group_spans(s:Stock,k:u64,c:Cast,mut out:Map<str,(f32,f32)>) fails { std.Malf
         let m = c.matrices[g]
         // At 60 degrees a picture is 1.155 times as tall as its distance.
         let tall = size.to_f32()*be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length()))/1.1547
+        let levels = Map.new<str,(f32,f32)>()
         for p in all {
             let .Some(o) = owner.lookup(p.renderer) else { continue }
-            out.insert(o,(tall/p.from.to_f32(),tall/be.core.max(p.until.to_f32(),0.001)))
+            let start = if p.from > 1000.0 { 0.0 } else { tall/p.from.to_f32() }
+            let end = tall/be.core.max(p.until.to_f32(),0.001)
+            let span = joined_level(levels.lookup(o),start,end)
+            levels.insert(o.clone(),span)
+            out.insert(o,span)
         }
     }
 }
@@ -127,4 +132,16 @@ fn place_fixed(s:Stock,mut w:Work,from:u64,c:Cast,all:[u64],flight:u64,spans:Map
         if span is .Some(p) { add_thing(mut w.out,c.matrices[i],[-1,n,-1,-1],[p.0,p.1,0.0,0.0]) } else { fixed(mut w.out,c.matrices[i],n) }
         w.placed.insert("$from/$owner",w.out.things.len()-1)
     }
+}
+
+// A renderer shared by successive levels (e.g. the yacht hull) stays
+// visible across their boundary. Distinct far models retain their own range.
+fn joined_level(previous:Option<(f32,f32)>,start:f32,end:f32) -> (f32,f32) {
+    if previous is .Some(p) && p.1 >= start { return (p.0,end) }
+    (start,end)
+}
+
+test "reusing a renderer in a lower detail level preserves its close view" {
+    assert joined_level(.Some((0.0,80.0)),80.0,888.0) == (0.0,888.0)
+    assert joined_level(.None,888.0,2207.0) == (888.0,2207.0)
 }

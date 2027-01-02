@@ -267,3 +267,11 @@ test "in shallow water the player walks as on land" {
     wade(mut s,.Some(0.0/0.0))
     assert s.water.is_none()
 }
+
+test "a grounded player in deep water can swim up from the bottom" {
+    let s = flat_fixture()
+    wade(mut s,.Some(9.0))
+    s.eye.pitch = 1.2
+    for i in 0..180 { let _ = walk(mut s,Wish { ahead:1.0 },.Some(0.0)) }
+    assert swimming(s) && !under_water(s)
+}

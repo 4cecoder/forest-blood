@@ -202,7 +202,7 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
             if warning && now >= pace.pulsed+BLINK_NS { pace.pulsed = now; pace.blink = true }
         }
         let before = hud_look(g.vitals)
-        if live { lay_land(ui,mut g); forest.host.wade(mut g.session,forest.host.water_over(ui.cards[0].out,forest.host.feet(g.session))) }
+        if live { lay_land(ui,mut g); forest.host.wade(mut g.session,forest.host.player_water(ui.cards[0].out,forest.host.feet(g.session))) }
         if !scene_busy(g) { for _ in 0..steps { if forest.host.walk(mut g.session,wish(mut g.hands,ui.set),land_under(ui,g.session)) { pace.dirty = true } } }
         if step_systems(mut ui,mut g,passed) { pace.dirty = true }
         if hud_look(g.vitals) != before || flames_wait(ui) { pace.blink = true }

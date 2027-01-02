@@ -43,7 +43,14 @@ fn hint(mut ui:Ui,text:str,y:f32,rgb:u32) {
 fn draw_marks(mut ui:Ui,mut g:Game) {
     if g.building.placing is .Some(p) { placing_hint(mut ui,p); return }
     match g.building.near {
-        .Nothing => { if near_shelter(ui,g) { hint(mut ui,"SHELTER     ${key_of(ui,ACT_SAVE)}  SAVE",MARKS_UP,WHITE) } }
+        .Nothing => { if near_shelter(ui,g) {
+            let sleep = match forest.rules.can_sleep(g.vitals,true,g.care.enemies) {
+                .None => "HOLD ${key_of(ui,ACT_REST)}  SLEEP",
+                .Some(.Enemies) => "ENEMIES NEARBY",
+                _ => "NOT TIRED YET"
+            }
+            hint(mut ui,"SHELTER     ${key_of(ui,ACT_SAVE)}  SAVE     $sleep",MARKS_UP,WHITE)
+        } }
         .Plan { at } => { draw_needs(mut ui,g,at) }
         .Spot { at,use } => { let text = use_hint(ui,g,at,use); if text != "" { hint(mut ui,text,MARKS_UP,WHITE) } }
     }
@@ -53,6 +60,7 @@ fn placing_hint(mut ui:Ui,p:Placing) {
     let build = key_of(ui,ACT_BUILD)
     let turn = key_of(ui,ACT_ROTATE)
     let text = if goes_on_top(p.kind) { cover_hint(ui,p) } else if joins_up(p.kind) { joining_hint(ui,p) }
+        else if p.kind == 130 && !p.clear { "BLOCKED    AIM AT CLEAR GROUND     $turn  ROTATE     ESC  CANCEL" }
         else if forest.rules.shape_of(p.kind).is_none() { "$build  PLACE     $turn  ROTATE     ESC  CANCEL" }
         else if p.points.is_empty() { "CLICK  FIRST POINT     ESC  CANCEL" }
         else if p.closes { "CLICK  CLOSE     RIGHT CLICK  TAKE BACK" }
