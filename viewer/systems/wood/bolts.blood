@@ -1,0 +1,63 @@
+namespace viewer
+
+// Store world coordinates, never runtime mesh or slot indices.
+@derive(Copy, std.Json)
+struct BoltSite { x:f32, y:f32, z:f32, dx:f32, dy:f32, dz:f32 }
+
+fn bolt_point(site:BoltSite) -> be.core.Vec3 { be.core.Vec3.new(site.x,site.y,site.z) }
+fn bolt_axis(site:BoltSite) -> be.core.Vec3 { be.core.Vec3.new(site.dx,site.dy,site.dz) }
+
+fn valid_site(site:BoltSite) -> bool {
+    let length = bolt_axis(site).lengthsq()
+    bolt_point(site).lengthsq() < 1.0e10 && length > 0.99 && length < 1.01
+}
+
+fn lodge_bolt(mut c:Card,mut w:Wood,site:BoltSite) {
+    let .Some(rig) = c.out.figures.crossbow else { return }
+    let model = rig.bolt
+    let slot = forest.host.spare_thing(mut c.out,mut w.free_bolts)
+    show_bolt(mut c,slot,model,bolt_point(site),bolt_axis(site),0.78)
+    w.bolts.push(site)
+    w.bolt_slots.push(slot)
+}
+
+fn reachable_bolt(g:Game) -> Option<u64> {
+    if g.wood.bolts.is_empty() || g.inspector.open || g.building.placing.is_some() || care_dozes(g) || g.figures.rabbit.is_some() { return .None }
+    let gaze = gaze_of(g.session.eye)
+    let balls:Vec<forest.rules.Ball> = []
+    let blocked:Vec<bool> = []
+    for site in g.wood.bolts {
+        // Test the exposed half of the shaft, clear of the surface it struck.
+        let at = bolt_point(site).sub(bolt_axis(site).scale(0.45))
+        balls.push(forest.rules.Ball { at,reach:0.38 })
+        blocked.push(at.sub(gaze.at).lengthsq() > 64.0 || forest.host.shot_blocked(g.session,gaze.at,at))
+    }
+    forest.rules.in_reach(gaze,balls,blocked)
+}
+
+fn step_bolts(mut ui:Ui,mut g:Game) -> bool {
+    g.wood.near_bolt = reachable_bolt(g)
+    let .Some(i) = g.wood.near_bolt else { return false }
+    let .Some(mat) = ui.mat else { return false }
+    if !take_press(mut g,bit(ACT_TAKE)) { return false }
+    let n = forest.rules.gain_item(mat.scene.catalog,mut g.bag,307,1)
+    forest.rules.add_note(mut g.things.notes,307,n,n == 0,g.things.clock)
+    if n == 0 { return true }
+    forest.host.clear_thing(mut ui.cards[0].out,mut g.wood.free_bolts,g.wood.bolt_slots[i])
+    let _ = (try g.wood.bolt_slots.swap_remove(i)).ok()
+    let _ = (try g.wood.bolts.swap_remove(i)).ok()
+    g.wood.near_bolt = .None
+    play_cue(mut ui,.Take)
+    true
+}
+
+test "case saves without bolts still load and bolt sites round trip" {
+    let .Some(old) = read_wood(r#"{"version":1,"opened":[1]}"#,2) else { assert false; return }
+    assert old.bolts.is_empty() && old.opened == [1]
+    let site = BoltSite { x:1.0,y:2.0,z:3.0,dx:0.0,dy:-1.0,dz:0.0 }
+    old.bolts.push(site)
+    let .Some(saved) = read_wood(std.json.encode(old),2) else { assert false; return }
+    assert saved.bolts.len() == 1 && saved.bolts[0].dy == -1.0 && saved.bolts[0].z == 3.0
+    old.bolts[0].dy = 0.0
+    assert read_wood(std.json.encode(old),2).is_none()
+}

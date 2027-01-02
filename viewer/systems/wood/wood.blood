@@ -3,6 +3,7 @@ namespace viewer
 // Using a tool on the forest. What a swing costs and when it lands is in rules/wood; what it can hit joins in `land_blow`.
 
 struct Wood {
+    bolts:Vec<BoltSite> = [], bolt_slots:Vec<u64> = [], free_bolts:Vec<u64> = [], near_bolt:Option<u64> = .None,
     light:HandLight = HandLight {}, saw:Saw = Saw {}, aim_help:bool = false, bow:Archery = Archery {},
     swing:forest.rules.Swing = forest.rules.Swing {},
     /// What the right hand holds, and what that does when it's swung. Read once for each thing taken up.
@@ -12,12 +13,13 @@ struct Wood {
 }
 
 @derive(std.Json)
-struct WoodFile { version:u64, opened:Vec<u64> }
+struct WoodFile { version:u64, opened:Vec<u64>, bolts:Vec<BoltSite> = [] }
 
 fn read_wood(text:str,cases:u64) -> Option<WoodFile> {
     let .Ok(f) = (try std.json.decode<WoodFile>(text)) else { return .None }
     if f.version != 1 || f.opened.len() > cases { return .None }
     for i in f.opened { if i >= cases { return .None } }
+    for site in f.bolts { if !valid_site(site) { return .None } }
     .Some(f)
 }
 
@@ -26,9 +28,10 @@ fn begin_wood(mut ui:Ui,mut g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } 
     forest.host.strew(mut ui.cards[0].out)
     if base == "" { return }
     let path = "$base.wood.json"
-    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,131072)) else { return }
+    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded_nofollow(path,4194304)) else { return }
     let text = (try raw.into_vec().to_str()).ok() ?? ""
     let .Some(f) = read_wood(text,ui.cards[0].out.litter.cases.len()) else { std.sys.Stdio.eprintln("$path is damaged: every case is shut again"); return }
+    for site in f.bolts { lodge_bolt(mut ui.cards[0],mut g.wood,site) }
     for i in f.opened { let _ = forest.host.open_case(mut ui.cards[0].out,i) }
 }
 
@@ -36,7 +39,7 @@ fn save_wood(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
     if ui.cards.is_empty() { return }
     let opened:Vec<u64> = []
     for i in 0..ui.cards[0].out.litter.cases.len() { if ui.cards[0].out.litter.cases[i].open { opened.push(i) } }
-    if (try std.sys.Fs.write_atomic("$base.wood.json",std.json.encode(WoodFile { version:1,opened }))).is_err() { std.sys.Stdio.eprintln("Could not save what was cut and opened") }
+    if (try std.sys.Fs.write_atomic("$base.wood.json",std.json.encode(WoodFile { version:1,opened,bolts:g.wood.bolts.clone() }))).is_err() { std.sys.Stdio.eprintln("Could not save what was cut and opened") }
 }
 
 // What the blow meets along the gaze.
@@ -121,7 +124,7 @@ fn trace_wood(ui:Ui,g:Game) -> str {
     if ui.cards.is_empty() { return "" }
     let opened:u64 = 0
     for c in ui.cards[0].out.litter.cases { if c.open { opened += 1 } }
-    ",\"item_panel\":${g.inspector.open},\"selected_item\":${selected_item(g.inspector)},\"wood\":{${bow_trace(ui.cards[0])},\"light\":${available_light(g)},\"flame\":${g.wood.light.flame},\"fuel\":${g.vitals.fuel},\"cutting\":${g.wood.saw.cutting},\"impact\":${g.wood.bow.impact},\"lodged\":${g.wood.bow.lodged.is_some()},\"shots\":${g.wood.bow.shots},\"zoom\":${g.wood.bow.zoom},\"model_drawn\":${showing_tool(ui)},\"action\":${g.wood.action},\"connected\":${g.wood.connected},\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"near\":${ui.cards[0].out.litter.roam.near},\"over\":${ui.cards[0].out.litter.roam.over},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
+    ",\"item_panel\":${g.inspector.open},\"selected_item\":${selected_item(g.inspector)},\"wood\":{${bow_trace(ui.cards[0])},\"light\":${available_light(g)},\"flame\":${g.wood.light.flame},\"fuel\":${g.vitals.fuel},\"cutting\":${g.wood.saw.cutting},\"impact\":${g.wood.bow.impact},\"lodged\":${!g.wood.bolts.is_empty()},\"bolt_count\":${g.wood.bolts.len()},\"bolt_in_reach\":${g.wood.near_bolt.is_some()},\"shots\":${g.wood.bow.shots},\"zoom\":${g.wood.bow.zoom},\"model_drawn\":${showing_tool(ui)},\"action\":${g.wood.action},\"connected\":${g.wood.connected},\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"near\":${ui.cards[0].out.litter.roam.near},\"over\":${ui.cards[0].out.litter.roam.over},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
 }
 
 test "a kept list of opened cases comes back, and one that doesn't fit is refused" {
