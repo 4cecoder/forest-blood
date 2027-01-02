@@ -196,16 +196,28 @@ test "weapon rotation leaves the shoulder fixed and elbow and wrist joined" {
 
 // Cache a procedural grip on the installed finger chains until a clip supplies the pose.
 fn finger_turn(name:str) -> be.core.Quat {
-    for finger in ["Index","Middle","Ring","Pinky"] {
-        for (joint,bend) in [("1",-0.92f32),("2",-1.38f32),("3",-0.85f32)] {
-            if name == "char_RightHand${finger}${joint}" { return be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),bend) }
-        }
+    // Spread and flexion in the local frames of the three phalanges.
+    // The little finger has a shorter reach. The thumb opposes the fingertips.
+    let (spread,bend) = match name {
+        "char_RightHandIndex1" => (0.03f32,-0.78f32),
+        "char_RightHandIndex2" => (0.02f32,-1.43f32),
+        "char_RightHandIndex3" => (-0.29f32,-0.61f32),
+        "char_RightHandMiddle1" => (-0.06f32,-1.03f32),
+        "char_RightHandMiddle2" => (0.04f32,-1.49f32),
+        "char_RightHandMiddle3" => (-0.14f32,-0.70f32),
+        "char_RightHandRing1" => (-0.17f32,-0.86f32),
+        "char_RightHandRing2" => (0.21f32,-1.11f32),
+        "char_RightHandRing3" => (0.26f32,-1.13f32),
+        "char_RightHandPinky1" => (-0.33f32,-0.70f32),
+        "char_RightHandPinky2" => (0.0f32,-0.71f32),
+        "char_RightHandPinky3" => (0.04f32,-0.95f32),
+        "char_RightHandThumb1" => (0.49f32,-0.91f32),
+        "char_RightHandThumb2" => (-0.56f32,0.06f32),
+        "char_RightHandThumb3" => (0.12f32,0.81f32),
+        _ => return be.core.Quat.IDENTITY
     }
-    match name {
-        "char_RightHandThumb1" => be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),0.72),
-        "char_RightHandThumb2" | "char_RightHandThumb3" => be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),-0.52),
-        _ => be.core.Quat.IDENTITY
-    }
+    let splay = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),spread)
+    splay.mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),bend))
 }
 
 fn cache_grip(mut part:SkinPart,c:Cast,bones:[forest.unity.Link]) {
@@ -240,6 +252,8 @@ fn cache_grip(mut part:SkinPart,c:Cast,bones:[forest.unity.Link]) {
 
 test "a tool bends the gripping fingers only" {
     assert finger_turn("char_RightHandIndex2") != be.core.Quat.IDENTITY
+    assert finger_turn("char_RightHandIndex2") != finger_turn("char_RightHandPinky2")
+    assert finger_turn("char_RightHandThumb3") != be.core.Quat.IDENTITY
     assert finger_turn("char_LeftHandIndex2") == be.core.Quat.IDENTITY
     assert finger_turn("char_RightHandWeapon") == be.core.Quat.IDENTITY
 }
