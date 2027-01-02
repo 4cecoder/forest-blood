@@ -11,7 +11,7 @@ What changed for players and contributors, newest first. There are no numbered r
 - Small things scattered over the island, the same on every visit. Suitcases give their cloth and stay open after loading.
 - Trees, bushes and saplings can be cut. Trees fall and leave logs to carry, put down and build with; they stay felled after loading.
 - Steps `face:`, `site:`, `stem:` and `strike:` for `tools/play`, and play-throughs for luggage and trees.
-- GAPS.md: plans drawn from points and hidden keys added; #23 moved to step 2 (Wood and shelter).
+- docs/GAPS.md lists everything that is missing in one place, brought up to date with the closed issues.
 - Documentation in order: an index, the original's files and how it works, gaps, testing, good habits, Blood, porting, and a roadmap.
 - `tools/play parity crafting` makes every installed recipe and compares it with the original's rules; `tools/play check` does it too where the game is installed.
 - Boar and raccoon skins can be laid on the crafting mat, so the rock bag, the spear bag and the warm suit can be made.
@@ -30,7 +30,6 @@ What changed for players and contributors, newest first. There are no numbered r
 - Arrows of which only some burn can be lit.
 
 ### Known faults
-- Memory grows while walking and opening screens: [issue 29](https://github.com/4cecoder/forest-blood/issues/29).
 - Plans on walls and ceilings, and plans that change by where you look, have only been tested as rules.
 
 ## 1 January 2027
