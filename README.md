@@ -117,8 +117,10 @@ Run `python3 tests/cabin.py` with a local install and built viewer to check
 passenger draws, cabin effects, skip cleanup and outdoor audio after waking.
 
 The report checks the weapon socket and the attendant placement in the wreck.
-It also counts pickup markers linked to wreck props. The equipped axe uses a
-procedural finger pose until animation clips are bound.
+It also counts pickup markers linked to wreck props. The equipped axe uses five
+installed player clips for windup, impact, miss and the two recoveries. The
+hands and weapon socket share one pose. Camera pitch and clip timing are
+approximate. C101 indicates fallback to a procedural grip.
 
 The animal counter shows bound species and dry spawn positions. Within 180
 world units, rabbits, deer and turtles alternate between rest and roaming.

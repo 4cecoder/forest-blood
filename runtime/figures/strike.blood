@@ -1,0 +1,97 @@
+namespace forest.host
+
+/// Palette and attachment indices in the reduced first-person skeleton.
+pub struct AxeRig { joints:Vec<Joint>, palette:Vec<u32>, head:u32, tool:u32, clips:Vec<Cycle> }
+
+fn axe_rig(a:Crate,c:Cast,bones:[forest.unity.Link]) -> Option<AxeRig> {
+    let .Some(root) = c.owners.lookup("$BODY") else { return .None }
+    let .Some(tool) = named(c.scene,"Plane_Axe") else { return .None }
+    let .Some(axe) = c.owners.lookup(tool) else { return .None }
+    let .Some(head) = c.owners.lookup("$FOLLOWED") else { return .None }
+    let keep = Set.new<u64>()
+    let ends:Vec<u64> = [axe,head]
+    for ref in bones {
+        let .Some(i) = c.ids.lookup(ref.path) else { return .None }
+        ends.push(i)
+    }
+    for start in ends {
+        let i = start
+        while i != root && !keep.contains(i) {
+            keep.insert(i)
+            let .Some(parent) = c.ids.lookup(c.scene.transforms[i].parent.path) else { return .None }
+            i = parent
+        }
+    }
+    let names = names_of(c)
+    let paths = Map.new<u32,u32>()
+    let slots = Map.new<u64,u32>()
+    let joints:Vec<Joint> = []
+    let left:Vec<(u64,i32,str)> = [(root,-1,"")]
+    while !left.is_empty() {
+        let (i,up,path) = left[left.len()-1].clone()
+        left.truncate(left.len()-1)
+        let t = c.scene.transforms[i]
+        let q = t.rotation
+        let n = joints.len().to_u32()
+        slots.insert(i,n)
+        if !path.is_empty() { paths.insert(path_number(path),n) }
+        joints.push(Joint { up,place:vec3_of(t.position),turn:be.core.Quat.new(q[0].to_f32(),q[1].to_f32(),q[2].to_f32(),q[3].to_f32()).normalize(),size:vec3_of(t.scale),used:true })
+        for j in c.children.lookup(t.id) ?? [] {
+            if !keep.contains(j) { continue }
+            let name = names.lookup(c.scene.transforms[j].owner.path) ?? ""
+            left.push((j,n.cast_signed(),if name == LATE_JOINT { path.clone() } else if path == "" { name } else { "$path/$name" }))
+        }
+    }
+    let palette:Vec<u32> = []
+    for i in ends {
+        let .Some(slot) = slots.lookup(i) else { return .None }
+        palette.push(slot)
+    }
+    // Start, hit, miss, hit-to-idle and miss-to-idle in the player archive.
+    let clips:Vec<Cycle> = []
+    for id in [3635u64,3659u64,3675u64,3681u64,3684u64] {
+        let .Some(cycle) = bind_cycle(a,id,paths) else { return .None }
+        clips.push(cycle)
+    }
+    .Some(AxeRig { joints,head:palette[1],tool:palette[0],palette,clips })
+}
+
+fn swing_segment(phase:f32,hit:bool) -> (u64,f32) {
+    let contact = forest.rules.SWING_LANDS
+    if phase < 0.28 { return (0,phase/0.28) }
+    if phase < contact { return (1,0.18*(phase-0.28)/(contact-0.28)) }
+    if hit {
+        if phase < 0.78 { return (1,0.18+0.82*(phase-contact)/(0.78-contact)) }
+        return (3,0.2+0.8*(phase-0.78)/0.22)
+    }
+    if phase < 0.59 { return (2,0.16+0.34*(phase-contact)/(0.59-contact)) }
+    (4,(phase-0.59)/0.41)
+}
+
+pub fn strike_frame(r:AxeRig,part:SkinPart,phase:f32,hit:bool,mut out:Vec<u32>) -> Option<be.core.Float4x4> {
+    let (index,fraction) = swing_segment(phase,hit)
+    let cycle = r.clips[index]
+    let pose = r.joints.clone()
+    sample_cycle(cycle,cycle.clip.start+fraction*(cycle.clip.stop-cycle.clip.start),mut pose)
+    let frames = joint_frames(pose)
+    let eye = spot_of(frames[r.head.to_u64()])
+    let pitch = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),-0.42)
+    let view = be.core.Float4x4.trs_quat(be.core.Vec3.new(0.0,0.035,0.04).sub(pitch.rotate(eye)).scale(0.34),pitch,be.core.Vec3.splat(0.34))
+    let hands:Vec<be.core.Float4x4> = []
+    for i in 2..r.palette.len() { hands.push(view.mul(frames[r.palette[i].to_u64()])) }
+    if !skin_frame(part,hands,mut out) { return .None }
+    .Some(view.mul(frames[r.tool.to_u64()]))
+}
+
+test "axe shares the approach and branches at contact for both recoveries" {
+    for hit in [true,false] {
+        let (start,t) = swing_segment(0.0,hit)
+        assert start == 0 && t == 0.0
+        let (approach,u) = swing_segment(forest.rules.SWING_LANDS-0.01,hit)
+        assert approach == 1 && u > 0.0
+        let (impact,v) = swing_segment(forest.rules.SWING_LANDS,hit)
+        assert impact == (if hit { 1 } else { 2 }) && v > 0.0
+        let (finish,w) = swing_segment(1.0,hit)
+        assert finish == (if hit { 3 } else { 4 }) && w > 0.999 && w < 1.001
+    }
+}
