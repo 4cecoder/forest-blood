@@ -31,6 +31,9 @@ def main():
         assert report["attendant"] and report["weapon_socket"] and report["wreck_markers"] > 0, report
         assert report["animal_models"] > 0 and report["animal_instances"] > 0, report
         assert panel["passenger_draws"] == report["passengers"] > 0, report
+        companion = any(link["role"] == "seat companion" and link["bones"] == link["linked_bones"] > 0
+                        for link in report["links"])
+        assert any(gap["code"] == "N103" for gap in report["gaps"]) == (not companion)
         assert awake["passenger_draws"] == 0
         for gap in report["gaps"]:
             assert all(gap.get(field) for field in ("code", "archive", "owner", "action")), gap
