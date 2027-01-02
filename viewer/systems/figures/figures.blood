@@ -75,9 +75,9 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
         let anchor = rest
         if axe && side > 0.0 {
             if part.socket is .Some(socket) {
-                anchor = socket.transform(be.core.Vec3.ZERO)
-                let along = socket.transform(be.core.Vec3.new(0.0,0.0,-1.0)).sub(anchor)
-                turn = align_grip(turn,along,tool)
+                anchor = socket.transform(be.core.Vec3.new(-0.020,-0.032,0.0))
+                let along = socket.transform(be.core.Vec3.new(0.0,0.0,-1.0)).sub(socket.transform(be.core.Vec3.ZERO))
+                turn = wrist_turn(turn,along,tool)
             }
         }
         let size:f32 = if axe { 0.44 } else { 0.37 }
@@ -99,6 +99,12 @@ fn axe_turn(phase:f32) -> be.core.Quat {
     tilt.mul(face).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),-1.72))
 }
 
+// Solve at rest, then carry wrist and handle through exactly the same rotation.
+fn wrist_turn(turn:be.core.Quat,along:be.core.Vec3,tool:be.core.Quat) -> be.core.Quat {
+    let rest = axe_turn(0.0)
+    tool.mul(rest.conjugate()).mul(align_grip(turn,along,rest))
+}
+
 fn align_grip(turn:be.core.Quat,along:be.core.Vec3,tool:be.core.Quat) -> be.core.Quat {
     be.core.Quat.from_to(turn.rotate(along),tool.rotate(be.core.Vec3.new(-1.0,0.0,0.0))).mul(turn)
 }
@@ -107,7 +113,7 @@ test "the weapon socket follows the handle through a swing" {
     let axis = be.core.Vec3.new(0.0,0.0,-1.0)
     for phase in [0.0f32,0.5f32,1.0f32] {
         let tool = axe_turn(phase)
-        let wrist = align_grip(be.core.Quat.IDENTITY,axis,tool)
+        let wrist = wrist_turn(be.core.Quat.IDENTITY,axis,tool)
         assert wrist.rotate(axis).dot(tool.rotate(be.core.Vec3.new(-1.0,0.0,0.0))) > 0.999
     }
 }
@@ -115,4 +121,16 @@ test "the weapon socket follows the handle through a swing" {
 test "the cutting edge leads the pick on the forward stroke" {
     let edge = be.core.Vec3.new(0.0,0.0,-1.0)
     assert axe_turn(0.42).rotate(edge).z > 0.4
+}
+
+test "finger contact does not roll around the handle during a strike" {
+    let axis = be.core.Vec3.new(0.2,0.7,0.1).normalize()
+    let tip = be.core.Vec3.new(0.04,0.01,-0.03)
+    let idle = axe_turn(0.0)
+    let reference = idle.conjugate().rotate(wrist_turn(be.core.Quat.IDENTITY,axis,idle).rotate(tip))
+    for phase in [0.15f32,0.42f32,0.65f32,0.9f32] {
+        let tool = axe_turn(phase)
+        let wrist = wrist_turn(be.core.Quat.IDENTITY,axis,tool)
+        assert tool.conjugate().rotate(wrist.rotate(tip)).sub(reference).length() < 0.00001
+    }
 }
