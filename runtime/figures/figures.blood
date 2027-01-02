@@ -118,3 +118,26 @@ fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names
     w.out.figures.hand_slot = spare_thing(mut w.out,mut free)
     w.out.figures.tool_slot = spare_thing(mut w.out,mut free)
 }
+
+/// Background passengers cannot satisfy the separate seat companion role.
+fn check_companion(mut b:Bodies) {
+    for link in b.report.links {
+        if link.role == "seat companion" && link.vertices > 0 && link.material_slots > 0 && link.bones > 0 && link.linked_bones == link.bones { return }
+    }
+    gap(mut b,"N103","level2","seat companion","check adjacent seat rig and bone links")
+}
+
+test "passengers and incomplete companion links leave the adjacent seat unresolved" {
+    let b = Bodies {}
+    let link = FigureLink { role:"passenger",archive:"test",owner:"1",mesh_archive:"test",mesh:"2",vertices:3,material_slots:1,bones:2,linked_bones:2 }
+    b.report.links.push(link.clone())
+    link.role = "seat companion"
+    link.linked_bones = 1
+    b.report.links.push(link)
+    check_companion(mut b)
+    assert b.report.gaps.len() == 1 && b.report.gaps[0].code == "N103"
+    b.report.gaps.clear()
+    b.report.links[1].linked_bones = 2
+    check_companion(mut b)
+    assert b.report.gaps.is_empty()
+}

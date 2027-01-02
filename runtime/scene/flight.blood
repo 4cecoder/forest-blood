@@ -290,6 +290,7 @@ fn read_flight(s:Stock,mut w:Work,casts:[Option<Cast>]) -> Vec<(u64,str)> fails 
     for l in r.flight.out.figures.report.links { w.out.figures.report.links.push(l.clone()) }
     for issue in r.flight.out.figures.report.gaps { w.out.figures.report.gaps.push(issue.clone()) }
     w.out.figures.report.passengers = r.flight.skins.len()
+    check_companion(mut w.out.figures)
     let done = move r.flight
     w.out.flight.push(done)
     asked

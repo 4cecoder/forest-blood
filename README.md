@@ -138,6 +138,7 @@ rabbit, deer and tortoise prefabs. Other scene objects are outside this audit.
 | T101 | Material for a submesh is unavailable |
 | N101 | No passenger meshes loaded for a requested flight |
 | N102 | Attendant missing from the wreck placement list |
+| N103 | Adjacent seat companion rig is missing or incomplete. Background passengers are counted separately. |
 | P103 | Right-hand weapon joint missing |
 | P101, P102 | Player arms or held axe model unavailable |
 | Z101 | No dry terrain at the animal's zone markers |
