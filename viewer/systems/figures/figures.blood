@@ -61,7 +61,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     let tool = axe_turn(phase)
     if axe && c.out.figures.axe >= 0 {
         let turn = camera.mul(tool)
-        let at = be.core.Float4x4.trs_quat(camera_point(s,grip).add(turn.rotate(be.core.Vec3.new(-0.131,0.0,0.0))),turn,be.core.Vec3.splat(4.5))
+        let at = be.core.Float4x4.trs_quat(camera_point(s,grip).add(turn.rotate(be.core.Vec3.new(-0.105,0.0,-0.0015))),turn,be.core.Vec3.splat(3.65))
         forest.host.put_thing(mut c.out,b,c.out.figures.axe,at,4.0)
     }
     let model = c.out.figures.arms
@@ -69,7 +69,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     let .Some(part) = c.out.figures.grip else { return }
     let pose:Vec<be.core.Float4x4> = []
     for side in [-1.0f32,1.0f32] {
-        let target = if side > 0.0 && axe { grip } else { be.core.Vec3.new(side*0.26,if g.trees.shoulder.logs > 0 { -0.14 } else if axe { -0.51 } else { -0.31 },0.55) }
+        let target = if side > 0.0 && axe { grip } else { be.core.Vec3.new(side*0.26,if g.trees.shoulder.logs > 0 { -0.14 } else if axe { -0.85 } else { -0.31 },0.55) }
         let turn = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),-1.35).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),-side*1.1))
         let rest = be.core.Vec3.new(side*1.62,2.73,0.38)
         let anchor = rest
@@ -80,7 +80,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
                 turn = align_grip(turn,along,tool)
             }
         }
-        let size:f32 = 0.37
+        let size:f32 = if axe { 0.44 } else { 0.37 }
         pose.push(be.core.Float4x4.trs_quat(target.sub(turn.rotate(anchor).scale(size)),turn,be.core.Vec3.splat(size)))
     }
     let m = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
@@ -95,7 +95,7 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
 fn axe_turn(phase:f32) -> be.core.Quat {
     let swing = be.core.sin(phase*3.1415927)
     let tilt = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),swing*0.95)
-    let face = be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),-0.92)
+    let face = be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),2.62)
     tilt.mul(face).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),-1.72))
 }
 
@@ -110,4 +110,9 @@ test "the weapon socket follows the handle through a swing" {
         let wrist = align_grip(be.core.Quat.IDENTITY,axis,tool)
         assert wrist.rotate(axis).dot(tool.rotate(be.core.Vec3.new(-1.0,0.0,0.0))) > 0.999
     }
+}
+
+test "the cutting edge leads the pick on the forward stroke" {
+    let edge = be.core.Vec3.new(0.0,0.0,-1.0)
+    assert axe_turn(0.42).rotate(edge).z > 0.4
 }

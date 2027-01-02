@@ -129,6 +129,7 @@ fn place_scene(mut ui:Ui,mut g:Game,dt:f32) needs { Gl } {
         g.scene.turn = g.scene.turn.slerp(upright(g.scene.yaw,0.0),t)
     }
     let (right,up) = gaze(g)
+    g.scene.eye = g.scene.eye.add(g.scene.turn.rotate(aisle_lean(o,right,up)))
     let ahead = g.scene.turn.mul(upright(right,up)).rotate(be.core.Vec3.new(0.0,0.0,1.0))
     let to = g.scene.book.sub(g.scene.eye)
     g.scene.offered = forest.rules.sees_book(o,ahead.dot(to)/be.core.max(to.length(),0.001))
@@ -226,4 +227,21 @@ test "turns are taken the short way round, and lamps and pieces come and go with
 test "a game without a flight has no opening and keeps its eye" {
     let g = Game { session:forest.host.gallery_fixture(),run:Run { time:302.0 },data:"" }
     assert !scene_busy(g) && trace_scene(g) == ",\"scene\":null"
+}
+
+// Lean over the seatback when looking across the aisle. Return to the
+// camera track for the book interaction and before the fall.
+fn aisle_lean(o:forest.rules.Opening,right:f32,up:f32) -> be.core.Vec3 {
+    if o.act != .Seat && o.act != .Book { return be.core.Vec3.ZERO }
+    let time = if o.act == .Book { be.core.saturate(forest.rules.READING-o.at) } else { 1.0 }
+    let lean = be.core.saturate((right-0.48)/0.47)*be.core.saturate((up+0.52)/0.36)*time
+    be.core.Vec3.new(0.58,0.74,0.65).scale(lean*lean*(3.0-2.0*lean))
+}
+
+test "aisle lean leaves the book, forward gaze and fall camera alone" {
+    let o = forest.rules.new_opening()
+    assert aisle_lean(o,0.95,0.0).y > 0.7
+    assert aisle_lean(o,0.0,0.0) == be.core.Vec3.ZERO
+    assert aisle_lean(o,0.95,-0.7) == be.core.Vec3.ZERO
+    assert aisle_lean(forest.rules.Opening { act:.Fall },0.95,0.0) == be.core.Vec3.ZERO
 }
