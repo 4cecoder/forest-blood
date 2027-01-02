@@ -12,6 +12,7 @@ pub struct FigureLink {
 @derive(std.Json)
 pub struct FigureReport {
     pub links:Vec<FigureLink> = [],
+    pub seat_cycles:u64 = 0, pub hand_actions:Vec<u64> = [],
     pub axe_clips:bool = false, pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
     pub attendant:bool = false, pub weapon_socket:bool = false, pub wreck_markers:u64 = 0,
     pub animated_species:u64 = 0, pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
@@ -55,6 +56,7 @@ fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
             cache_grip(mut part,c,r.bones)
             w.out.figures.strike = axe_rig(s.crates[k],c,r.bones)
             w.out.figures.report.axe_clips = w.out.figures.strike.is_some()
+            if w.out.figures.strike is .Some(rig) { w.out.figures.report.hand_actions = rig.actions.clone() }
             w.out.figures.arms = part.model.cast_signed()
             w.out.figures.report.weapon_socket = part.socket.is_some()
             w.out.figures.report.arms = true

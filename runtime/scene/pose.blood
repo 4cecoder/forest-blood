@@ -40,6 +40,12 @@ fn lay_take(f:Flight,mut now:Vec<Joint>,mover:u64,take:forest.rules.Take,share:f
 /// Every joint's own place under the one it hangs from.
 pub fn flight_pose(f:Flight,o:forest.rules.Opening) -> Vec<Joint> {
     let now = f.joints.clone()
+    for i in 0..f.seat_cycles.len() {
+        let seat = f.seat_cycles[i]
+        let t = o.all+i.to_f32()*0.73
+        if o.act == .Fall && seat.rough is .Some(cycle) { loop_pose(cycle,t,mut now) }
+        else { loop_pose(seat.rest,t,mut now) }
+    }
     for m in 0..forest.rules.MOVERS {
         let mix = forest.rules.mix_of(forest.rules.mover(m),o)
         if mix.share < 1.0 { lay_take(f,mut now,m,mix.was,1.0) }
