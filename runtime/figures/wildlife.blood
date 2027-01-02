@@ -1,0 +1,178 @@
+namespace forest.host
+
+struct Cycle { clip:forest.unity.Clip, leads:Vec<Lead> }
+pub struct Wildlife {
+    part:SkinPart, joints:Vec<Joint>, idle:Cycle, travel:Cycle,
+    walking:u32, speed:f32, size:be.core.Vec3, low:f32,
+    pub resting_near:bool = false, pub moving_near:bool = false
+}
+@derive(Copy)
+struct Animal {
+    thing:u64, kind:u64, home:be.core.Vec3, heading:f32, wait:f32, moving:bool = false
+}
+
+fn animal_cycle(a:Crate,id:u64,paths:Map<u32,u32>) -> Option<Cycle> {
+    let .Some(e) = object_at(a,id) else { return .None }
+    let .Ok(clip) = (try forest.unity.clip(a.bytes,e)) else { return .None }
+    if clip.stop <= clip.start { return .None }
+    let leads:Vec<Lead> = []
+    for t in clip.tracks {
+        if t.class != 4 || t.what < 1 || t.what > 3 || t.path == 0 { continue }
+        if paths.lookup(t.path) is .Some(joint) { leads.push(Lead { joint,what:t.what,first:t.first }) }
+    }
+    if leads.is_empty() { return .None }
+    .Some(Cycle { clip,leads })
+}
+
+fn joint_frames(joints:[Joint]) -> Vec<be.core.Float4x4> {
+    let out:Vec<be.core.Float4x4> = []
+    for j in joints {
+        let parent = if j.up < 0 { be.core.Float4x4.IDENTITY } else { out[j.up.cast_unsigned().to_u64()] }
+        out.push(parent.mul(be.core.Float4x4.trs_quat(j.place,j.turn,j.size)))
+    }
+    out
+}
+
+fn animal_rig(s:Stock,mut o:Outdoors,k:u64,r:forest.unity.SkinnedRenderer,part:SkinPart,root:str,size:be.core.Vec3,low:f32) -> Option<Wildlife> {
+    let (avatar,idle_id,walk_id,speed) = match root {
+        "rabbitGo" => (3719u64,3326u64,3362u64,5.0f32),
+        "deerGo" => (3264u64,2650u64,2917u64,4.0f32),
+        "turtleGo" => (3232u64,3078u64,3127u64,0.85f32),
+        _ => return .None
+    }
+    let .Some((from,i)) = skin_entry(s,k,r.mesh) else { return .None }
+    let a = s.crates[from]
+    let .Some(entry) = object_at(a,avatar) else { return .None }
+    let .Ok(bones) = (try forest.unity.avatar_bones(a.bytes,entry)) else { return .None }
+    let .Ok(skin) = (try forest.unity.mesh_skin_at(a.bytes,a.dir.entries[i])) else { return .None }
+    if skin.hashes.is_empty() || skin.hashes.len() != part.bind.len() || part.weights.len() != o.corners.len()/SHAPE-o.models[part.model.to_u64()].base { return .None }
+    let paths = Map.new<u32,u32>()
+    let joints:Vec<Joint> = []
+    for b in bones {
+        paths.insert(b.path,joints.len().to_u32())
+        joints.push(Joint { up:b.parent,place:b.offset,turn:b.turn,size:b.size,used:true })
+    }
+    let mesh = part.clone()
+    for h in skin.hashes {
+        let .Some(joint) = paths.lookup(h) else { return .None }
+        mesh.slots.push(joint)
+    }
+    let .Some(idle) = animal_cycle(a,idle_id,paths) else { return .None }
+    let .Some(travel) = animal_cycle(a,walk_id,paths) else { return .None }
+    // One vertex buffer range per motion. All instances in that state share it.
+    let other = o.models[part.model.to_u64()].clone()
+    let first = other.base*SHAPE
+    other.base = o.corners.len()/SHAPE
+    for j in first..other.base*SHAPE { mesh.rest.push(o.corners[j]) }
+    for v in mesh.rest { o.corners.push(v) }
+    let walking = o.models.len().to_u32()
+    o.models.push(other)
+    let link = o.figures.report.links.len()-1
+    o.figures.report.links[link].bones = mesh.bind.len()
+    o.figures.report.links[link].linked_bones = mesh.slots.len()
+    .Some(Wildlife { part:mesh,joints,idle,travel,walking,speed,size,low })
+}
+
+pub fn wildlife_pose(w:Wildlife,moving:bool,seconds:f32,mut vertices:Vec<u32>) -> Option<u32> {
+    let cycle = if moving { w.travel } else { w.idle }
+    let clip = cycle.clip
+    let span = clip.stop-clip.start
+    let t = clip.start+(seconds-be.core.floor(seconds/span)*span)
+    let pose = w.joints.clone()
+    for l in cycle.leads {
+        let i = l.joint.to_u64()
+        let p = l.first.to_u64()
+        if l.what == 1 { pose[i].place = curve_place(clip,p,t) }
+        else if l.what == 2 { pose[i].turn = curve_turn(clip,p,t) }
+        else { pose[i].size = curve_place(clip,p,t) }
+    }
+    if !skin_frame(w.part,joint_frames(pose),mut vertices) { return .None }
+    .Some(if moving { w.walking } else { w.part.model })
+}
+
+// Native roaming policy. Use horizontal ranges so hills do not change alert distance.
+fn steer(mut a:Animal,here:be.core.Vec3,eye:be.core.Vec3,dt:f32) {
+    let away = here.sub(eye)
+    let home = a.home.sub(here)
+    a.wait -= dt
+    if away.x*away.x+away.z*away.z < 18.0*18.0 {
+        a.heading = be.core.atan2(away.x,away.z)
+        a.moving = true
+        a.wait = 1.2
+    } else if a.wait <= 0.0 {
+        a.moving = !a.moving
+        a.wait = if a.moving { 2.5 } else { 3.5 }
+        if a.moving {
+            a.heading = if home.x*home.x+home.z*home.z > 19.0*19.0 { be.core.atan2(home.x,home.z) } else { a.heading+2.1 }
+        }
+    }
+}
+
+test "wildlife moves away on approach and heads back after resting" {
+    let a = Animal { thing:0,kind:0,home:be.core.Vec3.ZERO,heading:0.0,wait:1.0 }
+    let p = be.core.Vec3.new(25.0,0.0,0.0)
+    steer(mut a,p,be.core.Vec3.new(20.0,0.0,0.0),0.1)
+    assert a.moving && be.core.sin(a.heading) > 0.99
+    steer(mut a,p,be.core.Vec3.ZERO,2.0)
+    assert !a.moving
+    steer(mut a,p,be.core.Vec3.ZERO,4.0)
+    assert a.moving && be.core.sin(a.heading) < -0.99
+}
+
+fn animal_step(o:Outdoors,here:be.core.Vec3,heading:f32,step:f32,low:f32) -> Option<be.core.Vec3> {
+    let x = here.x+be.core.sin(heading)*step
+    let z = here.z+be.core.cos(heading)*step
+    let .Some(y) = ground_height(o.land,x,z) else { return .None }
+    if y <= SEA_LEVEL || be.core.abs(y-low-here.y) > step*0.85+0.04 || water_height(o,x,z).is_some() { return .None }
+    .Some(be.core.Vec3.new(x,y-low,z))
+}
+
+pub fn move_wildlife(mut o:Outdoors,eye:be.core.Vec3,dt:f32) -> u64 {
+    for k in 0..o.figures.wildlife.len() {
+        o.figures.wildlife[k].resting_near = false
+        o.figures.wildlife[k].moving_near = false
+    }
+    let near:u64 = 0
+    for i in 0..o.figures.herd.len() {
+        let a = o.figures.herd[i]
+        let here = o.things[a.thing].middle
+        if here.sub(eye).lengthsq() > 180.0*180.0 { continue }
+        near += 1
+        steer(mut a,here,eye,dt)
+        let k = a.kind
+        let p = here
+        if a.moving {
+            let distance = o.figures.wildlife[k].speed*be.core.min(dt,0.1)
+            if animal_step(o,here,a.heading,distance,o.figures.wildlife[k].low) is .Some(next) { p = next }
+            else { a.moving = false; a.wait = 0.8 }
+        }
+        let id = if a.moving { o.figures.wildlife[k].moving_near = true; o.figures.wildlife[k].walking }
+            else { o.figures.wildlife[k].resting_near = true; o.figures.wildlife[k].part.model }
+        o.things[a.thing].models[0] = id.cast_signed()
+        o.things[a.thing].middle = p
+        o.things[a.thing].at = be.core.Float4x4.trs_quat(p,yawed(a.heading),o.figures.wildlife[k].size)
+        o.figures.herd[i] = a
+    }
+    near
+}
+
+pub fn wildlife_trace(o:Outdoors,eye:be.core.Vec3) -> str {
+    let out = ""
+    for k in 0..o.figures.wildlife.len() {
+        let nearest:f32 = 1.0e10
+        let item = ""
+        for a in o.figures.herd {
+            if a.kind != k { continue }
+            let p = o.things[a.thing].middle
+            let d = p.sub(eye).lengthsq()
+            if d >= nearest { continue }
+            nearest = d
+            item = "[$k,${p.x},${p.y},${p.z},${a.moving}]"
+        }
+        if item != "" {
+            if out != "" { out = "$out," }
+            out = "${out}${item}"
+        }
+    }
+    "[$out]"
+}
