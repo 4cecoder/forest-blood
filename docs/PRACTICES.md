@@ -64,5 +64,4 @@ Let a machine do what it can judge, and keep people for what only people can.
 
 - Merging helpers' copies, and choosing what goes into the live window.
 - Running `smoke` and `leaks` before a release: GitHub's machines don't have the game.
-- `tools/play parity` and `tools/play plans` measure how near we are to the original. Keys, menus and items are not compared yet.
-- Budgets for speed and memory: [issue 27](https://github.com/4cecoder/forest-blood/issues/27).
+- Comparing keys, menus and items with the original: `tools/play parity` does not cover them yet.
