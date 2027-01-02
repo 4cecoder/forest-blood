@@ -10,8 +10,8 @@ play = root / "tools/play"
 with tempfile.TemporaryDirectory() as tmp:
     steps = ["site:3", *runpy.run_path(str(play))["NEW"], "F9", 'until:"item_panel": true',
              "8", "0", 'until:"selected_item": 80', "shot:axe", "Return", 'until:"held": 80',
-             "Tab", "Down", "wait:0.4", "shot:weapons", "Tab", "Tab", "Tab", "7", "9",
-             'until:"selected_item": 79', "Tab", "3", "3", 'until:"selected_item": 33',
+             "Tab", "Down", "wait:0.4", "shot:weapons", "Home", "Left", "Right", "7", "9",
+             'until:"selected_item": 79', "Home", "3", "3", 'until:"selected_item": 33',
              "Return", 'until:"33": 1', "Escape", 'until:"item_panel": false',
              "click", 'until:"blows": 1']
     result = subprocess.run([play, "run", "--out", tmp, "--saves", tmp, *steps],

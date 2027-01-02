@@ -1,0 +1,55 @@
+namespace viewer
+
+const SAW_TAG:u64 = 20
+struct Saw { on:bool = false, cutting:bool = false, next:f32 = 0.0, flesh:bool = false }
+
+fn stop_saw(mut ui:Ui,mut g:Game) {
+    if g.wood.saw.on { order(mut ui,.Stop { tag:SAW_TAG,fade:false }) }
+    g.wood.saw = Saw {}
+}
+
+fn step_saw(mut ui:Ui,mut g:Game,dt:f32) {
+    if g.wood.item != 261 || g.figures.rabbit.is_some() || g.wood.carrying || g.inspector.open || care_dozes(g) || g.building.placing.is_some() {
+        if g.wood.saw.on { stop_saw(mut ui,mut g) }
+        return
+    }
+    if g.vitals.fuel <= 0.0 {
+        stop_saw(mut ui,mut g)
+        g.wood.action = 3480
+        return
+    }
+    if !g.wood.saw.on {
+        order(mut ui,.Play { tag:SAW_TAG,path:"event:/combat/chainsaw/chainsaw",place:.None,values:[("cutting",0.0)],over:false })
+        g.wood.saw.on = true
+    }
+    let cutting = g.hands.trigger
+    let changed = cutting != g.wood.saw.cutting
+    if changed {
+        g.wood.saw.cutting = cutting
+        g.wood.elapsed = 0.0
+        g.wood.connected = false
+        g.wood.saw.flesh = false
+        order(mut ui,.Set { tag:SAW_TAG,name:"cutting",value:if cutting { 1.0 } else { 0.0 } })
+    }
+    g.wood.saw.next = be.core.max(0.0,g.wood.saw.next-dt)
+    if cutting {
+        g.wood.action = saw_clip(g.wood.connected && !g.wood.saw.flesh,g.session.eye.pitch)
+        g.vitals.fuel = be.core.max(0.0,g.vitals.fuel-dt)
+        if g.wood.saw.next > 0.0 { return }
+        g.wood.saw.next = 0.18
+        g.wood.saw.flesh = false
+        g.wood.connected = false
+        land_blow(mut ui,mut g)
+    } else if !changed { return }
+    order(mut ui,.Set { tag:SAW_TAG,name:"wood",value:if cutting && g.wood.connected && !g.wood.saw.flesh { 1.0 } else { 0.0 } })
+    order(mut ui,.Set { tag:SAW_TAG,name:"gore",value:if cutting && g.wood.saw.flesh { 1.0 } else { 0.0 } })
+}
+
+fn saw_clip(wood:bool,pitch:f32) -> u64 {
+    if !wood { 3537 } else if pitch > 0.3 { 3458 } else if pitch < -0.3 { 3570 } else { 3574 }
+}
+
+test "the running saw changes pose when it meets a trunk" {
+    assert saw_clip(false,0.0) == 3537 && saw_clip(true,0.0) == 3574
+    assert saw_clip(true,0.5) == 3458 && saw_clip(true,-0.5) == 3570
+}

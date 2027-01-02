@@ -125,9 +125,30 @@ different loop during the fall. Phase offsets and action timing are approximate.
 
 The F9 Clips flag includes supported hand poses even where the item still
 uses an icon or has no dedicated model. Carrying logs takes priority over
-equipped items. Ranged poses do not provide projectile gameplay. Run
+equipped items. Run
 `python3 tests/figure_links.py` and `python3 tests/hand_actions.py` after
 building the viewer to check bindings and equipment changes in private saves.
+
+### Hunting and survival
+
+| Action | Default controls |
+| --- | --- |
+| Crafted bow (79) or modern bow (279) | Hold left mouse to draw and release to shoot. Right mouse cancels. Look down and press R to cycle available arrow types (83). |
+| Crossbow (306) | Hold right mouse to aim. Click left mouse to fire a bolt (307). Reload follows the shot. |
+| Chainsaw (261) | Hold left mouse to cut. Release to idle. Cutting uses fuel. |
+| Rabbit trap | Build a small animal trap on land where rabbits travel. Approach a captured rabbit and tap E. Left mouse kills, G releases, C places it in an empty rabbit cage. Reset the trap with E and one stick. |
+| Harvest and cook | Approach a carcass and press E. Hold E to light a fire. Face the fire, press R until the food is selected, then C. Wait for the eat prompt and hold E. |
+| Light | L toggles the last equipped lighter (48) or flashlight (51). With a cloth-wrapped melee weapon and the lighter out, hold L to ignite it. |
+| Stats | F6 shows strength, athleticism, sprint and dive time, weight, sanity, food and battery. F7 toggles aiming help. |
+
+Swinging a melee weapon uses stamina and trains strength, up to two points a day. In Hard Survival, a calorie deficit can reverse the gain.
+Sprinting and holding your breath underwater build athleticism. A working air tank prevents breath training.
+
+For private installed-game checks run `python3 tests/hunting.py`, `python3 tests/rabbit.py`,
+`python3 tests/archery.py` and `python3 tests/hand_lights.py` from the repository root.
+The first two tests use a finished fire and follow the food through to a change in fullness.
+Live rabbits, trap occupancy and unharvested carcasses last for the current session. Harvested items use the normal inventory save.
+The shot speeds, damage, contact intervals and handheld lighting are approximations. Specialized arrow effects and projectile recovery are incomplete.
 
 ### Night and held equipment checks
 
@@ -145,9 +166,8 @@ over a river or pond. Waterfalls remain independent.
 
 ### Item diagnostics
 
-Press **F9** in the world to browse the installed catalog. Tab cycles through
-all items, melee data, equipment, binding gaps and right-hand items. The last
-group includes ranged weapons. Use Up/Down, Page Up/Down or type an ID in the
+Press **F9** in the world to browse the installed catalog. Left and Right change categories. Tab advances a category.
+Home returns to all items. Press / to search by name. Backspace clears search text. Use Up/Down, Page Up/Down or type an ID in the
 current filter. Backspace clears the number. Escape or F9 closes the panel.
 
 **Enter changes the current inventory.** It equips a copy, granting one if

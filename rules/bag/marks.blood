@@ -147,3 +147,12 @@ test "a mark goes when its copy does, and plain ones move first when nobody says
     settle_marks(mut s)
     assert s.marks.is_empty()
 }
+
+pub fn consume_wrap(mut s:Satchel,item:u64) {
+    for at in [Where.Hand,Where.Bag] {
+        for i in 0..count_at(s,item,at) {
+            let b = bonus_of(s,item,at,i)
+            if b == BONUS_BURNING || b == 22 { set_bonus(mut s,item,at,i,PLAIN,0.0); return }
+        }
+    }
+}

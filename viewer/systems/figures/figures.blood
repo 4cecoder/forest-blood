@@ -1,6 +1,6 @@
 namespace viewer
 
-struct Figures { wildlife:str = "[]", updated:f64 = -1.0, details:forest.host.FigureReport = forest.host.FigureReport {}, notice_until:u64 = 0, report:str = "", summary:str = "", expanded:bool = false }
+struct Figures { rabbit:Option<u64> = .None, trap_hint:str = "", wildlife:str = "[]", updated:f64 = -1.0, details:forest.host.FigureReport = forest.host.FigureReport {}, notice_until:u64 = 0, report:str = "", summary:str = "", expanded:bool = false }
 
 fn begin_figures(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let report = forest.host.FigureReport {}
@@ -56,35 +56,62 @@ fn step_figures(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.
 
 fn pose_animals(mut c:Card,seconds:f32) needs { Gl } {
     Gl.bind_buffer(ARRAY,c.vertices)
-    for rig in c.out.figures.wildlife {
+    for k in 0..c.out.figures.wildlife.len() {
+        let rig = c.out.figures.wildlife[k]
         for moving in [false,true] {
             if moving && !rig.moving_near || !moving && !rig.resting_near { continue }
             let .Some(id) = forest.host.wildlife_pose(rig,moving,seconds,mut c.figures.updates) else { continue }
+            forest.host.record_pose(mut c.out,id,c.figures.updates)
             let start = c.out.models[id.to_u64()].base*forest.host.SHAPE
             Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
         }
     }
 }
 fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
-fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" { return "" }; ",\"wildlife\":${g.figures.wildlife},\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
+fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" || ui.cards.is_empty() { return "" }; ",\"rabbit_held\":${g.figures.rabbit.is_some()},\"rabbit_prompt\":\"${g.figures.trap_hint}\",\"hunt\":${forest.host.hunt_trace(ui.cards[0].out,g.session.eye.pos)},\"wildlife\":${g.figures.wildlife},\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
 
 fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     c.figures.red_paint = forest.rules.red_painted(g.vitals)
+    let lamp = available_light(g)
+    c.ghosts.carried = []
+    let left = c.out.figures.left_slot
+    let flame = if g.wood.light.flame > 0.0 { 3.0 } else if lamp == 48 && !g.vitals.air.under { 1.0 } else { 0.0 }
+    c.air.carried = [flame*(0.96+0.04*be.core.sin(g.wood.light.elapsed*23.0)),if lamp == 51 { forest.rules.torch_light(g.vitals.battery) } else { 0.0 },0.0,0.0]
     let a = c.out.figures.hand_slot
     let b = c.out.figures.tool_slot
     if a == b || b >= c.out.things.len() { return }
+    if left < c.out.things.len() { c.out.things[left].models = [-1;4] }
     c.out.things[a].models = [-1;4]
     c.out.things[b].models = [-1;4]
-    if scene_busy(g) || care_dozes(g) || g.building.placing.is_some() { return }
+    if g.figures.rabbit.is_some() || scene_busy(g) || care_dozes(g) || g.building.placing.is_some() { return }
     let axe = g.wood.item == 80 && g.wood.tool.is_some() && g.trees.shoulder.logs == 0
-    let phase = if axe { held_phase(g) } else { 0.0 }
+    let modern = g.wood.item == 88 && g.trees.shoulder.logs == 0
+    let phase = if axe || modern { held_phase(g) } else { 0.0 }
     let grip = grip_point(phase)
     let camera = be.core.Quat.look_rotation(s.ahead,s.up)
-    if (axe && c.out.figures.axe >= 0 || g.wood.action != 0) && c.out.figures.arms >= 0 {
+    if (axe && c.out.figures.axe >= 0 || g.wood.action != 0 || lamp != 0) && c.out.figures.arms >= 0 {
         if c.out.figures.strike is .Some(r) { if c.out.figures.grip is .Some(part) {
-            let weapon:Option<be.core.Float4x4> = if axe { forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) } else { forest.host.action_frame(r,part,g.wood.action,g.wood.elapsed,held_phase(g),mut c.figures.updates) }
+            let light_at = be.core.Float4x4.IDENTITY
+            let lit = false
+            let weapon:Option<be.core.Float4x4> = if lamp != 0 && forest.host.lit_pose(r,part,lamp,g.wood.light.elapsed,g.wood.item,g.wood.action,g.wood.elapsed,held_phase(g),g.wood.connected,mut c.figures.updates) is .Some((right,other)) {
+                light_at = other
+                lit = true
+                .Some(right)
+            } else if axe { forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) } else if modern { forest.host.modern_axe_frame(r,part,phase,g.wood.connected,mut c.figures.updates) } else { forest.host.action_frame(r,part,g.wood.action,g.wood.elapsed,held_phase(g),mut c.figures.updates) }
             if weapon is .Some(local) {
-                let view = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
+                // Shift the whole hand rig together so the sight clears the reticle.
+                let aim = g.wood.bow.zoom
+                let pitch = if modern { 0.08 } else if g.wood.item == 306 { aim*0.32 } else { aim*0.13 }
+                let yaw = if g.wood.item == 79 || g.wood.item == 279 { aim*0.17 } else { 0.0 }
+                let turn = camera.mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),yaw)).mul(be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),pitch))
+                let view = be.core.Float4x4.trs_quat(s.eye,turn,be.core.Vec3.splat(1.0))
+                if lit && lamp == 48 && !g.vitals.air.under && c.out.figures.wick is .Some(p) {
+                    c.ghosts.carried.push(Blaze { at:view.mul(light_at).transform(p),wide:0.011,tall:0.023,seed:1.0 })
+                }
+                if lit && c.out.figures.held.lookup(lamp) is .Some(model) { forest.host.put_thing(mut c.out,left,model.model,view.mul(light_at),4.0) }
+                if g.wood.light.flame > 0.0 && c.out.figures.held.lookup(g.wood.item) is .Some(tool) && tool.tip.lengthsq() > 0.0 {
+                    c.ghosts.carried.push(Blaze { at:view.mul(local).transform(tool.tip.scale(0.9)),wide:0.12,tall:0.24,seed:2.0 })
+                }
                 if axe { forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0) }
                 else if g.trees.shoulder.logs == 0 && c.out.figures.held.lookup(g.wood.item) is .Some(held) {
                     forest.host.put_thing(mut c.out,b,held.model,view.mul(local).mul(held.offset),5.0)
@@ -172,4 +199,19 @@ test "finger contact does not roll around the handle during a strike" {
         let wrist = wrist_turn(be.core.Quat.IDENTITY,axis,tool)
         assert tool.conjugate().rotate(wrist.rotate(tip)).sub(reference).length() < 0.00001
     }
+}
+
+fn step_harvest(mut ui:Ui,mut g:Game) -> bool {
+    if ui.cards.is_empty() || g.building.placing.is_some() || care_dozes(g) { return false }
+    let .Some(i) = forest.host.carcass(ui.cards[0].out,forest.host.feet(g.session)) else { return false }
+    if !take_press(mut g,bit(ACT_TAKE)) { return false }
+    let .Some(mat) = ui.mat else { return false }
+    let got = forest.host.harvest(mut ui.cards[0].out,i,mat.scene.catalog,mut g.bag)
+    let any = false
+    for (id,n) in got {
+        forest.rules.add_note(mut g.things.notes,id,n,n == 0,g.things.clock)
+        if n > 0 { any = true }
+    }
+    if any { play_cue(mut ui,.Take) }
+    true
 }

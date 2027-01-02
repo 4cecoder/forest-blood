@@ -29,7 +29,7 @@ fn draw_things(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.
     if ui.cards.is_empty() { return }
     let .Some(mat) = std.mem.take(mut ui.mat) else { return }
     let e = g.session.eye
-    let s = sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),ui.w.to_f32()/ui.h.to_f32())
+    let s = sight(e.pos,e.yaw,e.pitch,bow_fov(ui,g),ui.w.to_f32()/ui.h.to_f32())
     let half = TALL*0.5
     for i in 0..g.things.balls.len() {
         if g.things.gone[i] || g.things.balls[i].at.sub(e.pos).length() > MARK_FAR+1.0 { continue }

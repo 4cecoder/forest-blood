@@ -60,19 +60,21 @@ void main() {
 """
 
 fn show_blazes(mut c:Card,frame:[f32;80],white:f32) needs { Gl } {
-    if c.ghosts.flames.is_empty() { return }
+    if c.ghosts.flames.is_empty() && c.ghosts.carried.is_empty() { return }
     Gl.use_program(c.ghosts.fire.id)
     Gl.set_four(c.ghosts.fire.frame,20,frame)
     let glow:[f32;4] = [white,0.0,0.0,0.0]
     Gl.set_four(c.ghosts.fire_glow,1,glow)
     Gl.bind_array(c.empty)
     Gl.off(0x0b44)
-    for b in c.ghosts.flames {
+    let fires = c.ghosts.flames.clone()
+    for flame in c.ghosts.carried { fires.push(flame) }
+    for b in fires {
         let at:[f32;4] = [b.at.x,b.at.y,b.at.z,0.0]
         let size:[f32;4] = [b.wide,b.tall,b.seed,0.0]
         Gl.set_four(c.ghosts.spot,1,at)
         Gl.set_four(c.ghosts.size,1,size)
-        Gl.draw(TRIANGLES,0,84)
+        Gl.draw(TRIANGLES,0,if b.tall < 0.5 { 36 } else { 84 })
         c.calls += 1
     }
 }

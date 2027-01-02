@@ -2,12 +2,14 @@ namespace forest.host
 
 struct Cycle { clip:forest.unity.Clip, leads:Vec<Lead> }
 pub struct Wildlife {
+    meat:u64, hide:u64, trophy:u64,
     part:SkinPart, joints:Vec<Joint>, idle:Cycle, travel:Cycle,
     walking:u32, speed:f32, size:be.core.Vec3, low:f32,
     pub resting_near:bool = false, pub moving_near:bool = false
 }
 @derive(Copy)
 struct Animal {
+    caught:bool = false, hurt:f32 = 0.0, dead:bool = false, portions:u64 = 0, hide:u64 = 0, trophy:u64 = 0,
     thing:u64, kind:u64, home:be.core.Vec3, heading:f32, wait:f32, moving:bool = false
 }
 
@@ -70,7 +72,8 @@ fn animal_rig(s:Stock,mut o:Outdoors,k:u64,r:forest.unity.SkinnedRenderer,part:S
     let link = o.figures.report.links.len()-1
     o.figures.report.links[link].bones = mesh.bind.len()
     o.figures.report.links[link].linked_bones = mesh.slots.len()
-    .Some(Wildlife { part:mesh,joints,idle,travel,walking,speed,size,low })
+    let (meat,hide,trophy) = match root { "deerGo" => (123u64,126u64,187u64), "rabbitGo" => (76u64,129u64,185u64), _ => (123u64,141u64,193u64) }
+    .Some(Wildlife { meat,hide,trophy,part:mesh,joints,idle,travel,walking,speed,size,low })
 }
 
 pub fn wildlife_pose(w:Wildlife,moving:bool,seconds:f32,mut vertices:Vec<u32>) -> Option<u32> {
@@ -129,10 +132,11 @@ pub fn move_wildlife(mut o:Outdoors,eye:be.core.Vec3,dt:f32) -> u64 {
     let near:u64 = 0
     for i in 0..o.figures.herd.len() {
         let a = o.figures.herd[i]
+        if a.dead { continue }
         let here = o.things[a.thing].middle
         if here.sub(eye).lengthsq() > 180.0*180.0 { continue }
         near += 1
-        steer(mut a,here,eye,dt)
+        if !a.caught { steer(mut a,here,eye,dt) }
         let k = a.kind
         let p = here
         if a.moving {
@@ -156,7 +160,7 @@ pub fn wildlife_trace(o:Outdoors,eye:be.core.Vec3) -> str {
         let nearest:f32 = 1.0e10
         let item = ""
         for a in o.figures.herd {
-            if a.kind != k { continue }
+            if a.dead || a.kind != k { continue }
             let p = o.things[a.thing].middle
             let d = p.sub(eye).lengthsq()
             if d >= nearest { continue }

@@ -5,6 +5,7 @@ namespace viewer
 
 /// Other systems set the first three: the weather, buildings that can be slept in, and enemies within 65 units.
 struct Care {
+    stats:bool = false,
     rain:bool = false, sheltered:bool = false, enemies:bool = false,
     /// The stamina as the walking body last had it. Whatever differs from it was spent or given by something else.
     stamina:f32 = 100.0,
@@ -51,6 +52,7 @@ fn surroundings(ui:Ui,g:Game,s:forest.host.Strides) -> forest.rules.Around {
 fn step_care(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     g.care.sheltered = can_sleep_here(ui,g)
     if cabin_inside(g) { forest.rules.warm_by(mut g.vitals,.Home) }
+    water_exposure(mut g)
     let strides = take_walk(mut g)
     let around = surroundings(ui,g,strides)
     g.care.cave = around.cave
@@ -67,6 +69,7 @@ fn step_care(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clo
 }
 
 fn draw_care(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.tasks.Tasks } {
+    if g.care.stats { show_fitness(mut ui,g.vitals) }
     let dark = swoon_dark(g.care.swoon,g.care.swooned)
     if dark > 0.0 { shade_rect(mut ui.t,0,0,ui.w.to_i32(),ui.h.to_i32(),0,dark) }
 }
@@ -78,7 +81,7 @@ fn save_care(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } {
 
 fn trace_care(g:Game) -> str {
     let v = g.vitals
-    ",\"care\":{\"goal\":${v.goal},\"cold\":${v.chill.cold},\"warm\":${forest.rules.warm(v)},\"frost\":${v.chill.frost},\"blood\":${v.harm.blood},\"armor\":${forest.rules.armor_of(v)},\"battery\":${v.battery},\"days\":${v.rest.days},\"deaths\":${v.harm.deaths},\"cave\":${g.care.cave},\"ran\":${v.fit.ran},\"swoon\":${g.care.swoon != .None},\"sick\":${v.harm.queasy || v.harm.infected}}"
+    ",\"care\":{\"strength\":${forest.rules.strength_shown(v)},\"athleticism\":${forest.rules.athleticism_shown(v)},\"fullness\":${v.fullness},\"goal\":${v.goal},\"cold\":${v.chill.cold},\"warm\":${forest.rules.warm(v)},\"frost\":${v.chill.frost},\"blood\":${v.harm.blood},\"armor\":${forest.rules.armor_of(v)},\"battery\":${v.battery},\"days\":${v.rest.days},\"deaths\":${v.harm.deaths},\"cave\":${g.care.cave},\"ran\":${v.fit.ran},\"swoon\":${g.care.swoon != .None},\"sick\":${v.harm.queasy || v.harm.infected}}"
 }
 
 test "stamina spent by a blow reaches the walking body, and a run's reaches the gauges" {
@@ -97,4 +100,34 @@ test "stamina spent by a blow reaches the walking body, and a run's reaches the 
     for _ in 0..60 { let _ = forest.host.walk(mut g.session,forest.host.Wish { ahead:1.0,run:true },.Some(0.0)) }
     let s = take_walk(mut g)
     assert be.core.abs(g.vitals.stamina-58.5) < 0.01 && be.core.abs(g.vitals.fit.ran-1.0) < 0.001 && s.running
+}
+
+fn thousandths(value:f32) -> str {
+    let n = (value*1000.0+0.5).to_u64()
+    "${n/1000}.${n/100%10}${n/10%10}${n%10}"
+}
+
+fn show_fitness(mut ui:Ui,v:forest.rules.Vitals) {
+    let x = ui_wide(ui)-314.0
+    let y = TALL*0.5-42.0
+    block(mut ui,x-12.0,y+24.0,312.0,162.0,0,0.72)
+    words(mut ui,0,"F6   SURVIVOR STATS",x,y,17.0,0x90e2ca,1.0)
+    let rows = ["Strength     ${thousandths(forest.rules.strength_shown(v))}","Athleticism     ${thousandths(forest.rules.athleticism_shown(v))}","Sprint   ${v.fit.ran.to_u64()}s      Dive   ${v.fit.dived.to_u64()}s","Weight   ${v.fit.weight.to_u64()} lb     Sanity   ${v.fit.sanity.to_u64()}%","Food   ${(v.fullness*100.0).to_u64()}%     Battery   ${v.battery.to_u64()}%"]
+    for i in 0..5 { words(mut ui,1,rows[i],x,y-26.0*(i+1).to_f32(),16.0,WHITE,1.0) }
+}
+
+fn water_exposure(mut g:Game) {
+    if forest.host.under_water(g.session) { forest.rules.get_wet(mut g.vitals,.Under) }
+    else if forest.host.swimming(g.session) { forest.rules.get_wet(mut g.vitals,.Swimming) }
+}
+
+test "submerged eyes count towards diving fitness and dry ground stops it" {
+    let g = Game { session:forest.host.gallery_fixture(),run:Run {},data:"" }
+    forest.host.wade(mut g.session,.Some(g.session.eye.pos.y+1.0))
+    water_exposure(mut g)
+    forest.rules.live(mut g.vitals,forest.rules.Around {},0.05)
+    assert g.vitals.air.under && g.vitals.fit.dived > 0.0
+    forest.host.wade(mut g.session,.None)
+    for _ in 0..60 { water_exposure(mut g); forest.rules.live(mut g.vitals,forest.rules.Around {},0.05) }
+    assert !g.vitals.air.under
 }

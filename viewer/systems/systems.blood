@@ -22,6 +22,8 @@ fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.
     if scene_busy(g) { return true }
     moved = step_bag(mut ui,mut g,dt) || moved
     moved = step_care(mut ui,mut g,dt) || moved
+    moved = step_rabbits(mut ui,mut g) || moved
+    moved = step_harvest(mut ui,mut g) || moved
     moved = step_felling(mut ui,mut g,dt) || moved // before the building, which takes the same key
     moved = step_building(mut ui,mut g,dt) || moved
     moved = step_things(mut ui,mut g,dt) || moved
@@ -36,10 +38,13 @@ fn step_systems(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.
 fn draw_systems(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
     if scene_busy(g) { draw_scene(mut ui,mut g); return }
     draw_held(mut ui,mut g)
+    draw_archery(mut ui,g)
     draw_things(mut ui,mut g)
     draw_trees(mut ui,mut g)
     draw_story(mut ui,mut g)
     draw_building(mut ui,mut g)
+    if g.figures.trap_hint != "" { hint(mut ui,g.figures.trap_hint,MARKS_UP+62.0,WHITE) }
+    if !ui.cards.is_empty() && forest.host.carcass(ui.cards[0].out,forest.host.feet(g.session)).is_some() { hint(mut ui,"${key_of(ui,ACT_TAKE)}   HARVEST",MARKS_UP+36.0,WHITE) }
     draw_care(mut ui,mut g)
 }
 

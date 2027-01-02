@@ -1,0 +1,60 @@
+namespace viewer
+
+// Each completed trap or cage pins one live animal. Rebuild the pins so
+// dismantling a structure releases its occupant on the next tick.
+fn step_rabbits(mut ui:Ui,mut g:Game) -> bool {
+    if ui.cards.is_empty() { return false }
+    g.figures.trap_hint = ""
+    forest.host.release_rabbits(mut ui.cards[0].out)
+    let e = g.session.eye
+    let use = key_of(ui,ACT_TAKE)
+    let free = !g.inspector.open && g.building.placing.is_none() && !care_dozes(g) && g.trees.shoulder.logs == 0
+    if g.figures.rabbit is .Some(i) {
+        let gaze = gaze_of(e)
+        let at = e.pos.add(gaze.ahead.scale(0.95)).sub(gaze.up.scale(0.34))
+        let kill = free && g.hands.struck
+        let drop = free && take_press(mut g,bit(ACT_DROP))
+        g.hands.struck = false
+        stop_aim(mut g.wood.bow)
+        g.hands.trigger = false
+        if !forest.host.hold_rabbit(mut ui.cards[0].out,i,at,e.yaw+1.57) { g.figures.rabbit = .None }
+        else if kill || drop {
+            let p = forest.host.feet(g.session).add(be.core.Vec3.new(be.core.sin(e.yaw),0.0,be.core.cos(e.yaw)).scale(2.0))
+            let _ = forest.host.hold_rabbit(mut ui.cards[0].out,i,p,e.yaw)
+            if kill { forest.host.kill_animal(mut ui.cards[0].out,i) }
+            g.figures.rabbit = .None
+        } else { g.figures.trap_hint = "LMB   KILL RABBIT     ${key_of(ui,ACT_DROP)}   RELEASE" }
+    }
+    for j in 0..g.building.all.len() {
+        let kind = g.building.all[j].lot.kind
+        if (kind != 360 && kind != 10) || !g.building.all[j].lot.done { continue }
+        let at = g.building.all[j].spot
+        if kind == 360 && !g.building.all[j].sprung {
+            if forest.host.loose_rabbit(ui.cards[0].out,at) is .Some(i) {
+                g.building.all[j].rabbit = .Some(i)
+                g.building.all[j].sprung = true
+            }
+        }
+        if g.building.all[j].rabbit is .Some(i) {
+            if !forest.host.hold_rabbit(mut ui.cards[0].out,i,at,0.0) { g.building.all[j].rabbit = .None }
+        }
+        if !free || forest.host.feet(g.session).sub(at).length() > 4.0 { continue }
+        if g.building.all[j].rabbit is .Some(i) && g.figures.rabbit.is_none() {
+            g.figures.trap_hint = "$use   TAKE RABBIT"
+            if take_press(mut g,bit(ACT_TAKE)) {
+                g.building.all[j].rabbit = .None
+                g.figures.rabbit = .Some(i)
+                stop_aim(mut g.wood.bow)
+                g.hands.trigger = false
+                play_cue(mut ui,.Take)
+            }
+        } else if kind == 10 && g.building.all[j].rabbit.is_none() && g.figures.rabbit is .Some(i) {
+            g.figures.trap_hint = "${key_of(ui,ACT_CRAFT)}   CAGE RABBIT"
+            if take_press(mut g,bit(ACT_CRAFT)) { g.building.all[j].rabbit = .Some(i); g.figures.rabbit = .None }
+        } else if kind == 360 && g.building.all[j].sprung && g.figures.rabbit.is_none() && forest.host.carcass(ui.cards[0].out,forest.host.feet(g.session)).is_none() {
+            g.figures.trap_hint = "$use   RESET TRAP   1 STICK"
+            if take_press(mut g,bit(ACT_TAKE)) && forest.rules.spend_one(mut g.bag,57) { g.building.all[j].sprung = false }
+        }
+    }
+    g.figures.rabbit.is_some()
+}

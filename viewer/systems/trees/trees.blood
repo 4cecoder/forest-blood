@@ -73,7 +73,7 @@ fn hit_trees(mut ui:Ui,mut g:Game,tool:forest.unity.Weapon) -> bool {
 }
 
 fn chop_tree(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
-    play_cue(mut ui,.HitWood) // a stick is heard too, and does no harm
+    if g.wood.item != 261 { play_cue(mut ui,.HitWood) } // a stick is heard too, and does no harm
     if tool.bite <= 0.0 { return }
     let maple = ui.cards[0].out.trees.trees[kind].maple
     let i = match begun_at(g,stem) {
@@ -125,7 +125,7 @@ fn leave_stump(ui:Ui,mut g:Game,stem:u64) {
 }
 
 fn chop_bush(mut ui:Ui,mut g:Game,stem:u64,kind:u64,tool:forest.unity.Weapon) {
-    play_cue(mut ui,.HitPlant)
+    if g.wood.item != 261 { play_cue(mut ui,.HitPlant) }
     if ui.mat is .Some(mat) {
         let many = forest.rules.gain_item(mat.scene.catalog,mut g.bag,forest.rules.LEAF,forest.rules.leaves_of(g.run.site,stem,g.trees.blows))
         if many > 0 { forest.rules.add_note(mut g.things.notes,forest.rules.LEAF,many,false,g.things.clock) }

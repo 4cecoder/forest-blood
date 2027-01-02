@@ -49,8 +49,8 @@ pub fn need_label(way:u64,given:u64,needed:u64) -> str { match way { 1 => "$give
 /// Take one of an item from the player: from the bag, or else out of a hand. False when there is none.
 pub fn spend_one(mut s:Satchel,item:u64) -> bool {
     let n = count_of(s.owned,item)
-    if n > 0 { put_count(mut s.owned,item,n-1); return true }
-    for i in 0..s.hands.len() { if s.hands[i].quantity == item { drop_at(mut s.hands,i); return true } }
+    if n > 0 { return take_copy(mut s,item,.Bag,0) }
+    for i in 0..s.hands.len() { if s.hands[i].quantity == item { drop_at(mut s.hands,i); settle_marks(mut s); return true } }
     false
 }
 
