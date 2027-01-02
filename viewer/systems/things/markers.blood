@@ -45,6 +45,13 @@ fn draw_things(mut ui:Ui,mut g:Game) needs { std.sys.Clock,std.sys.Fs,std.tasks.
         bag_stamp(mut ui,mut mat,ITEM_KEYS+ui.cards[0].out.props.spots[i].what.item,cx-size,cy+size,size*2.0,size*2.0,.Some(MARK_INK),strong*(if near { 0.4 } else { 0.2 }))
         if near { key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),cx,cy,g.things.held/HOLD_FOR) }
     }
+    if g.things.bucket is .Some(i) {
+        if on_screen(s,ui.cards[0].out.props.buckets[i].at) is .Some((x,y,_)) {
+            let cx = ui_wide(ui)*0.5+x*half
+            key_mark(mut ui,mut mat,key_name(ui.set.keys[ACT_TAKE]),cx,y*half+32.0,0.0)
+            words(mut ui,1,"RED PAINT",cx+20.0,y*half+32.0,16.0,WHITE,1.0)
+        }
+    }
     draw_notes(mut ui,mut mat,g.things.notes)
     ui.mat = .Some(mat)
 }

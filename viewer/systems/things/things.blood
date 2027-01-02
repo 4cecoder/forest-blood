@@ -3,6 +3,7 @@ namespace viewer
 // What lies about and can be taken. Which one is in reach is decided in rules/things; how it's shown is in markers.blood.
 
 struct Things {
+    bucket:Option<u64> = .None, bucket_gone:Vec<bool> = [],
     balls:Vec<forest.rules.Ball> = [], gone:Vec<bool> = [], focus:Option<u64> = .None,
     /// Seconds that the key has been down on what has to be held, and seconds of play.
     held:f32 = 0.0, clock:f64 = 0.0, notes:Vec<forest.rules.Note> = []
@@ -16,6 +17,7 @@ struct ThingsFile { version:u64, taken:Vec<u64> }
 
 fn begin_things(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     if ui.cards.is_empty() { return }
+    g.things.bucket_gone = Vec.filled<bool>(ui.cards[0].out.props.buckets.len(),false)
     for s in ui.cards[0].out.props.spots { g.things.balls.push(forest.rules.Ball { at:s.at,reach:s.reach }); g.things.gone.push(false) }
     if base == "" { return }
     let path = "$base.things.json"
@@ -48,6 +50,16 @@ fn step_things(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.C
     let changed = forest.rules.end_notes(mut g.things.notes,g.things.clock)
     let focus = forest.rules.in_reach(gaze_of(g.session.eye),g.things.balls,g.things.gone)
     if focus != g.things.focus { g.things.focus = focus; g.things.held = 0.0; changed = true }
+    let bucket:Option<u64> = if focus.is_none() && !care_dozes(g) && !forest.rules.red_painted(g.vitals) {
+        forest.rules.in_reach(gaze_of(g.session.eye),ui.cards[0].out.props.buckets,g.things.bucket_gone)
+    } else { .None }
+    if bucket != g.things.bucket { g.things.bucket = bucket; changed = true }
+    if bucket.is_some() && take_press(mut g,bit(ACT_TAKE)) {
+        let _ = forest.rules.apply_red_paint(mut g.vitals)
+        g.things.bucket = .None
+        play_cue(mut ui,.Take)
+        return true
+    }
     let .Some(i) = focus else { return changed }
     if care_dozes(g) { return changed }
     let presses = ui.cards[0].out.props.spots[i].what.presses
@@ -121,7 +133,7 @@ fn trace_things(ui:Ui,g:Game) -> str {
     let item = if g.things.focus is .Some(i) { ui.cards[0].out.props.spots[i].what.item } else { 0 }
     let carried:u64 = 0
     for s in g.bag.owned { carried += s.quantity }
-    ",\"things\":{\"spots\":${g.things.gone.len()},\"taken\":$taken,\"focus\":$item,\"carried\":$carried,\"near\":[${near_spots(ui,g)}]}"
+    ",\"things\":{\"red_paint\":${forest.rules.red_painted(g.vitals)},\"paint_focus\":${g.things.bucket.is_some()},\"buckets\":${ui.cards[0].out.props.buckets.len()},\"spots\":${g.things.gone.len()},\"taken\":$taken,\"focus\":$item,\"carried\":$carried,\"near\":[${near_spots(ui,g)}]}"
 }
 
 test "a kept list of what was taken comes back, and one that doesn't fit this island is refused" {

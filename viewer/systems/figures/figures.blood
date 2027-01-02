@@ -48,6 +48,7 @@ fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
 fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" { return "" }; ",\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
 
 fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
+    c.figures.red_paint = forest.rules.red_painted(g.vitals)
     let a = c.out.figures.hand_slot
     let b = c.out.figures.tool_slot
     if a == b || b >= c.out.things.len() { return }
