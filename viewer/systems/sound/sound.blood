@@ -112,6 +112,7 @@ fn answer_noise(mut ui:Ui,act:forest.host.Act) {
 fn trace_sound(ui:Ui) -> str {
     let n = forest.host.read_news(ui.sound.post) ?? forest.host.SoundNews {}
     let (steps,ground,places) = if ui.sound.world is .Some(w) { (w.steps,if w.under == "" { "null" } else { "\"${w.under}\"" },w.heard) } else { (0u64,"null",0u64) }
+    let active = if ui.sound.world is .Some(w) { std.json.encode(w.active) } else { "[]" }
     let cue = if ui.sound.last is .Some(c) { cue_name(c) } else { "" }
-    ",\"sound\":{\"ready\":${n.ready},\"voices\":${n.voices},\"playing\":${n.playing},\"peak\":${n.peak},\"cue\":\"$cue\",\"cues\":${ui.sound.cues},\"steps\":$steps,\"ground\":$ground,\"places\":$places}"
+    ",\"sound\":{\"ready\":${n.ready},\"voices\":${n.voices},\"playing\":${n.playing},\"peak\":${n.peak},\"cue\":\"$cue\",\"cues\":${ui.sound.cues},\"steps\":$steps,\"ground\":$ground,\"places\":$places,\"emitters\":$active}"
 }

@@ -14,9 +14,15 @@ fn held_place(phase:f32) -> (f32,f32) {
     (HELD_X+0.1*back-0.34*down,HELD_Y+0.22*back+0.12*down)
 }
 
+fn showing_tool(ui:Ui) -> bool {
+    if ui.cards.is_empty() { return false }
+    let o:view forest.host.Outdoors = ui.cards[0].out
+    let slot = o.figures.tool_slot
+    slot != o.figures.hand_slot && slot < o.things.len() && o.things[slot].models[0] >= 0
+}
+
 fn draw_held(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
-    if !ui.cards.is_empty() && (g.wood.item == 80 || g.trees.shoulder.logs > 0) { return }
-    if g.wood.item == 0 || g.wood.tool.is_none() || care_dozes(g) { return }
+    if showing_tool(ui) || g.trees.shoulder.logs > 0 || g.wood.item == 0 || care_dozes(g) || scene_busy(g) || g.building.placing.is_some() { return }
     let .Some(mat) = std.mem.take(mut ui.mat) else { return }
     let half = TALL*0.5
     let (x,y) = held_place(held_phase(g))

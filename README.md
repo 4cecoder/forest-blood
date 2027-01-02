@@ -129,6 +129,20 @@ equipped items. Ranged poses do not provide projectile gameplay. Run
 `python3 tests/figure_links.py` and `python3 tests/hand_actions.py` after
 building the viewer to check bindings and equipment changes in private saves.
 
+### Night and held equipment checks
+
+Press F9, type 306, press Enter and close F9 to inspect the crossbow.
+The held model follows the player socket. Bow limbs and other internal
+weapon parts currently keep their rest pose. Some tools share generic
+swing clips. An icon is used when no 3D model is submitted.
+
+Run `python3 tests/night_equipment.py` after building the viewer. It compares
+inventory brightness for the same loadout at one daytime and one nighttime
+start. It also checks the crossbow draw and active ambient events. In a
+`tools/play` trace, inspect `wood.model_drawn` and `sound.emitters` to check
+a particular location. A closer audible lake or surf source takes priority
+over a river or pond. Waterfalls remain independent.
+
 ### Item diagnostics
 
 Press **F9** in the world to browse the installed catalog. Tab cycles through
