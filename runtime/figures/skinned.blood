@@ -3,6 +3,7 @@ namespace forest.host
 /// One scene renderer. Slots are transform indices in the caller's pose, in mesh palette order.
 pub struct SkinPart {
     pub model:u32, pub slots:Vec<u32>, pub show:Phase,
+    arm:ArmChain = ArmChain {},
     closed:Vec<be.core.Float4x4> = [], pub socket:Option<be.core.Float4x4> = .None,
     bind:Vec<[f32;16]>, weights:Vec<forest.unity.Influence>, rest:Vec<f32>
 }
@@ -142,6 +143,57 @@ fn read_passengers(s:Stock,mut w:Work,mut rig:Rig,c:Cast) {
     }
 }
 
+enum ArmLink { Upper, Lower, Other }
+struct ArmChain {
+    shoulder:be.core.Vec3 = be.core.Vec3.ZERO, elbow:be.core.Vec3 = be.core.Vec3.ZERO,
+    wrist:be.core.Vec3 = be.core.Vec3.ZERO, links:Vec<ArmLink> = []
+}
+
+fn arm_link(mut a:ArmChain,name:str,p:be.core.Vec3) -> ArmLink {
+    if name == "char_RightArm" { a.shoulder = p; return .Upper }
+    if name == "char_RightShoulder" { return .Upper }
+    if name == "char_RightForeArm" { a.elbow = p; return .Lower }
+    if name.starts_with("char_RightForeArmTwist") || name.starts_with("char_RightElbow") { return .Lower }
+    if name == "char_RightHand" { a.wrist = p }
+    .Other
+}
+
+// Fit two rigid segments between shoulder and wrist. Bend down and out of the view.
+fn arm_pose(a:ArmChain,hand:be.core.Float4x4) -> (be.core.Float4x4,be.core.Float4x4) {
+    let shoulder = be.core.Vec3.new(0.21,-0.23,0.0)
+    let wrist = hand.transform(a.wrist)
+    let upper = a.elbow.sub(a.shoulder)
+    let lower = a.wrist.sub(a.elbow)
+    let size = hand.c0.length()
+    let u = upper.length()*size
+    let l = lower.length()*size
+    let d = wrist.sub(shoulder).length()
+    if u < 0.001 || l < 0.001 || d < 0.001 { return (hand,hand) }
+    let axis = wrist.sub(shoulder).normalize()
+    let pole = be.core.Vec3.new(0.65,-1.0,0.0)
+    let bend = pole.sub(axis.scale(pole.dot(axis))).normalize()
+    let x = (d*d+u*u-l*l)/(2.0*d)
+    let y = std.f32.sqrt(be.core.max(0.0,u*u-x*x))
+    let elbow = shoulder.add(axis.scale(x)).add(bend.scale(y))
+    let first = be.core.Quat.from_to(upper,elbow.sub(shoulder))
+    let last = be.core.Quat.from_to(lower,wrist.sub(elbow))
+    let one = be.core.Float4x4.trs_quat(shoulder.sub(first.rotate(a.shoulder).scale(size)),first,be.core.Vec3.splat(size))
+    let two = be.core.Float4x4.trs_quat(wrist.sub(last.rotate(a.wrist).scale(size)),last,be.core.Vec3.splat(size))
+    (one,two)
+}
+
+test "weapon rotation leaves the shoulder fixed and elbow and wrist joined" {
+    let a = ArmChain { elbow:be.core.Vec3.new(0.0,0.0,0.3),wrist:be.core.Vec3.new(0.0,0.0,0.6) }
+    for angle in [0.0f32,0.4f32,0.9f32] {
+        let q = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),angle)
+        let hand = be.core.Float4x4.trs_quat(be.core.Vec3.new(0.1,-0.2,0.48).sub(q.rotate(a.wrist)),q,be.core.Vec3.splat(1.0))
+        let (first,last) = arm_pose(a,hand)
+        assert first.transform(a.shoulder).z == 0.0
+        assert first.transform(a.elbow).sub(last.transform(a.elbow)).length() < 0.0001
+        assert last.transform(a.wrist).sub(hand.transform(a.wrist)).length() < 0.0001
+    }
+}
+
 // Cache a procedural grip on the installed finger chains until a clip supplies the pose.
 fn finger_turn(name:str) -> be.core.Quat {
     for finger in ["Index","Middle","Ring","Pinky"] {
@@ -163,6 +215,8 @@ fn cache_grip(mut part:SkinPart,c:Cast,bones:[forest.unity.Link]) {
         let .Some(j) = c.ids.lookup(bones[i].path) else { return }
         let name = names.lookup(c.scene.transforms[j].owner.path) ?? ""
         let bind = forest.unity.mat_from_array(part.bind[i])
+        let link = arm_link(mut part.arm,name,bind.inverse().transform(be.core.Vec3.ZERO))
+        part.arm.links.push(link)
         if name == "char_RightHandWeapon" { part.socket = .Some(bind.inverse()) }
         let q = finger_turn(name)
         if q == be.core.Quat.IDENTITY { continue }
@@ -193,10 +247,14 @@ test "a tool bends the gripping fingers only" {
 pub fn grip_frame(part:SkinPart,hands:[be.core.Float4x4],holding:bool,mut out:Vec<u32>) -> bool {
     if hands.len() != 2 { return false }
     let pose:Vec<be.core.Float4x4> = []
+    let (upper,lower) = arm_pose(part.arm,hands[1])
     for i in 0..part.bind.len() {
         let joint = if holding && part.closed.len() == part.bind.len() { part.closed[i] } else { forest.unity.mat_from_array(part.bind[i]).inverse() }
         let side:u64 = if joint.c3.x < 0.0 { 0 } else { 1 }
-        pose.push(hands[side].mul(joint))
+        let frame = if holding && part.arm.links.len() == part.bind.len() {
+            match part.arm.links[i] { .Upper => upper, .Lower => lower, .Other => hands[side] }
+        } else { hands[side] }
+        pose.push(frame.mul(joint))
     }
     skin_frame(part,pose,mut out)
 }
