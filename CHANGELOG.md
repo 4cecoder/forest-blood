@@ -13,10 +13,21 @@ What changed for players and contributors, newest first. There are no numbered r
 - Steps `face:`, `site:`, `stem:` and `strike:` for `tools/play`, and play-throughs for luggage and trees.
 - GAPS.md: plans drawn from points and hidden keys added; #23 moved to step 2 (Wood and shelter).
 - Documentation in order: an index, the original's files and how it works, gaps, testing, good habits, Blood, porting, and a roadmap.
+- `tools/play parity crafting` makes every installed recipe and compares it with the original's rules; `tools/play check` does it too where the game is installed.
+- Boar and raccoon skins can be laid on the crafting mat, so the rock bag, the spear bag and the warm suit can be made.
+- A sound when the cog comes up, and the original's sound for each part that is set.
 
 ### Changed
 - A bone fence takes eight bones, and platforms, floors and stairs take as many logs as the original's measures say. Half-finished ones from before may ask for a few more or less.
+- Closing the bag while parts go onto a weapon gives back those that aren't on yet; before, all went on at once.
+- The list beside the mat has the original's order, names and full colours.
+- The mat redraws in about a third of the time: the shadow of the scenery is kept.
 - Small things are numbered anew. A save from before may show the wrong ones as taken.
+
+### Fixed
+- A cassette or tape comes out when another goes in; it was lost. A toy robot gets its second arm and leg.
+- A bow takes on the poison or fire of the arrows it's loaded with. Feathers on a weapon no longer take room from glass.
+- Arrows of which only some burn can be lit.
 
 ### Known faults
 - Memory grows while walking and opening screens: [issue 29](https://github.com/4cecoder/forest-blood/issues/29).

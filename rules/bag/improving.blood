@@ -52,23 +52,35 @@ pub fn weapon_gain(c:Catalog,s:Satchel,item:u64,more:Option<(u64,u64)>) -> [f32;
     out
 }
 
+// A toy robot has two arms and two legs: a second one takes the other side.
+const TOY:u64 = 179
+const TOY_ARM:u64 = 0
+const TOY_LEG:u64 = 2
+
 // An improvement that works at once: the recipe's WeaponStatUpgrades.
-fn improve(c:Catalog,mut s:Satchel,mut p:Vitals,r:forest.unity.Recipe,g:forest.unity.Effect,times:u64) {
+fn improve(c:Catalog,mut s:Satchel,mut p:Vitals,r:forest.unity.Recipe,g:forest.unity.Effect,times:u64,load:Option<Mark>) {
     let kind = g.kind.to_i64()
     match g.kind {
         // Cloth, sticky sap, fire, paint, poison and bone. Arrows get it all at once.
         7 | 8 | 10 | 11 | 12 | 21 | 23 | 26 | 28 | 29 => { for k in 0..(if r.batch { count_of(s.mat,r.product) } else { 1 }) { set_bonus(mut s,r.product,.Mat,k,kind,0.0) } }
         22 => { if bonus_of(s,r.product,.Mat,0) == BONUS_BURNING { set_bonus(mut s,r.product,.Mat,0,kind,0.0) } }
-        // A tape or cassette plays in what it was put into: keep which.
-        9 | 27 => { if r.costs.len() > 1 { set_bonus(mut s,r.product,.Mat,0,kind,r.costs[1].item.to_f64()) } }
+        // A tape or cassette plays in what it was put into: keep which. The one that was in there comes out.
+        9 | 27 => { if r.costs.len() > 1 {
+            if mark_of(s,r.product,.Mat,0) is .Some(m) { if m.bonus == kind && m.value > 0.0 { let _ = gain_item(c,mut s,m.value.to_u64(),1) } }
+            set_bonus(mut s,r.product,.Mat,0,kind,r.costs[1].item.to_f64())
+        } }
         // Pieces of a map or a toy: keep which, as bits.
         16 => {
             let had = if mark_of(s,r.product,.Mat,0) is .Some(m) { m.value.to_u64() } else { 0 }
-            set_bonus(mut s,r.product,.Mat,0,kind,(had | 1u64 << std.num.min(g.amount.to_u64(),31)).to_f64())
+            let piece = std.num.min(g.amount.to_u64(),30)
+            if r.product == TOY && (piece == TOY_ARM || piece == TOY_LEG) && (had >> piece) & 1 == 1 { piece += 1 }
+            set_bonus(mut s,r.product,.Mat,0,kind,(had | 1u64 << piece).to_f64())
         }
         17 => { p.battery = be.core.clamp(p.battery+g.amount.to_f32(),0.0,100.0) }
         18 => { for f in c.items { if f.name == "FlareGunAmmo" { let _ = gain_item(c,mut s,f.id,(g.amount*times.to_f64()).to_u64()) } } }
-        // What a bow is loaded with waits for a bow that shoots.
+        // A bow takes the look of the arrows that it's loaded with: poisoned, burning, or plain.
+        19 => { if load is .Some(m) { set_bonus(mut s,r.product,.Mat,0,m.bonus,m.value) } else if mark_of(s,r.product,.Mat,0).is_some() { set_bonus(mut s,r.product,.Mat,0,PLAIN,0.0) } }
+        // No installed improvement has another kind: `tools/play parity crafting` says so.
         _ => {}
     }
 }
@@ -80,6 +92,8 @@ pub enum Stage { Rise, Turn, Set, Sink }
 @derive(Copy)
 pub struct Fitting {
     pub item:u64, pub by:u64, pub stage:Stage = .Rise,
+    /// Its recipe, and how many times over that was paid for.
+    pub from:Ready,
     /// Pieces that go on altogether and that are on.
     pub all:u64, pub done:u64 = 0,
     /// Seconds in this stage, how far it has turned in radians, and how far this turn goes.
@@ -91,9 +105,11 @@ pub const LIFT_SECONDS:f32 = 1.0
 pub const TURN_SECONDS:f32 = 0.2
 pub const SET_SECONDS:f32 = 0.25
 
-fn start_fitting(s:Satchel,item:u64,by:u64,count:u64) -> Option<Fitting> {
+fn start_fitting(s:Satchel,r:forest.unity.Recipe,now:Ready) -> Option<Fitting> {
+    let by = r.costs[1].item
     let .Some(p) = part_of(by) else { return .None }
-    .Some(Fitting { item,by,all:std.num.min(count*p.pieces,std.u64.saturating_sub(p.fit,grown_on(s,item))) })
+    // Each kind of part has its own limit. Against it the original counts bottles that are on, but pieces that are to come.
+    .Some(Fitting { item:r.product,by,from:now,all:std.num.min(now.times*r.costs[1].quantity*p.pieces,std.u64.saturating_sub(p.fit,grown_by(s,r.product,by))) })
 }
 
 // The original sets its pieces at random places round the weapon and turns it when one is more than 60 degrees away. These
@@ -129,8 +145,17 @@ pub fn step_fitting(mut s:Satchel,mut f:Fitting,dt:f32) -> bool {
     }
 }
 
-/// The bag closes meanwhile: everything that's left goes on at once.
-pub fn end_fitting(mut s:Satchel,f:Fitting) { let g = f; let _ = step_fitting(mut s,mut g,1000.0) }
+/// The bag closes meanwhile: what isn't on yet comes back to the mat, and a bottle only while it's whole. While the weapon is
+/// still on its way up the original gives nothing back, though nothing is on it. That is an oversight, and here all comes back.
+pub fn end_fitting(c:Catalog,mut s:Satchel,f:Fitting) {
+    if f.from.recipe >= c.recipes.len() { return }
+    let .Some(p) = part_of(f.by) else { return }
+    let left = if f.stage == .Rise { f.from.times } else { (f.all-f.done)/p.pieces }
+    for k in 1..c.recipes[f.from.recipe].costs.len() {
+        let cost = c.recipes[f.from.recipe].costs[k]
+        put_count(mut s.mat,cost.item,count_of(s.mat,cost.item)+cost.quantity*left)
+    }
+}
 
 /// How high the weapon is, 0 to 1 eased, and how far it has turned.
 pub fn fitting_pose(f:Fitting) -> (f32,f32) {
@@ -173,15 +198,72 @@ test "feathers go on one by one while the axe is in the air, each worth less" {
     assert ready_recipe(c,s).is_none() && about_same(part_worth(1.0),0.1,0.0001) && about_same(part_worth(0.5),0.55,0.0001)
 }
 
-test "a bottle makes five pieces and counts once, also when the bag closes meanwhile" {
+test "a bottle makes five pieces and counts once, and one that is begun is gone when the bag closes" {
     let c = axe_catalog()
     let s = Satchel { mat:[cost(80,1),cost(37,1),cost(104,1)] }
     let p = Vitals {}
     let .Some(made) = craft_ready(c,mut s,mut p) else { assert false; return }
     let .Some(f) = made.fitting else { assert false; return }
     assert f.all == 5 && !step_fitting(mut s,mut f,1.46) && grown_by(s,80,37) == 1
-    end_fitting(mut s,f)
-    assert grown_by(s,80,37) == 1 && grown_on(s,80) == 1
+    end_fitting(c,mut s,f)
+    assert grown_by(s,80,37) == 1 && grown_on(s,80) == 1 && count_of(s.mat,37) == 0 && count_of(s.mat,104) == 0
+}
+
+test "what isn't on the weapon yet when the bag closes comes back" {
+    let c = axe_catalog()
+    for (wait,on,back) in [(0.5f32,0u64,3u64),(1.1,0,3),(7.0,3,0)] {
+        let s = Satchel { mat:[cost(80,1),cost(42,3),cost(104,3)] }
+        let p = Vitals {}
+        let .Some(made) = craft_ready(c,mut s,mut p) else { assert false; return }
+        let .Some(f) = made.fitting else { assert false; return }
+        let _ = step_fitting(mut s,mut f,wait)
+        end_fitting(c,mut s,f)
+        assert grown_by(s,80,42) == on && count_of(s.mat,42) == back && count_of(s.mat,104) == back && count_of(s.mat,80) == 1
+    }
+}
+
+test "glass has its own limit, whatever else is on the weapon" {
+    let c = axe_catalog()
+    let s = Satchel { mat:[cost(80,1),cost(37,5),cost(104,5)],grown:[Grown { item:80,by:42,count:25 }] }
+    let p = Vitals {}
+    let .Some(made) = craft_ready(c,mut s,mut p) else { assert false; return }
+    assert made.fitting.map_or(false,{ move f => f.all == 25 })
+    s = Satchel { mat:[cost(80,1),cost(37,6),cost(104,6)],grown:[Grown { item:80,by:37,count:24 }] }
+    let .Some(more) = craft_ready(c,mut s,mut p) else { assert false; return }
+    assert more.fitting.map_or(false,{ move f => f.all == 26 })
+}
+
+test "a bow takes the look of its arrows, a tape comes out for the next, and a toy gets both arms" {
+    let c = axe_catalog()
+    for id in [79u64,61,69,117,179,134] { c.items.push(item(id,4,2,0)) }
+    c.recipes = [upgrade(79,[cost(79,1),cost(83,0)],19),upgrade(61,[cost(61,1),cost(69,1)],9),upgrade(61,[cost(61,1),cost(117,1)],9),upgrade(179,[cost(179,1),cost(134,2)],16)]
+    c.recipes[0].hidden = true
+    let s = Satchel { mat:[cost(79,1),cost(83,4)],marks:[Mark { item:83,at:.Mat,bonus:21 }] }
+    let p = Vitals {}
+    assert craft_ready(c,mut s,mut p).is_some() && bonus_of(s,79,.Mat,0) == 21 && count_of(s.owned,83) == 4 && bonus_of(s,83,.Bag,0) == 21
+    s = Satchel { mat:[cost(79,1),cost(83,4)],marks:s.marks.clone() }
+    s.marks = [Mark { item:79,at:.Mat,bonus:21 }]
+    assert craft_ready(c,mut s,mut p).is_some() && bonus_of(s,79,.Mat,0) == PLAIN
+    s = Satchel { mat:[cost(61,1),cost(69,1)] }
+    assert craft_ready(c,mut s,mut p).is_some() && s.owned.is_empty()
+    s.mat.push(cost(117,1))
+    assert craft_ready(c,mut s,mut p).is_some() && count_of(s.owned,69) == 1 && count_of(s.owned,117) == 0
+    c.recipes[3].gains = [forest.unity.Effect { kind:16,amount:0.0 },forest.unity.Effect { kind:16,amount:0.0 }]
+    s = Satchel { mat:[cost(179,1),cost(134,2)] }
+    assert craft_ready(c,mut s,mut p).is_some() && mark_of(s,179,.Mat,0).map_or(false,{ move m => m.value == 3.0 })
+}
+
+test "arrows are lit while one of them doesn't burn, and not again" {
+    let c = axe_catalog()
+    c.recipes = [upgrade(83,[cost(83,1),cost(33,1)],10)]
+    c.recipes[0].once = true
+    c.recipes[0].batch = true
+    let s = Satchel { mat:[cost(83,3),cost(33,1)],marks:[Mark { item:83,at:.Mat,bonus:10 }] }
+    let p = Vitals {}
+    assert craft_ready(c,mut s,mut p).is_some()
+    for k in 0..3 { assert bonus_of(s,83,.Mat,k) == 10 }
+    s.mat.push(cost(33,1))
+    assert ready_recipe(c,s).is_none()
 }
 
 test "cloth goes on a weapon once, and four berries poison every arrow on the mat" {

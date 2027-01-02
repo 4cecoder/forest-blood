@@ -11,13 +11,16 @@ pub struct FigureLink {
 
 @derive(std.Json)
 pub struct FigureReport {
+    pub held_models:Vec<u64> = [],
     pub links:Vec<FigureLink> = [],
+    pub seat_cycles:u64 = 0, pub hand_actions:Vec<u64> = [],
     pub axe_clips:bool = false, pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
     pub attendant:bool = false, pub weapon_socket:bool = false, pub wreck_markers:u64 = 0,
     pub animated_species:u64 = 0, pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
 }
 
 pub struct Bodies {
+    pub held:Map<u64,HeldModel> = Map.new<u64,HeldModel>(),
     pub report:FigureReport = FigureReport {},
     pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0,
     pub strike:Option<AxeRig> = .None, pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = [], pub wildlife:Vec<Wildlife> = [], herd:Vec<Animal> = []
@@ -43,6 +46,7 @@ fn body_renderer(s:Stock,k:u64,c:Cast,root:str,name:str) -> Option<forest.unity.
 }
 
 fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
+    held_models(s,mut w,k,c)
     if body_renderer(s,k,c,"player","char_arms_GEO1") is .Some(r) {
         let slots:Vec<u32> = []
         for t in r.bones {
@@ -55,6 +59,7 @@ fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
             cache_grip(mut part,c,r.bones)
             w.out.figures.strike = axe_rig(s.crates[k],c,r.bones)
             w.out.figures.report.axe_clips = w.out.figures.strike.is_some()
+            if w.out.figures.strike is .Some(rig) { w.out.figures.report.hand_actions = rig.actions.clone() }
             w.out.figures.arms = part.model.cast_signed()
             w.out.figures.report.weapon_socket = part.socket.is_some()
             w.out.figures.report.arms = true

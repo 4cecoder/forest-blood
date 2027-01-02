@@ -60,7 +60,7 @@ pub fn draw_book(mut b:BookScene,leaf:u32,tabs:Vec<TabState>,w:u64,h:u64,behind:
     }
     let eye = b.m.wide
     let zoom = h.to_f32()*0.5/eye.tangent
-    let hits = nearest_hits(b.m,world,joined(world,eye,w,h,false),w,h)
+    let hits = nearest_hits(b.m,world,joined(world,eye,w,h,.Camera),w,h)
     // No shadows: a place this far off the map counts as sunlit.
     let from = MatAim { eye:be.core.Vec3.splat(1.0e6),right:be.core.Vec3.new(1.0,0.0,0.0),up:be.core.Vec3.new(0.0,1.0,0.0),ahead:b.m.sun,tangent:1.0 }
     let none:Vec<MatHit> = []

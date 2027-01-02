@@ -12,7 +12,7 @@ Character likenesses, recorded performances and opening choreography are tracked
 | Luggage and litter | cases open and stay open; litter over the island | the original's exact places, cloth's model, caves | [8](https://github.com/4cecoder/forest-blood/issues/8) |
 | Building | walls, fences, paths, floors, holes in them, roofs, stairs, docks, garden beds, bridges, braces, shelters, firelight and visible meals, storage; `tools/play plans` lists what is missing | coaster and zipline; planting; legs and tree houses; working traps; damage; rafts | [9](https://github.com/4cecoder/forest-blood/issues/9) [22](https://github.com/4cecoder/forest-blood/issues/22) [23](https://github.com/4cecoder/forest-blood/issues/23) [24](https://github.com/4cecoder/forest-blood/issues/24) [25](https://github.com/4cecoder/forest-blood/issues/25) |
 | Graphics options | many change the picture and are kept | the greyed rows | [10](https://github.com/4cecoder/forest-blood/issues/10) |
-| Inventory | items, recipes, equipping, holding to use | faster redraw, held parts, water skins, ammunition | [11](https://github.com/4cecoder/forest-blood/issues/11) |
+| Inventory | items, recipes, equipping, holding to use | parts that show on weapons, held parts, water skins, ammunition | [11](https://github.com/4cecoder/forest-blood/issues/11) |
 | Movement | walk, run, jump, crouch, swim, slopes | sand, snow, slippery ground, pushing | [12](https://github.com/4cecoder/forest-blood/issues/12) |
 | Keys | 25 default keys | quick slots, map, walkie-talkie, chat; two hidden keys; gamepads | [18](https://github.com/4cecoder/forest-blood/issues/18) |
 | Overlay | marks, gauges, notes | marks hidden behind things, pictures in notes | [20](https://github.com/4cecoder/forest-blood/issues/20) |

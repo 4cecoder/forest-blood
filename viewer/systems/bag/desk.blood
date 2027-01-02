@@ -118,7 +118,7 @@ fn step_desk(m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,n
         let g = f
         let put = g.done
         let over = forest.rules.step_fitting(mut bag,mut g,dt)
-        if g.done != put { d.cues.push(.AddPiece); d.dirty = true }
+        if g.done != put { d.cues.push(.FitPart); d.dirty = true }
         d.fitting = if over { .None } else { .Some(g) }
         if over { d.stale = true }
     }

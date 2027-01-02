@@ -139,6 +139,7 @@ fn read_passengers(s:Stock,mut w:Work,mut rig:Rig,c:Cast) {
         let .Some(slots) = skin_slots(c,rig,r.bones) else { gap(mut w.out.figures,"B103",a.name,r.owner,"resolve passenger bone links"); continue }
         let .Some(part) = skin_model(s,mut w,0,r,slots,.Always,"passenger") else { gap(mut w.out.figures,"M102",a.name,r.owner,"check passenger mesh, bind count and material slots"); continue }
         for j in part.slots { use_joint(mut rig.flight,j) }
+        bind_seat(s,mut rig,c,i)
         rig.flight.skins.push(part)
     }
 }
@@ -282,4 +283,19 @@ test "arm influences blend two joint placements even when the vertex is on the o
     let v:Vec<u32> = []
     assert grip_frame(part,[lift,be.core.Float4x4.IDENTITY],false,mut v)
     assert std.f32.from_bits(v[0]) == 2.0 && std.f32.from_bits(v[1]) == 3.0
+}
+
+struct SeatCycle { rest:Cycle, rough:Option<Cycle> }
+
+// The separate front-seat mover already has its own animation controller.
+fn bind_seat(s:Stock,mut rig:Rig,c:Cast,mesh:u64) {
+    let .Some(parent) = c.ids.lookup(c.scene.transforms[mesh].parent.path) else { return }
+    let name = rig.names.lookup(c.scene.transforms[parent].owner.path) ?? ""
+    if !name.starts_with("passengers_ANIM_base") { return }
+    let .Some(k) = s.names.lookup("sharedassets2.assets") else { return }
+    let paths = paths_under(rig,c,parent)
+    let id = [2343u64,2339u64,2330u64][rig.flight.seat_cycles.len()%3]
+    let .Some(rest) = bind_cycle(s.crates[k],id,paths) else { return }
+    let rough = bind_cycle(s.crates[k],2369,paths)
+    rig.flight.seat_cycles.push(SeatCycle { rest,rough })
 }
