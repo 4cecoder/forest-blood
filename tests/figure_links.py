@@ -30,6 +30,11 @@ def main():
         assert report["arms"] and report["axe"], report
         assert report["attendant"] and report["weapon_socket"] and report["wreck_markers"] > 0, report
         assert report["animal_models"] > 0 and report["animal_instances"] > 0, report
+        assert report["animated_species"] == report["animal_models"] == 3, report
+        for species in ("rabbitGo", "deerGo", "turtleGo"):
+            link = next(l for l in report["links"] if l["role"] == species)
+            assert link["linked_bones"] == link["bones"] > 0, link
+        assert any(gap["code"] == "N104" for gap in report["gaps"])
         assert panel["passenger_draws"] == report["passengers"] > 0, report
         companion = any(link["role"] == "seat companion" and link["bones"] == link["linked_bones"] > 0
                         for link in report["links"])

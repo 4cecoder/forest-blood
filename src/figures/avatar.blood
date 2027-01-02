@@ -1,0 +1,62 @@
+namespace forest.unity
+
+/// Generic Unity 5.6 Avatar joints, including optimized transforms absent from the scene.
+pub struct AvatarBone {
+    pub parent:i32, pub path:u32, pub offset:be.core.Vec3, pub turn:be.core.Quat, pub size:be.core.Vec3
+}
+
+pub fn avatar_bones(b:[u8],e:Entry) -> Vec<AvatarBone> fails { std.Malformed } {
+    check_range(e.offset,e.size,b.len())?
+    if e.class_id != 90 || b.len() < 20 { fail std.Malformed { at:e.offset } }
+    let c = Cursor { pos:e.offset,end:e.offset+e.size,be:b[16] == 1 }
+    let _ = aligned_text(b,mut c)?
+    let bytes = number(b,mut c,4)?
+    if bytes > c.end-c.pos { fail std.Malformed { at:c.pos } }
+    c.end = c.pos+bytes
+    generic_bones(b,mut c)?
+}
+
+fn generic_bones(b:[u8],mut c:Cursor) -> Vec<AvatarBone> fails { std.Malformed } {
+    let n = records(b,mut c,8)?
+    if n == 0 || n > 4096 { fail std.Malformed { at:c.pos } }
+    let parents:Vec<i32> = []
+    for i in 0..n {
+        let p = word32(b,mut c)?.cast_signed()
+        if p < -1 || p >= i.to_u32().cast_signed() { fail std.Malformed { at:c.pos } }
+        parents.push(p)
+        advance(mut c,4)?
+    }
+    if records(b,mut c,4)? != n { fail std.Malformed { at:c.pos } }
+    let paths:Vec<u32> = []
+    for _ in 0..n { paths.push(word32(b,mut c)?) }
+    // Only generic skeletons with an empty humanoid axes array.
+    if word32(b,mut c)? != 0 || records(b,mut c,40)? != n { fail std.Malformed { at:c.pos } }
+    let out:Vec<AvatarBone> = []
+    for i in 0..n {
+        let v:[f32;10] = [0.0;10]
+        for j in 0..10 {
+            v[j] = float32(b,mut c)?
+            if !v[j].is_finite() { fail std.Malformed { at:c.pos } }
+        }
+        out.push(AvatarBone { parent:parents[i],path:paths[i],offset:be.core.Vec3.new(v[0],v[1],v[2]),
+            turn:be.core.Quat.new(v[3],v[4],v[5],v[6]).normalize(),size:be.core.Vec3.new(v[7],v[8],v[9]) })
+    }
+    out
+}
+
+test "a generic avatar cannot reference its own node as parent" {
+    let b:[u8;12] = [1,0,0,0,0,0,0,0,0,0,0,0]
+    let c = Cursor { pos:0,end:12,be:false }
+    assert (try generic_bones(b,mut c)).is_err() && c.pos == 8
+}
+
+test "generic avatar preserves transform order and bone paths" {
+    let m = made()
+    Made.text(mut m,"rig")
+    Made.word(mut m,68)
+    for word in [1u64,4294967295u64,4294967295u64,1u64,17u64,0u64,1u64] { Made.word(mut m,word) }
+    Made.floats(mut m,[2.0,3.0,4.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0])
+    let .Ok(bones) = (try avatar_bones(m.b,Made.entry(m,90))) else { assert false; return }
+    assert bones.len() == 1 && bones[0].parent == -1 && bones[0].path == 17
+    assert bones[0].offset == be.core.Vec3.new(2.0,3.0,4.0)
+}
