@@ -181,3 +181,8 @@ fn sample_cycle(cycle:Cycle,t:f32,mut pose:Vec<Joint>) {
         else { pose[i].size = curve_place(clip,p,t) }
     }
 }
+
+fn loop_pose(cycle:Cycle,t:f32,mut pose:Vec<Joint>) {
+    let span = cycle.clip.stop-cycle.clip.start
+    sample_cycle(cycle,cycle.clip.start+t-be.core.floor(t/span)*span,mut pose)
+}

@@ -1,0 +1,166 @@
+namespace viewer
+
+@derive(std.Json)
+struct ItemRow {
+    id:u64, name:str, slot:u64, equipment:bool, weapon:bool, view:bool, icon:bool, rig:bool, clips:bool, issues:str
+}
+
+struct ItemPanel {
+    open:bool = false, rows:Vec<ItemRow> = [], matches:Vec<u64> = [], cursor:u64 = 0,
+    filter:u64 = 0, number:u64 = 0, unmatched:bool = false, message:str = "", saved:bool = false
+}
+
+fn scan_items(m:forest.host.MatScene,r:forest.host.FigureReport) -> Vec<ItemRow> needs { std.sys.Fs } {
+    let rows:Vec<ItemRow> = []
+    for f in m.catalog.items {
+        let view = false
+        for v in m.views { if v.item == f.id && !v.craft { view = true; break } }
+        let icon = if forest.host.tip_of(m,f.id) is .Some(i) { m.catalog.tips[i].icon.id != 0 } else { false }
+        let weapon = forest.host.weapon_of(m,f.id).is_some()
+        let equipment = (f.kinds & forest.unity.KIND_EQUIPMENT) != 0
+        let rig = f.id == 80 && weapon && r.arms && r.axe && r.weapon_socket
+        let clips = rig && r.axe_clips
+        let action = forest.host.hand_action(f.id,0,0.0,0.0)
+        for id in r.hand_actions { if id == action { clips = true } }
+        let issues = ""
+        if !view { issues = "I101 " }
+        if equipment && f.slot == 0 && !rig { issues = "${issues}I102 " }
+        if !icon { issues = "${issues}I103 " }
+        if rig && !clips { issues = "${issues}C101" }
+        rows.push(ItemRow { id:f.id,name:f.name.clone(),slot:f.slot,equipment,weapon,view,icon,rig,clips,issues })
+    }
+    rows.sort_by_key(|x| x.id)
+    rows
+}
+
+fn filter_items(mut p:ItemPanel,mode:u64) {
+    p.matches = []
+    p.cursor = 0
+    p.filter = mode
+    p.number = 0
+    p.unmatched = false
+    p.message = ""
+    for i in 0..p.rows.len() {
+        let r = p.rows[i]
+        if mode == 0 || mode == 1 && r.weapon || mode == 2 && r.equipment || mode == 3 && r.issues != "" || mode == 4 && r.equipment && r.slot == 0 { p.matches.push(i) }
+    }
+}
+
+fn selected_item(p:ItemPanel) -> u64 {
+    if p.matches.is_empty() { return 0 }
+    p.rows[p.matches[p.cursor]].id
+}
+
+fn test_item(c:forest.rules.Catalog,mut bag:forest.rules.Satchel,r:ItemRow) -> str {
+    if bag.due.is_some() { return "Wait for equipment change" }
+    if forest.rules.equipped(bag,r.id) { return "Already equipped" }
+    if !r.equipment || forest.rules.count_of(bag.owned,r.id) == 0 {
+        if forest.rules.gain_item(c,mut bag,r.id,1) == 0 { return "Carry limit reached" }
+    }
+    if !r.equipment { return "Added one to inventory" }
+    if forest.rules.equip_item(c,mut bag,r.id,false) { "Equipped in slot ${r.slot}" } else { "Cannot equip" }
+}
+
+fn inspect_key(mut ui:Ui,mut g:Game,key:u64) -> bool needs { std.sys.Fs } {
+    if key == 0xffc6 {
+        g.inspector.open = !g.inspector.open
+        if g.inspector.open {
+            g.figures.expanded = false
+            if ui.mat is .Some(mat) {
+                g.inspector.rows = scan_items(mat.scene,g.figures.details)
+                g.inspector.saved = (try std.sys.Fs.write_atomic("${ui.home}/item-report.json",std.json.encode(g.inspector.rows))).is_ok()
+            }
+            filter_items(mut g.inspector,0)
+        }
+        return true
+    }
+    if !g.inspector.open { return false }
+    if key == 0xff1b || key == 0xffc5 { g.inspector.open = false; return key == 0xff1b }
+    if key == 0xff09 { let mode = (g.inspector.filter+1)%5; filter_items(mut g.inspector,mode); return true }
+    if key == 0xff0d {
+        if g.inspector.unmatched { return true }
+        if !g.inspector.matches.is_empty() && ui.mat is .Some(mat) {
+            let row = g.inspector.rows[g.inspector.matches[g.inspector.cursor]]
+            g.inspector.message = if scene_busy(g) || care_dozes(g) || g.trees.shoulder.logs > 0 { "Finish scene, wake or drop logs first" }
+                else { test_item(mat.scene.catalog,mut g.bag,row) }
+        }
+        g.inspector.number = 0
+        return true
+    }
+    browse_items(mut g.inspector,key)
+}
+
+fn browse_items(mut p:ItemPanel,key:u64) -> bool {
+    if key >= 48 && key <= 57 {
+        if p.number >= 1000 { p.number = 0 }
+        p.number = p.number*10+(key-48)
+        p.unmatched = true
+        p.message = "No match for #${p.number}"
+        for i in 0..p.matches.len() {
+            if p.rows[p.matches[i]].id == p.number { p.cursor = i; p.unmatched = false; p.message = ""; break }
+        }
+        return true
+    }
+    if key != 0xff52 && key != 0xff54 && key != 0xff55 && key != 0xff56 && key != 0xff08 { return false }
+    p.number = 0
+    p.unmatched = false
+    p.message = ""
+    let n = p.matches.len()
+    if n == 0 { return true }
+    if key == 0xff52 { p.cursor = (p.cursor+n-1)%n }
+    if key == 0xff54 { p.cursor = (p.cursor+1)%n }
+    if key == 0xff55 { p.cursor = std.u64.saturating_sub(p.cursor,7) }
+    if key == 0xff56 { p.cursor = std.num.min(n-1,p.cursor+7) }
+    true
+}
+
+fn draw_items_panel(mut ui:Ui,g:Game) needs { std.sys.Fs } {
+    let p = g.inspector
+    let mode = ["ALL","MELEE","EQUIPMENT","GAPS","RIGHT HAND"]
+    block(mut ui,16.0,438.0,550.0,444.0,0x101823,0.94)
+    words(mut ui,1,"ITEMS    /    ${mode[p.filter]}    ${p.matches.len()}",34.0,409.0,20.0,WHITE,1.0)
+    words(mut ui,0,"F9   Close",453.0,409.0,16.0,0x90e2ca,1.0)
+    words(mut ui,0,"Tab   Filter       Up / Down   Select       PgUp / PgDn   Page",34.0,379.0,16.0,WHITE,1.0)
+    words(mut ui,0,"Type ID     Backspace   Clear     Enter   Add / equip in this save",34.0,355.0,16.0,0xffcb76,1.0)
+    if p.matches.is_empty() {
+        words(mut ui,0,if p.rows.is_empty() { "Inventory catalog unavailable" } else { "No matches" },34.0,300.0,18.0,WHITE,1.0)
+        return
+    }
+    let first = p.cursor/7*7
+    for i in first..std.num.min(first+7,p.matches.len()) {
+        let r = p.rows[p.matches[i]]
+        let y = 317.0-(i-first).to_f32()*26.0
+        if p.cursor == i { block(mut ui,26.0,y+16.0,392.0,25.0,0x28675e,1.0) }
+        words(mut ui,0,"#${r.id}    ${r.name}",34.0,y,16.0,WHITE,1.0)
+    }
+    let r = p.rows[p.matches[p.cursor]]
+    if r.icon && ui.mat.is_some() {
+        let .Some(mat) = std.mem.take(mut ui.mat) else { return }
+        bag_stamp(mut ui,mut mat,ITEM_KEYS+r.id,426.0,320.0,114.0,114.0,.None,1.0)
+        ui.mat = .Some(mat)
+    }
+    let status = if r.equipment { "Slot ${r.slot}" } else { "Inventory" }
+    words(mut ui,0,"$status    Owned ${forest.rules.held_of(g.bag,r.id)}    Melee ${r.weapon}    View ${r.view}    Icon ${r.icon}",34.0,130.0,16.0,0x90e2ca,1.0)
+    words(mut ui,0,"3D grip ${r.rig}    Clips ${r.clips}     ${r.issues}",34.0,103.0,16.0,WHITE,1.0)
+    words(mut ui,0,"I101   No view      I102   No grip      I103   No icon link",34.0,75.0,16.0,0xffcb76,1.0)
+    words(mut ui,0,p.message,34.0,48.0,16.0,WHITE,1.0)
+    words(mut ui,0,if p.saved { "Saved item-report.json" } else { "Report write failed" },34.0,21.0,15.0,0x90e2ca,1.0)
+}
+
+test "item browser filters, wraps and rejects an unknown ID" {
+    let p = ItemPanel {}
+    for id in [5u64,80u64] {
+        p.rows.push(ItemRow { id,name:"Example",slot:0,equipment:true,weapon:id == 80,view:true,icon:true,rig:false,clips:false,issues:"I102" })
+    }
+    filter_items(mut p,0)
+    assert browse_items(mut p,0xff52) && selected_item(p) == 80
+    assert browse_items(mut p,0xff54) && selected_item(p) == 5
+    assert browse_items(mut p,56) && p.unmatched
+    assert browse_items(mut p,48) && !p.unmatched && selected_item(p) == 80
+    filter_items(mut p,1)
+    assert p.matches.len() == 1 && selected_item(p) == 80
+    assert browse_items(mut p,48) && p.unmatched
+    assert browse_items(mut p,0xff08) && !p.unmatched
+    filter_items(mut p,3)
+    assert p.matches.len() == 2
+}
