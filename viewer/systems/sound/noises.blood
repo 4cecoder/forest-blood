@@ -225,11 +225,21 @@ fn audible_at(path:str,h:forest.host.SoundHours,time:f32) -> bool {
 }
 
 fn shore(path:str) -> bool {
-    path.starts_with("event:/ambient/water/lake") || path.starts_with("event:/ambient/water/surf") || path == "event:/ambient/amb_streamed/clifftop_surf"
+    path == "event:/ambient/water/on_ocean" || path == "event:/ambient/water/ocean_inside" || path.starts_with("event:/ambient/water/lake") || path.starts_with("event:/ambient/water/surf") || path == "event:/ambient/amb_streamed/clifftop_surf"
 }
 
 fn water_near(path:str,distance:f32,edge:f32,playing:bool) -> bool {
-    if path != "event:/ambient/water/river" && path != "event:/ambient/water/pond" { return true }
+    // Drips are local details. A nearby shoreline takes precedence even if
+    // the closest point of a long emitter is right under the listener.
+    if path == "event:/ambient/water/water_on_water" { return edge > 40.0 && distance < 8.0 }
+    if path.starts_with("event:/ambient/water/waterfall_") { return edge > 30.0 || distance < edge && distance < 8.0 }
+    if path.contains("drip") || path == "event:/ambient/water/water_runoff" {
+        return distance < (if playing { 6.0 } else { 4.0 }) && edge > (if playing { 20.0 } else { 24.0 })
+    }
+    if path == "event:/ambient/water/river_small" || path == "event:/ambient/water/pond" {
+        return edge > 12.0 && distance < 15.0 && distance+2.0 < edge
+    }
+    if path != "event:/ambient/water/river" { return true }
     // Leave a little slack between starting and stopping at river mouths.
     distance + (if playing { 0.0 } else { 2.0 }) < edge
 }
@@ -238,5 +248,14 @@ test "a nearby shore suppresses distant running water without muting a closer ri
     assert shore("event:/ambient/water/lakes/lake40") && shore("event:/ambient/water/surf_close")
     assert !water_near("event:/ambient/water/river",30.0,6.0,true)
     assert water_near("event:/ambient/water/river",4.0,20.0,false)
-    assert water_near("event:/ambient/water/waterfall_large",40.0,6.0,true)
+    assert !water_near("event:/ambient/water/waterfall_large",40.0,6.0,true)
+}
+
+test "shorelines displace dripping and small stream loops" {
+    assert shore("event:/ambient/water/on_ocean")
+    for p in ["event:/ambient/water/water_on_water","event:/ambient/water/drips_01","event:/ambient/water/drips_big","event:/ambient/water/water_runoff","event:/ambient/water/river_small"] {
+        assert !water_near(p,0.0,8.0,true)
+        assert !water_near(p,24.0,100.0,false)
+        assert water_near(p,2.0,100.0,false)
+    }
 }

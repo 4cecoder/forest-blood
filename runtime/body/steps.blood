@@ -75,6 +75,9 @@ fn step_body(mut b:Body,s:Session,wish:Wish,floor:Option<f32>,dt:f32) {
     if b.dives { trodden = false; b.grounded = false }
     if trodden { b.grounded = true }
     let over = if s.water is .Some(level) { level-b.feet.y } else { -1.0 }
+    // A submerged start or a step down into deep water can leave the
+    // controller on the bottom. Release floor contact before buoyancy.
+    if forest.rules.afloat(over,b.swims) { trodden = false; b.grounded = false }
     let wet = over > 0.0 && !b.grounded
     b.swims = wet && forest.rules.afloat(over,b.swims)
     b.dives = b.swims && forest.rules.dives(b.dives,over-(s.eye.pos.y-b.feet.y)+WET_EYE,s.eye.pitch,wish.ahead)

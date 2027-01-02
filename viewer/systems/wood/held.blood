@@ -28,7 +28,15 @@ fn draw_held(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
     let (x,y) = held_place(held_phase(g))
     let side = HELD_SIDE*half
     bag_stamp(mut ui,mut mat,ITEM_KEYS+g.wood.item,ui_wide(ui)*0.5+x*half,y*half+side*0.5,side,side,.None,1.0)
+    let visible = if mat.icons.get_view(ITEM_KEYS+g.wood.item) is .Some(a) { a.w > 0 && a.h > 0 && !a.px.is_empty() } else { false }
     ui.mat = .Some(mat)
+    if !visible {
+        let label = "I103   ${item_name(ui,g.wood.item)}  #${g.wood.item}"
+        let wide = text_width(ui.look.medium,label,18.0)
+        let left = ui_wide(ui)-wide-32.0
+        block(mut ui,left-10.0,y*half+14.0,wide+20.0,28.0,0,0.6)
+        words(mut ui,1,label,left,y*half,18.0,WHITE,1.0)
+    }
 }
 
 test "the held thing rests at the right, crosses the view in a swing and comes home" {

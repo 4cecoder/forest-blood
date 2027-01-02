@@ -1,0 +1,62 @@
+namespace viewer
+
+// Work in the cabin's frame so tilted ground and rotated plans behave alike.
+// Positive local Z points into the small cabin.
+fn door_goal(delta:be.core.Vec3,angle:f32) -> f32 {
+    let distance = if angle == 0.0 { 2.2 } else { 2.7 }
+    if be.core.abs(delta.x) > 1.85 || be.core.abs(delta.z) > distance || be.core.abs(delta.y) > 3.0 { return 0.0 }
+    if angle < 0.0 || angle == 0.0 && delta.z < 0.0 { -1.52 } else { 1.52 }
+}
+
+fn door_pose(at:be.core.Float4x4,hinge:be.core.Vec3,angle:f32) -> be.core.Float4x4 {
+    let q = be.core.Quat.axis_angle(be.core.Vec3.new(0.0,1.0,0.0),angle)
+    at.mul(be.core.Float4x4.trs_quat(hinge.sub(q.rotate(hinge)),q,be.core.Vec3.splat(1.0))).mul(at.inverse())
+}
+
+fn cabin_inside(g:Game) -> bool {
+    let chest = forest.host.feet(g.session).add(be.core.Vec3.new(0.0,2.0,0.0))
+    for s in g.building.all {
+        if s.lot.kind != 130 || !s.lot.done || s.spot.sub(chest).length() > s.reach { continue }
+        let p = s.up.at.inverse().transform(chest)
+        if p.x > -4.65 && p.x < 2.69 && p.z > -2.03 && p.z < 2.62 && p.y > -5.0 && p.y < 0.6 { return true }
+    }
+    false
+}
+
+fn step_doors(mut ui:Ui,mut g:Game,dt:f32) -> bool {
+    let chest = forest.host.feet(g.session).add(be.core.Vec3.new(0.0,2.0,0.0))
+    let moved = false
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        if !s.lot.done || s.lot.kind != 130 { continue }
+        if s.angle == 0.0 && s.spot.sub(chest).length() > s.reach+4.0 { continue }
+        let .Some(door) = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)].door else { continue }
+        let goal = door_goal(s.up.at.inverse().transform(chest).sub(door.middle),s.angle)
+        if goal == s.angle { continue }
+        let next = s.angle+be.core.clamp(goal-s.angle,-dt*6.0,dt*6.0)
+        if s.angle == 0.0 || next == 0.0 {
+            let blocks:Vec<forest.host.Block> = []
+            for j in 0..s.up.blocks.len() {
+                let leaf = false
+                for n in door.solids { if n == j { leaf = true } }
+                if !leaf || next == 0.0 { blocks.push(s.up.blocks[j].clone()) }
+            }
+            forest.host.make_loose(mut g.session,mut g.building.all[i].stand)
+            forest.host.make_firm(mut g.session,mut g.building.all[i].stand,blocks)
+        }
+        g.building.all[i].angle = next
+        show_stead(mut ui,mut g,i)
+        moved = true
+    }
+    moved
+}
+
+test "door swings away from each approach and stays open through the threshold" {
+    let p = be.core.Vec3.new(0.0,0.0,-1.5)
+    let a = door_goal(p,0.0)
+    assert a < 0.0 && door_goal(p.scale(-1.0),0.0) > 0.0
+    assert door_goal(p.scale(-1.0),a) == a && door_goal(p.scale(2.0),a) == 0.0
+    let hinge = be.core.Vec3.new(2.0,0.0,1.0)
+    let at = be.core.Float4x4.translate(p)
+    assert door_pose(at,hinge,a).transform(at.transform(hinge)).sub(at.transform(hinge)).length() < 0.001
+}

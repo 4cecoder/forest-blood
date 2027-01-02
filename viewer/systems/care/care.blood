@@ -45,10 +45,12 @@ fn take_walk(mut g:Game) -> forest.host.Strides {
 fn surroundings(ui:Ui,g:Game,s:forest.host.Strides) -> forest.rules.Around {
     let feet = forest.host.feet(g.session)
     let cave = !ui.cards.is_empty() && forest.host.in_cave(ui.cards[0].out,feet)
-    forest.rules.Around { time:g.run.time,rain:g.care.rain,cave,snow:forest.host.in_snow(feet),still:s.still,running:s.running,days:forest.rules.day_share(g.run.time) }
+    forest.rules.Around { time:g.run.time,rain:g.care.rain && !cabin_inside(g),cave,snow:forest.host.in_snow(feet),still:s.still,running:s.running,days:forest.rules.day_share(g.run.time) }
 }
 
 fn step_care(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    g.care.sheltered = can_sleep_here(ui,g)
+    if cabin_inside(g) { forest.rules.warm_by(mut g.vitals,.Home) }
     let strides = take_walk(mut g)
     let around = surroundings(ui,g,strides)
     g.care.cave = around.cave

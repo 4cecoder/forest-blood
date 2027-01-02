@@ -13,6 +13,7 @@ pub struct ScriptSpot { pub name:str, pub file:str, pub at:u64, pub size:u64 }
 
 @derive(std.Json)
 pub struct PlanAudit {
+    pub label:str = "", pub interactions:Vec<str> = [], pub leaf:Vec<u64> = [], pub barrier:Vec<u64> = [],
     pub kind:u64, pub ready:bool, pub drawn:bool,
     /// What the engine read from the plan's script, and what a sample of it takes where it was put down for this.
     pub asks:Vec<Ask>, pub takes:Vec<Ask>,
@@ -40,6 +41,17 @@ pub fn audit_plans(data:str) -> BuildingAudit needs { std.sys.Fs,std.tasks.Tasks
     for p in o.plans.all {
         let a = PlanAudit { kind:p.kind,ready:plan_ready(o.plans,p.kind),drawn:p.free,asks:[Ask { item:n.item,amount:n.amount } for n in p.needs],takes:[],
             ghost:0,built:0,solids:0,hooks:p.hooks.len(),log:[p.log_size.x,p.log_size.y,p.log_size.z],deck:[p.deck_size.x,p.deck_size.y,p.deck_size.z],scripts:scripts.lookup(p.kind) ?? [],trouble:"" }
+        a.label = p.label.clone()
+        for u in p.uses {
+            a.interactions.push(match u.what {
+                .Fire => "fire", .Rest => "shelter", .Rack => "drying rack", .Water => "water collector", .Holder { item } => "holder $item"
+            })
+        }
+        if p.door is .Some(door) {
+            a.leaf = door.pieces.clone()
+            a.barrier = door.solids.clone()
+            a.interactions.push("swing door")
+        }
         // One that turns into either of two is tried as those.
         if a.ready && forest.rules.swap_of(p.kind).is_none() { a.trouble = try_plan(mut a,p,sample_lot(p,at),o,session) }
         out.plans.push(a)

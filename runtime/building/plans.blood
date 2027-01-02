@@ -23,7 +23,10 @@ pub struct UseSpot {
 pub struct PlanSolid { pub at:be.core.Float4x4, pub shape:forest.unity.PrimitiveCollider }
 
 /// `unlit` shows until a fire is lit for the first time, and `lit` from then on.
+pub struct Door { pub hinge:be.core.Vec3, pub middle:be.core.Vec3, pub pieces:Vec<u64>, pub solids:Vec<u64> }
+
 pub struct Plan {
+    pub door:Option<Door> = .None, pub label:str = "",
     pub kind:u64, pub away:u64, pub corners:f32, pub group:u64, pub ground:forest.rules.Ground,
     /// It pays no heed to what stands in the way.
     pub anywhere:bool,
@@ -196,6 +199,10 @@ fn read_ghost(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,mut p:Plan) fails { 
 // The finished thing: what shows, what is solid, and what it is for.
 fn read_built(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,tags:Map<str,str>,mut p:Plan) fails { std.Malformed } {
     let plain:Vec<u64> = []
+    p.label = tags.lookup(c.scene.transforms[t.root].owner.path) ?? ""
+    let barrier:Vec<u64> = []
+    let hinge:Option<be.core.Vec3> = .None
+    let pivot:Option<be.core.Vec3> = .None
     let dark:Vec<u64> = []
     let bright:Vec<u64> = []
     for i in t.all {
@@ -207,11 +214,29 @@ fn read_built(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,tags:Map<str,str>,mu
         if shown(c,i) && named_like(c,i,t.root,"ModelLit",tags) { bright.push(i); continue }
         if !c.live[i] && i != t.root { continue }
         let firm = y.solids.lookup(owner) ?? []
+        if p.kind == 130 {
+            let name = tags.lookup(owner) ?? ""
+            if name == "DoorHinge" { hinge = .Some(spot_of(t.back.mul(c.matrices[i]))) }
+            if name == "CabinDoor" { pivot = .Some(spot_of(t.back.mul(c.matrices[i]))) }
+            if named_like(c,i,t.root,"Door",tags) {
+                let offset = p.solids.len()
+                for shape in firm { if !shape.trigger { barrier.push(offset); offset += 1 } }
+            }
+        }
         for shape in move firm { if !shape.trigger { p.solids.push(PlanSolid { at:t.back.mul(c.matrices[i]),shape }) } }
         if !shown(c,i) || y.later.contains(owner) { continue }
         if named_like(c,i,t.root,"ModelUnlit",tags) { dark.push(i) } else { plain.push(i) }
     }
-    p.built = place_pieces(s,mut w,k,c,t,plain)
+    if hinge is .Some(h) && pivot is .Some(m) {
+        let leaf:Vec<u64> = []
+        for i in plain {
+            let model = piece_model(s,mut w,k,c,c.scene.transforms[i].owner.path,[])
+            if model < 0 { continue }
+            if named_like(c,i,t.root,"rendersConstraint",tags) { leaf.push(p.built.len()) }
+            p.built.push(PlanPiece { model,at:t.back.mul(c.matrices[i]) })
+        }
+        if !leaf.is_empty() { p.door = .Some(Door { hinge:h,middle:m,pieces:leaf,solids:barrier }) }
+    } else { p.built = place_pieces(s,mut w,k,c,t,plain) }
     p.unlit = place_pieces(s,mut w,k,c,t,dark)
     p.lit = place_pieces(s,mut w,k,c,t,bright)
 }
@@ -270,7 +295,7 @@ fn read_plans(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:M
     let all = forest.unity.blueprints(s.crates[0].bytes,s.crates[0].dir.entries[list])?
     let yards:Vec<Option<Yard>> = std.tasks.par_map(Vec.from_fn(s.crates.len(),|i| i),|k| if s.crates[k].name == "level2" { .None } else if casts[k] is .Some(a) { (try open_yard(s,k,names,a)).ok() } else { .None })
     let tags = Vec.filled<Map<str,str>>(s.crates.len(),Map.new<str,str>())
-    for k in 1..s.crates.len() { if casts[k] is .Some(a) { for e in a.scene.entities { if e.name.contains("Model") { tags[k].insert(e.id.clone(),e.name.clone()) } } } }
+    for k in 1..s.crates.len() { if casts[k] is .Some(a) { for e in a.scene.entities { tags[k].insert(e.id.clone(),e.name.clone()) } } }
     for b in all {
         let p = Plan { kind:b.kind,away:b.away,corners:b.corners.to_f32(),group:b.group,ground:ground_of(b),anywhere:b.has("IgnoreLookAtCollision"),
             ghost:[],needs:[],room:false,swap:.None,low:be.core.Vec3.ZERO,high:be.core.Vec3.ZERO,built:[],unlit:[],lit:[],solids:[],uses:[],free:false,log:[],deck:[],log_size:be.core.Vec3.ZERO,deck_size:be.core.Vec3.ZERO,chunks:[] }
