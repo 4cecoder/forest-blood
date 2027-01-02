@@ -1,0 +1,53 @@
+namespace viewer
+
+struct HandLight {
+    item:u64 = 0, preferred:u64 = 48, elapsed:f32 = 0.0,
+    hold:f32 = 0.0, flame:f32 = 0.0, burning:u64 = 0
+}
+
+fn available_light(g:Game) -> u64 {
+    if g.wood.carrying || g.figures.rabbit.is_some() || care_dozes(g) || g.building.placing.is_some() { return 0 }
+    match g.wood.item { 79 | 279 | 306 | 261 => 0, _ => g.wood.light.item }
+}
+
+fn step_light(mut ui:Ui,mut g:Game,dt:f32) {
+    let .Some(mat) = ui.mat else { return }
+    let l = g.wood.light
+    let weapon = g.wood.item
+    let bonus = forest.rules.bonus_of(g.bag,weapon,.Hand,0)
+    let wrapped = bonus == forest.rules.BONUS_BURNING || bonus == 22
+    let held = forest.rules.in_slot(g.bag,1) ?? 0
+    if !g.inspector.open && !care_dozes(g) && take_press(mut g,bit(ACT_LIGHTER)) {
+        if held == 48 && wrapped && l.flame <= 0.0 { l.hold = 0.01 }
+        else if held == 48 || held == 51 { let _ = forest.rules.put_away(mut g.bag,1) }
+        else if g.bag.due.is_none() {
+            let item = if forest.rules.count_of(g.bag.owned,l.preferred) > 0 { l.preferred } else { 48 }
+            let _ = forest.rules.equip_item(mat.scene.catalog,mut g.bag,item,false)
+        }
+    }
+    let slot = forest.rules.in_slot(g.bag,1) ?? 0
+    let item = if slot == 48 || slot == 51 { slot } else { 0 }
+    if item != l.item {
+        l.item = item
+        l.elapsed = 0.0
+        if item != 0 { l.preferred = item }
+        if item == 51 { let _ = forest.rules.start_torch(mut g.vitals) }
+    }
+    l.elapsed += dt
+    if l.hold > 0.0 {
+        if !wrapped || item != 48 { l.hold = 0.0 }
+        else if g.hands.held & bit(ACT_LIGHTER) == 0 { l.hold = 0.0; let _ = forest.rules.put_away(mut g.bag,1); l.item = 0 }
+        else {
+            l.hold += dt
+            if l.hold >= 0.7 { l.flame = if bonus == 22 { 120.0 } else { 60.0 }; l.burning = weapon; l.hold = 0.0 }
+        }
+    }
+    if l.flame > 0.0 {
+        l.flame = be.core.max(0.0,l.flame-dt)
+        if weapon != l.burning || g.vitals.air.under { l.flame = 0.0 }
+        if l.flame == 0.0 { forest.rules.consume_wrap(mut g.bag,l.burning); l.burning = 0 }
+        else { forest.rules.warm_by(mut g.vitals,.Fire) }
+    }
+    g.wood.light = l
+    if available_light(g) == 51 { let _ = forest.rules.burn_torch(mut g.vitals,dt) }
+}

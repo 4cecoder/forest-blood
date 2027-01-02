@@ -1,0 +1,31 @@
+namespace forest.rules
+
+// The bow stores the preferred arrow bonus. Fall back to the first available stack when it runs out.
+pub fn arrow_copy(s:Satchel,bow:u64) -> u64 {
+    let selected = bonus_of(s,bow,.Hand,0)
+    for i in 0..count_of(s.owned,83) { if bonus_of(s,83,.Bag,i) == selected { return i } }
+    0
+}
+
+pub fn cycle_arrow(mut s:Satchel,bow:u64) {
+    let n = count_of(s.owned,83)
+    if n < 2 || !equipped(s,bow) { return }
+    let current = arrow_copy(s,bow)
+    let kind = bonus_of(s,83,.Bag,current)
+    let seen:Set<i64> = Set.new()
+    for i in 0..current { seen.insert(bonus_of(s,83,.Bag,i)) }
+    for offset in 1..n {
+        let i = (current+offset)%n
+        let next = bonus_of(s,83,.Bag,i)
+        if next != kind && (i == 0 || !seen.contains(next)) { set_bonus(mut s,bow,.Hand,0,next,0.0); return }
+    }
+}
+
+test "look down and rotate selects the next kind without spending an arrow" {
+    let s = Satchel { owned:[forest.unity.Stock { item:83,quantity:3 }],hands:[forest.unity.Stock { item:0,quantity:79 }],marks:[Mark { item:83,bonus:10 },Mark { item:83,bonus:21 }] }
+    assert arrow_copy(s,79) == 2
+    cycle_arrow(mut s,79)
+    assert arrow_copy(s,79) == 0
+    cycle_arrow(mut s,79)
+    assert arrow_copy(s,79) == 1 && count_of(s.owned,83) == 3
+}

@@ -210,3 +210,20 @@ test "short capsules collapse to spheres and side hits past the ends miss" {
     assert capsule_fraction(w.capsules[1],be.core.Vec3.new(4.0,0.0,3.16),d) == 1.0
     assert capsule_fraction(w.capsules[1],be.core.Vec3.new(4.0,0.0,3.0),d) < 0.5
 }
+
+/// Sweep the projectile segment against the same indexed geometry used for movement.
+pub fn shot_blocked(s:Session,at:be.core.Vec3,to:be.core.Vec3) -> bool {
+    let delta = to.sub(at)
+    let tested:u64 = 0
+    for code in near_codes(s,at.add(delta.scale(0.5)),delta.length()*0.5+CAMERA_RADIUS) {
+        let i = (code & 0x3fffffff).to_u64()
+        let fraction = match code >> 30 {
+            0 => { let w = s.g.surfaces[i]; shape_hit(s.g.shapes[w.mesh],w.matrix,at,delta,1.0,mut tested) }
+            1 => box_fraction(s.solids.boxes[i],at,delta)
+            2 => { let b = s.solids.spheres[i]; sphere_fraction(at.sub(b.center),delta,b.radius) }
+            _ => capsule_fraction(s.solids.capsules[i],at,delta)
+        }
+        if fraction < 1.0 { return true }
+    }
+    false
+}

@@ -12,7 +12,7 @@ struct Hands {
     owed:[f32;2] = [0.0;2], rate:[f32;2] = [0.0;2],
     grabbed:bool = false,
     /// The mouse button went down since the last step.
-    struck:bool = false,
+    trigger:bool = false, struck:bool = false,
     /// The same for the other button.
     second:bool = false
 }

@@ -22,7 +22,7 @@ fn showing_tool(ui:Ui) -> bool {
 }
 
 fn draw_held(mut ui:Ui,mut g:Game) needs { std.sys.Fs } {
-    if showing_tool(ui) || g.trees.shoulder.logs > 0 || g.wood.item == 0 || care_dozes(g) || scene_busy(g) || g.building.placing.is_some() { return }
+    if g.figures.rabbit.is_some() || showing_tool(ui) || g.trees.shoulder.logs > 0 || g.wood.item == 0 || care_dozes(g) || scene_busy(g) || g.building.placing.is_some() { return }
     let .Some(mat) = std.mem.take(mut ui.mat) else { return }
     let half = TALL*0.5
     let (x,y) = held_place(held_phase(g))

@@ -1,0 +1,76 @@
+namespace viewer
+
+// Categories overlap. Catalog flags remain authoritative for equipping,
+// while named groups distinguish uses that share an equipment slot.
+const ITEM_GROUPS:[str;17] = ["All items","Melee","Ranged","Ammo","Explosives","Tools","Food & drink","Medicine","Materials","Armor & bags","Story & maps","Trophies","Equipment","Right hand","3D models","Animation clips","Missing links"]
+
+fn in_item_group(r:ItemRow,mode:u64) -> bool {
+    let id = r.id
+    match mode {
+        0 => true
+        1 => r.weapon
+        2 => match id { 44 | 79 | 230 | 279 | 281 | 283 | 287 | 289 | 306 => true, _ => false }
+        3 => match id { 43 | 82 | 83 | 107 | 231 | 307 => true, _ => false }
+        4 => match id { 29 | 71 | 101 | 175 => true, _ => false }
+        5 => match id { 48 | 51 | 61 | 63 | 74 | 138 | 141 | 142 | 143 | 144 | 145 | 173 | 198 | 240 | 257 | 261 | 262 | 267 | 288 | 291 => true, _ => false }
+        6 => r.edible || id == 145 || id == 142
+        7 => match id { 49 | 67 | 68 | 97 | 98 | 99 | 100 | 212 | 213 => true, _ => false }
+        8 => r.material || id == 78
+        9 => match id { 92 | 130 | 137 | 199 | 200 | 201 | 204 | 214 | 215 | 282 | 290 | 299 | 301 => true, _ => false }
+        10 => r.special || id >= 133 && id <= 136 || id >= 147 && id <= 169 || id >= 202 && id <= 203 || id >= 208 && id <= 210 || id >= 217 && id <= 229 || id >= 242 && id <= 256 || id >= 258 && id <= 260 || id >= 269 && id <= 274 || id >= 308 && id <= 311 || match id { 139 | 140 | 176 | 179 | 182 | 183 | 196 | 197 | 263 | 294 | 302 | 303 | 305 => true, _ => false }
+        11 => id >= 185 && id <= 195 || id >= 295 && id <= 298
+        12 => r.equipment
+        13 => r.equipment && r.slot == 0
+        14 => r.rig
+        15 => r.clips
+        16 => r.issues != ""
+        _ => false
+    }
+}
+
+fn item_search_key(name:str) -> str {
+    let out:Vec<u8> = []
+    for ch in std.bytes.of_str(name) {
+        if ch >= 65 && ch <= 90 { out.push(ch+32) }
+        else if ch >= 97 && ch <= 122 || ch >= 48 && ch <= 57 { out.push(ch) }
+    }
+    std.text.from_utf8_slice(out) ?? ""
+}
+
+fn refresh_items(mut p:ItemPanel) {
+    p.matches = []
+    p.cursor = 0
+    p.number = 0
+    p.unmatched = false
+    p.message = ""
+    p.counts = Vec.filled<u64>(ITEM_GROUPS.len(),0)
+    for i in 0..p.rows.len() {
+        let r = p.rows[i]
+        if p.query != "" && !item_search_key(r.name).contains(p.query) { continue }
+        for mode in 0..ITEM_GROUPS.len() {
+            if in_item_group(r,mode) {
+                p.counts[mode] += 1
+                if mode == p.filter { p.matches.push(i) }
+            }
+        }
+    }
+}
+
+fn group_key(mut p:ItemPanel,key:u64) -> bool {
+    let n = ITEM_GROUPS.len()
+    if key == 0xff51 || key == 0xff53 || key == 0xff09 || key == 0xff50 {
+        p.filter = if key == 0xff50 { 0 } else { (p.filter+(if key == 0xff51 { n-1 } else { 1 }))%n }
+        refresh_items(mut p)
+        return true
+    }
+    if key == 47 { p.searching = true; p.query = ""; refresh_items(mut p); return true }
+    if !p.searching { return false }
+    if key == 0xff08 {
+        if p.query == "" { p.searching = false } else { p.query = p.query[0..p.query.len()-1].clone() }
+    } else if key >= 32 && key <= 126 {
+        let ch:[u8;1] = [key.to_u8()]
+        if p.query.len() < 24 { let letter = item_search_key(std.text.from_utf8_slice(ch) ?? ""); p.query = "${p.query}$letter" }
+    } else { return false }
+    refresh_items(mut p)
+    true
+}

@@ -1,7 +1,7 @@
 namespace forest.host
 
 /// Palette and attachment indices in the reduced first-person skeleton.
-pub struct AxeRig { joints:Vec<Joint>, palette:Vec<u32>, head:u32, socket:u32, tool:u32, clips:Vec<Cycle>, actions:Vec<u64> }
+pub struct AxeRig { left:u32, shoulder:u32, joints:Vec<Joint>, palette:Vec<u32>, head:u32, socket:u32, tool:u32, clips:Vec<Cycle>, actions:Vec<u64> }
 
 fn axe_rig(a:Crate,c:Cast,bones:[forest.unity.Link]) -> Option<AxeRig> {
     let .Some(root) = c.owners.lookup("$BODY") else { return .None }
@@ -16,7 +16,9 @@ fn axe_rig(a:Crate,c:Cast,bones:[forest.unity.Link]) -> Option<AxeRig> {
         let .Some(i) = c.ids.lookup(ref.path) else { return .None }
         ends.push(i)
     }
-    for start in ends {
+    let roots = ends.clone()
+    if c.owners.lookup("8699") is .Some(left) { roots.push(left) }
+    for start in roots {
         let i = start
         while i != root && !keep.contains(i) {
             keep.insert(i)
@@ -56,7 +58,7 @@ fn axe_rig(a:Crate,c:Cast,bones:[forest.unity.Link]) -> Option<AxeRig> {
         clips.push(cycle)
     }
     let actions:Vec<u64> = []
-    let wanted:Vec<u64> = [3277,3503]
+    let wanted:Vec<u64> = [3277,3503,3205,3368,3612,3649,3679,3480,3458,3570,3574,3579,3374]
     for (_,idle,attack) in HAND_ACTIONS {
         wanted.push(idle)
         if attack != 0 { wanted.push(attack) }
@@ -71,7 +73,9 @@ fn axe_rig(a:Crate,c:Cast,bones:[forest.unity.Link]) -> Option<AxeRig> {
         }
     }
     let .Some(grip) = slots.lookup(socket) else { return .None }
-    .Some(AxeRig { socket:grip,actions,joints,head:palette[1],tool:palette[0],palette,clips })
+    let left = slots.lookup(c.owners.lookup("8699") ?? root) ?? 0
+    let shoulder = slots.lookup(c.owners.lookup("14256") ?? root) ?? 0
+    .Some(AxeRig { left,shoulder,socket:grip,actions,joints,head:palette[1],tool:palette[0],palette,clips })
 }
 
 fn swing_segment(phase:f32,hit:bool) -> (u64,f32) {
@@ -88,13 +92,13 @@ fn swing_segment(phase:f32,hit:bool) -> (u64,f32) {
 
 pub fn strike_frame(r:AxeRig,part:SkinPart,phase:f32,hit:bool,mut out:Vec<u32>) -> Option<be.core.Float4x4> {
     let (index,fraction) = swing_segment(phase,hit)
-    hand_frame(r,part,index,fraction,mut out)
+    hand_frame(r,part,index,fraction,true,mut out)
 }
 
 // Catalog ID, repeating pose, optional one-shot driven by the gameplay swing.
-const HAND_ACTIONS:[(u64,u64,u64);39] = [
+const HAND_ACTIONS:[(u64,u64,u64);41] = [
     (57,3407,3633),(105,3407,3633),(53,3532,3614),(106,3532,3614),
-    (56,3502,3594),(177,3502,3594),(141,3575,3239),(261,3545,3537),
+    (56,3502,3594),(177,3502,3594),(141,3575,3239),(261,3545,3537),(48,3204,0),(51,3416,0),
     (79,3529,0),(279,3529,0),(306,3290,0),(44,3405,0),(230,3449,0),
     (145,3476,0),(281,3500,0),(267,3212,0),(142,3506,0),(61,3530,0),(294,3522,0),
     (86,3495,3471),(87,3495,3471),(88,3495,3471),(138,3495,3471),
@@ -118,15 +122,56 @@ pub fn action_frame(r:AxeRig,part:SkinPart,id:u64,seconds:f32,phase:f32,mut out:
         let clip = r.clips[5+i].clip
         let t = (if id == 3503 { seconds-1.0 } else { seconds })/(clip.stop-clip.start)
         let fraction = if id == 3277 { be.core.saturate(t) } else if phase > 0.0 { phase } else { t-be.core.floor(t) }
-        return hand_frame(r,part,5+i,fraction,mut out)
+        return hand_frame(r,part,5+i,fraction,false,mut out)
     }
     .None
 }
 
-fn hand_frame(r:AxeRig,part:SkinPart,index:u64,fraction:f32,mut out:Vec<u32>) -> Option<be.core.Float4x4> {
+fn hand_frame(r:AxeRig,part:SkinPart,index:u64,fraction:f32,plane:bool,mut out:Vec<u32>) -> Option<be.core.Float4x4> {
     let cycle = r.clips[index]
     let pose = r.joints.clone()
     sample_cycle(cycle,cycle.clip.start+fraction*(cycle.clip.stop-cycle.clip.start),mut pose)
+    let .Some((right,_)) = render_pose(r,part,pose,plane,mut out) else { return .None }
+    .Some(right)
+}
+
+// Keep the right-hand action and replace only descendants of the left shoulder.
+pub fn lit_pose(r:AxeRig,part:SkinPart,light:u64,time:f32,item:u64,id:u64,elapsed:f32,phase:f32,hit:bool,mut out:Vec<u32>) -> Option<(be.core.Float4x4,be.core.Float4x4)> {
+    if r.left == 0 || r.shoulder == 0 { return .None }
+    let pose = r.joints.clone()
+    let other = r.joints.clone()
+    let action = if light == 48 { if time < 0.567 { 3579u64 } else { 3204u64 } } else if time < 1.208 { 3374u64 } else { 3416u64 }
+    let found = false
+    for i in 0..r.actions.len() {
+        let key = r.actions[i]
+        if key != action && key != id { continue }
+        let c = r.clips[i+5]
+        let length = c.clip.stop-c.clip.start
+        if length <= 0.0 { continue }
+        if key == action {
+            let t = time/length
+            sample_cycle(c,c.clip.start+(t-be.core.floor(t))*length,mut other)
+            found = true
+        } else {
+            let t = elapsed/length
+            sample_cycle(c,c.clip.start+(if phase > 0.0 { phase } else { t-be.core.floor(t) })*length,mut pose)
+        }
+    }
+    if !found { return .None }
+    if item == 80 || item == 88 {
+        let (index,fraction) = swing_segment(phase,hit)
+        let c = r.clips[index]
+        sample_cycle(c,c.clip.start+fraction*(c.clip.stop-c.clip.start),mut pose)
+    } else if id == 0 { pose = other.clone() }
+    for i in 0..pose.len() {
+        let j = i
+        while pose[j].up >= 0 && j != r.shoulder.to_u64() { j = pose[j].up.cast_unsigned().to_u64() }
+        if j == r.shoulder.to_u64() { pose[i] = other[i] }
+    }
+    render_pose(r,part,pose,item == 80,mut out)
+}
+
+fn render_pose(r:AxeRig,part:SkinPart,pose:Vec<Joint>,plane:bool,mut out:Vec<u32>) -> Option<(be.core.Float4x4,be.core.Float4x4)> {
     let frames = joint_frames(pose)
     let eye = spot_of(frames[r.head.to_u64()])
     let pitch = be.core.Quat.axis_angle(be.core.Vec3.new(1.0,0.0,0.0),-0.42)
@@ -134,7 +179,7 @@ fn hand_frame(r:AxeRig,part:SkinPart,index:u64,fraction:f32,mut out:Vec<u32>) ->
     let hands:Vec<be.core.Float4x4> = []
     for i in 2..r.palette.len() { hands.push(view.mul(frames[r.palette[i].to_u64()])) }
     if !skin_frame(part,hands,mut out) { return .None }
-    .Some(view.mul(frames[(if index < 5 { r.tool } else { r.socket }).to_u64()]))
+    .Some((view.mul(frames[(if plane { r.tool } else { r.socket }).to_u64()]),view.mul(frames[r.left.to_u64()])))
 }
 
 test "axe shares the approach and branches at contact for both recoveries" {
@@ -160,4 +205,9 @@ test "carrying takes precedence and the held tool selects its own swing" {
     assert hand_action(79,0,1.0,0.0) == 3529
     assert hand_action(56,0,0.2,0.4) == 3594
     assert hand_action(0,0,1.0,0.0) == 0
+}
+
+pub fn modern_axe_frame(r:AxeRig,part:SkinPart,phase:f32,hit:bool,mut out:Vec<u32>) -> Option<be.core.Float4x4> {
+    let (index,fraction) = swing_segment(phase,hit)
+    hand_frame(r,part,index,fraction,false,mut out)
 }

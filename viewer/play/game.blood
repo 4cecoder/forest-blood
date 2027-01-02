@@ -38,7 +38,7 @@ fn paint_world(mut ui:Ui,mut g:Game,mut world:be.raster.Target) needs { Gl,std.s
     if ui.cards.is_empty() { let _ = forest.host.draw_session(g.session,mut world); return }
     let e = glimpse(ui,g)
     let aspect = world.w.to_f32()/world.h.to_f32()
-    let (s,time) = scene_sight(ui,g,aspect) ?? (sight(e.pos,e.yaw,e.pitch,ui.set.fov.to_f32(),aspect),g.run.time)
+    let (s,time) = scene_sight(ui,g,aspect) ?? (sight(e.pos,e.yaw,e.pitch,bow_fov(ui,g),aspect),g.run.time)
     ui.cards[0].looks = ui.set.looks
     ui.cards[0].rainy = g.care.rain
     step_wake(mut ui.cards[0].water.wake,forest.host.surface_contact(g.session),g.things.clock.to_f32())
@@ -152,10 +152,15 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
         for i in 0..64 {
             if !(idle && i == 0) && Display.pending(ui.s.display) == 0 { break }
             let event = next_event(ui.s)
+            if event.sym == 0xffc3 && !event.release { g.care.stats = !g.care.stats; pace.dirty = true; continue }
+            if event.sym == 0xffc4 && !event.release { g.wood.aim_help = !g.wood.aim_help; pace.dirty = true; continue }
             if !event.release && inspect_key(mut ui,mut g,event.sym) { pace.dirty = true; continue }
             let key = press(mut ui.keys,event)
             if event.sym == 0xffc5 && !event.release { g.figures.expanded = !g.figures.expanded; pace.dirty = true; continue }
             feel(mut g.hands,ui.set,event,(ui.w/2).to_i32(),(ui.h/2).to_i32())
+            if event.sym == 1 { g.hands.trigger = !event.release; g.wood.bow.primary = !event.release; g.wood.bow.release = event.release }
+            if event.sym == 3 { g.wood.bow.secondary = !event.release }
+            if event.key == "blur" { g.hands.trigger = false; stop_aim(mut g.wood.bow) }
             if event.key == "blur" { drop_pointer(ui,mut g.hands) }
             if event.key == "focus" || key == "click" { take_pointer(ui,mut g.hands) }
             if key == "click" && !event.release { g.hands.struck = true }
@@ -179,6 +184,9 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
             // A system in the middle of something takes Escape for itself.
             if key == "escape" && escape_systems(mut ui,mut g) { pace.dirty = true; continue }
             let what:Over = if key == "escape" { .Pause } else if fresh & bit(ACT_INVENTORY) != 0 { .Bag } else if fresh & bit(ACT_BOOK) != 0 { .Book } else { .Save }
+            stop_aim(mut g.wood.bow)
+            g.hands.trigger = false
+            stop_saw(mut ui,mut g)
             if open_over(mut ui,mut g,mut world,what) is .Some(end) { return end }
             after_over(mut pace)
         }

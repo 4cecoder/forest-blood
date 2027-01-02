@@ -6,7 +6,7 @@ namespace viewer
 // what the player can do, and ghost.blood and flames.blood draw.
 
 /// One plan or building: what is kept of it, what it consists of, and what shows of it now.
-struct Stead { angle:f32 = 0.0, lot:forest.host.Lot, up:forest.host.Raised, stand:forest.host.Standing = forest.host.Standing {}, spot:be.core.Vec3, reach:f32 }
+struct Stead { rabbit:Option<u64> = .None, sprung:bool = false, angle:f32 = 0.0, lot:forest.host.Lot, up:forest.host.Raised, stand:forest.host.Standing = forest.host.Standing {}, spot:be.core.Vec3, reach:f32 }
 
 /// What the player's hands would reach: a plan to fill, or what a finished building is used for.
 @derive(Copy, Eq)

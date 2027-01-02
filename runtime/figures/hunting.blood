@@ -1,0 +1,170 @@
+namespace forest.host
+
+// Follow the actual animated vertices. The two motion states have separate
+// buffers, shared by every animal in the same pose.
+@derive(Copy)
+struct HuntBounds { center:be.core.Vec3 = be.core.Vec3.ZERO, half:be.core.Vec3 = be.core.Vec3.ZERO }
+
+pub fn record_pose(mut o:Outdoors,id:u32,data:[u32]) {
+    if data.len() < SHAPE { return }
+    let lo = be.core.Vec3.splat(1.0e8)
+    let hi = be.core.Vec3.splat(-1.0e8)
+    for i in 0..data.len()/SHAPE {
+        let k = i*SHAPE
+        let p = be.core.Vec3.new(std.f32.from_bits(data[k]),std.f32.from_bits(data[k+1]),std.f32.from_bits(data[k+2]))
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let b = HuntBounds { center:lo.add(hi).scale(0.5),half:hi.sub(lo).scale(0.5) }
+    o.figures.hunt.insert(id,b)
+}
+
+fn contact_fraction(b:HuntBounds,from:be.core.Vec3,to:be.core.Vec3,extra:be.core.Vec3) -> f32 {
+    let half = b.half.add(extra).max(be.core.Vec3.splat(0.001))
+    let p = from.sub(b.center)
+    let d = to.sub(from)
+    let v = be.core.Vec3.new(p.x/half.x,p.y/half.y,p.z/half.z)
+    if v.lengthsq() <= 1.0 { return 0.0 }
+    sphere_fraction(v,be.core.Vec3.new(d.x/half.x,d.y/half.y,d.z/half.z),1.0)
+}
+
+pub fn hunt(mut o:Outdoors,s:Session,from:be.core.Vec3,to:be.core.Vec3,damage:f32,wide:f32) -> bool {
+    let best:f32 = 1.0
+    let target:Option<u64> = .None
+    let d = to.sub(from)
+    for i in 0..o.figures.herd.len() {
+        let a = o.figures.herd[i]
+        let t = o.things[a.thing]
+        if a.dead || t.models[0] < 0 || t.middle.sub(from).length() > d.length()+t.reach+wide+4.0 { continue }
+        let .Some(bounds) = o.figures.hunt.lookup(t.models[0].cast_unsigned()) else { continue }
+        let inv = t.at.inverse()
+        let extra = be.core.Vec3.new(inv.c0.length(),inv.c1.length(),inv.c2.length()).scale(wide)
+        let along = contact_fraction(bounds,inv.transform(from),inv.transform(to),extra)
+        if along < best { best = along; target = .Some(i) }
+    }
+    let .Some(i) = target else { return false }
+    if best > 0.0 && shot_blocked(s,from,from.add(d.scale(best))) { return false }
+    let a = o.figures.herd[i]
+    a.hurt += damage
+    a.wait = 2.0
+    a.moving = true
+    a.heading = be.core.atan2(d.x,d.z)
+    let w = o.figures.wildlife[a.kind]
+    if a.hurt >= (if w.meat == 123 && w.hide == 126 { 2.0 } else { 1.0 }) {
+        o.figures.herd[i] = a
+        kill_animal(mut o,i)
+        return true
+    }
+    o.figures.herd[i] = a
+    true
+}
+
+pub fn carcass(o:Outdoors,feet:be.core.Vec3) -> Option<u64> {
+    let best:f32 = 5.0
+    let result:Option<u64> = .None
+    for i in 0..o.figures.herd.len() {
+        let a = o.figures.herd[i]
+        if !a.dead || a.portions+a.hide+a.trophy == 0 { continue }
+        let distance = o.things[a.thing].middle.sub(feet).length()
+        if distance < best { best = distance; result = .Some(i) }
+    }
+    result
+}
+
+pub fn harvest(mut o:Outdoors,i:u64,c:forest.rules.Catalog,mut bag:forest.rules.Satchel) -> Vec<(u64,u64)> {
+    let a = o.figures.herd[i]
+    let got:Vec<(u64,u64)> = []
+    if !a.dead { return got }
+    let meat = o.figures.wildlife[a.kind].meat
+    let n = a.portions
+    while a.portions > 0 && forest.rules.gain_meat(c,mut bag,meat,forest.rules.ROT_FRESH) { a.portions -= 1 }
+    if n > 0 { got.push((meat,n-a.portions)) }
+    for id in [a.hide,a.trophy] {
+        if id == 0 { continue }
+        let taken = forest.rules.gain_item(c,mut bag,id,1)
+        got.push((id,taken))
+        if taken > 0 { if id == a.hide { a.hide = 0 } else { a.trophy = 0 } }
+    }
+    if a.portions+a.hide+a.trophy == 0 { o.things[a.thing].models = [-1;4] }
+    o.figures.herd[i] = a
+    got
+}
+
+test "a projectile crossing an animal in one frame hits but a high shot misses" {
+    let b = HuntBounds { half:be.core.Vec3.splat(1.0) }
+    let v = be.core.Vec3.ZERO
+    assert contact_fraction(b,be.core.Vec3.new(0.0,0.0,-2.0),be.core.Vec3.new(0.0,0.0,2.0),v) == 0.25
+    assert contact_fraction(b,be.core.Vec3.new(0.0,2.0,-2.0),be.core.Vec3.new(0.0,2.0,2.0),v) == 1.0
+}
+
+pub fn hunt_trace(o:Outdoors,eye:be.core.Vec3) -> str {
+    let dead:u64 = 0
+    let nearest:f32 = 180.0
+    let pos = "null"
+    let target = "null"
+    let live:f32 = 180.0
+    for a in o.figures.herd {
+        let p = o.things[a.thing].middle
+        let d = p.sub(eye).length()
+        if a.dead {
+            dead += 1
+            if a.portions+a.hide+a.trophy > 0 && d < nearest {
+                pos = "[${p.x},${p.y},${p.z}]"
+                nearest = d
+            }
+        } else if d < live && o.figures.wildlife[a.kind].hide == 126 {
+            let t = o.things[a.thing]
+            if o.figures.hunt.lookup(t.models[0].cast_unsigned()) is .Some(b) {
+                let q = t.at.transform(b.center)
+                target = "[${q.x},${q.y},${q.z}]"
+                live = d
+            }
+        }
+    }
+    "{\"down\":$dead,\"carcass\":$pos,\"deer\":$target}"
+}
+
+pub fn kill_animal(mut o:Outdoors,i:u64) {
+    let a = o.figures.herd[i]
+    if a.dead { return }
+    let w = o.figures.wildlife[a.kind]
+    a.caught = false
+    a.dead = true
+    a.moving = false
+    a.portions = if w.hide == 126 { 4 } else if w.hide == 141 { 2 } else { 1 }
+    a.hide = w.hide
+    a.trophy = w.trophy
+    let p = o.things[a.thing].middle
+    let rest = be.core.Vec3.new(p.x,(ground_height(o.land,p.x,p.z) ?? p.y)+0.35,p.z)
+    let turn = yawed(a.heading).mul(be.core.Quat.axis_angle(be.core.Vec3.new(0.0,0.0,1.0),1.57))
+    o.things[a.thing].middle = rest
+    o.things[a.thing].at = be.core.Float4x4.trs_quat(rest,turn,w.size)
+    o.things[a.thing].models[0] = w.part.model.cast_signed()
+    o.figures.herd[i] = a
+}
+
+pub fn loose_rabbit(o:Outdoors,at:be.core.Vec3) -> Option<u64> {
+    for i in 0..o.figures.herd.len() {
+        let a = o.figures.herd[i]
+        if !a.dead && !a.caught && o.figures.wildlife[a.kind].meat == 76 && o.things[a.thing].middle.sub(at).length() < 1.6 { return .Some(i) }
+    }
+    .None
+}
+
+pub fn release_rabbits(mut o:Outdoors) {
+    for i in 0..o.figures.herd.len() { o.figures.herd[i].caught = false }
+}
+
+pub fn hold_rabbit(mut o:Outdoors,i:u64,at:be.core.Vec3,heading:f32) -> bool {
+    if i >= o.figures.herd.len() || o.figures.herd[i].dead { return false }
+    let a = o.figures.herd[i]
+    a.caught = true
+    a.moving = false
+    a.heading = heading
+    o.figures.herd[i] = a
+    let w = o.figures.wildlife[a.kind]
+    o.things[a.thing].middle = at
+    o.things[a.thing].models[0] = w.part.model.cast_signed()
+    o.things[a.thing].at = be.core.Float4x4.trs_quat(at,yawed(heading),w.size)
+    true
+}

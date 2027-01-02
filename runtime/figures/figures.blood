@@ -22,8 +22,8 @@ pub struct FigureReport {
 pub struct Bodies {
     pub held:Map<u64,HeldModel> = Map.new<u64,HeldModel>(),
     pub report:FigureReport = FigureReport {},
-    pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0,
-    pub strike:Option<AxeRig> = .None, pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = [], pub wildlife:Vec<Wildlife> = [], herd:Vec<Animal> = []
+    pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0, pub left_slot:u64 = 0, pub wick:Option<be.core.Vec3> = .None,
+    pub strike:Option<AxeRig> = .None, pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = [], pub wildlife:Vec<Wildlife> = [], herd:Vec<Animal> = [], hunt:Map<u32,HuntBounds> = Map.new<u32,HuntBounds>()
 }
 
 fn gap(mut b:Bodies,code:str,archive:str,owner:str,action:str) {
@@ -47,6 +47,7 @@ fn body_renderer(s:Stock,k:u64,c:Cast,root:str,name:str) -> Option<forest.unity.
 
 fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
     held_models(s,mut w,k,c)
+    light_models(s,mut w,k,c)
     if body_renderer(s,k,c,"player","char_arms_GEO1") is .Some(r) {
         let slots:Vec<u32> = []
         for t in r.bones {
@@ -131,6 +132,7 @@ fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names
     let free:Vec<u64> = []
     w.out.figures.hand_slot = spare_thing(mut w.out,mut free)
     w.out.figures.tool_slot = spare_thing(mut w.out,mut free)
+    w.out.figures.left_slot = spare_thing(mut w.out,mut free)
 }
 
 /// Background passengers cannot satisfy the separate seat companion role.

@@ -1,6 +1,6 @@
 namespace forest.host
 
-pub struct HeldModel { pub model:i32, pub offset:be.core.Float4x4 }
+pub struct HeldModel { pub tip:be.core.Vec3 = be.core.Vec3.ZERO, pub model:i32, pub offset:be.core.Float4x4 }
 
 // Owner IDs in the installed player hierarchy. Never use the similarly named
 // inventory renderers, pickup meshes or inactive collision helpers.
@@ -24,7 +24,7 @@ fn held_models(s:Stock,mut w:Work,k:u64,c:Cast) {
         if !under(c,i,socket) { continue }
         let model = add_model(s,mut w,k,c,[(owner.clone(),be.core.Float4x4.IDENTITY)])
         if model < 0 { continue }
-        w.out.figures.held.insert(item,HeldModel { model,offset:back.mul(c.matrices[i]) })
+        w.out.figures.held.insert(item,HeldModel { model,offset:back.mul(c.matrices[i]),tip:tool_tip(w.out,model,back.mul(c.matrices[i])) })
         w.out.figures.report.held_models.push(item)
     }
     // Compound handhelds share one socket transform and retain material slots.
@@ -76,4 +76,35 @@ fn held_models(s:Stock,mut w:Work,k:u64,c:Cast) {
         w.out.figures.held.insert(item,HeldModel { model:part.model.cast_signed(),offset:be.core.Float4x4.IDENTITY })
         w.out.figures.report.held_models.push(item)
     }
+}
+
+fn light_models(s:Stock,mut w:Work,k:u64,c:Cast) {
+    let .Some(socket) = c.owners.lookup("8699") else { return }
+    if names_of(c).lookup("8699") != .Some("leftHandHeld") { return }
+    let back = c.matrices[socket].inverse()
+    if c.owners.lookup("10603") is .Some(wick) && under(c,wick,socket) { w.out.figures.wick = .Some(back.mul(c.matrices[wick]).transform(be.core.Vec3.ZERO)) }
+    for (item,root) in [(48u64,"8317"),(51u64,"8077")] {
+        let .Some(i) = c.owners.lookup(root) else { continue }
+        if !under(c,i,socket) { continue }
+        let pieces:Vec<(str,be.core.Float4x4)> = []
+        for f in c.scene.filters {
+            let .Some(j) = c.owners.lookup(f.owner.path) else { continue }
+            if j == i || under(c,j,i) { pieces.push((f.owner.path.clone(),back.mul(c.matrices[j]))) }
+        }
+        let model = add_model(s,mut w,k,c,pieces)
+        if model < 0 { continue }
+        w.out.figures.held.insert(item,HeldModel { model,offset:be.core.Float4x4.IDENTITY })
+        w.out.figures.report.held_models.push(item)
+    }
+}
+
+// Locate the working end in socket space while the mesh is still resident.
+fn tool_tip(o:Outdoors,model:i32,offset:be.core.Float4x4) -> be.core.Vec3 {
+    let far = be.core.Vec3.ZERO
+    for i in o.models[model.cast_unsigned().to_u64()].base..o.corners.len()/SHAPE {
+        let k = i*SHAPE
+        let p = offset.transform(be.core.Vec3.new(o.corners[k],o.corners[k+1],o.corners[k+2]))
+        if p.lengthsq() > far.lengthsq() { far = p }
+    }
+    far
 }

@@ -43,6 +43,10 @@ for number in [2330, 2339, 2343, 2369]:
     BINDINGS["sharedassets2.assets", number] = "seat cycle"
 for number in [3277, 3503]:
     BINDINGS[PLAYER, number] = "carry"
+for number, role in {3205: "crossbow aim", 3368: "crossbow reload", 3612: "bow draw",
+                     3649: "bow aim", 3679: "bow release", 3480: "saw empty", 3458: "saw high",
+                     3570: "saw low", 3574: "saw tree", 3579: "lighter ignition", 3374: "flashlight raise"}.items():
+    BINDINGS[PLAYER, number] = "hand " + role
 
 def add_hand_actions():
     source = (ROOT / "runtime/figures/strike.blood").read_text()

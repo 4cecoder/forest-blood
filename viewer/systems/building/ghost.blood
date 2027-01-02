@@ -14,7 +14,7 @@ struct Blaze { at:be.core.Vec3, wide:f32, tall:f32, seed:f32 }
 struct GhostCard { food:Shade, food_place:i32, food_shape:i32, meals:Vec<Portion> = [], shade:Shade, tint:i32, glow:i32, fire:Shade, spot:i32, size:i32, fire_glow:i32,
     /// The world as it was before the ghosts and flames, so that flames can flicker without drawing it again.
     kept:u32, kept_size:[u64;2] = [0;2], sight:Option<Sight> = .None, frame:[f32;80] = [0.0;80], again:bool = false,
-    pieces:Vec<Spook> = [], flames:Vec<Blaze> = [] }
+    pieces:Vec<Spook> = [], carried:Vec<Blaze> = [], flames:Vec<Blaze> = [] }
 
 // The tints of the original's "GhostClear" and "GhostBlocked" materials, in linear light, and their strength.
 const TINT_CLEAR:[f32;4] = [0.504,0.56,0.62,0.0784]
@@ -53,7 +53,7 @@ fn make_ghost_card(mut made:Made) -> Option<GhostCard> needs { Gl,std.sys.Stdio 
 /// Remember the picture of the world while a fire burns. Called before the ghosts are drawn.
 fn keep_world(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
     c.ghosts.again = false
-    if c.ghosts.flames.is_empty() { c.ghosts.sight = .None; return }
+    if c.ghosts.flames.is_empty() && c.ghosts.carried.is_empty() { c.ghosts.sight = .None; return }
     let (w,h) = (c.w.to_u32().cast_signed(),c.h.to_u32().cast_signed())
     if c.ghosts.kept_size != [c.w,c.h] {
         Gl.unit(0x84c0)
@@ -92,7 +92,7 @@ fn flicker_world(mut c:Card,seconds:f32,mut t:be.raster.Target) needs { Gl } {
 fn show_unreal(mut c:Card,s:Sight,frame:[f32;80]) needs { Gl } {
     let seen:Vec<Spook> = []
     for p in c.ghosts.pieces { if in_sight(s,p.at.transform(be.core.Vec3.ZERO),c.out.models[p.model].reach*widest(p.at)) { seen.push(p) } }
-    if seen.is_empty() && c.ghosts.flames.is_empty() { return }
+    if seen.is_empty() && c.ghosts.flames.is_empty() && c.ghosts.carried.is_empty() { return }
     // White on the finished picture: the film's curve takes this to nearly full.
     let white = 0.35/be.core.max(c.open,0.0001)
     Gl.depth_write(0)
