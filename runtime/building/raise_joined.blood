@@ -1,0 +1,146 @@
+namespace forest.host
+
+// Gardens, docks, bridges, braces of spiked walls and holes: their rules' pieces as models, and what is solid of them.
+
+// A bed's points are its four corners. Its earth shows when it's finished.
+fn raise_bed(p:Plan,ring:Vec<be.core.Vec3>) -> Raised {
+    if ring.len() != 4 { return raised_drawn(ring,1.0,0,[],[]) }
+    let logs = forest.rules.bed_logs(ring,p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    let blocks:Vec<Block> = []
+    for t in logs { pieces.append_move(moved_by(t.at,p.log)); blocks.push(log_block(t,p.log_size,HALF_LOG_OVER)) }
+    let (wide,long) = (ring[1].sub(ring[0]),ring[2].sub(ring[1]))
+    // The model is as big as the smallest bed's earth.
+    let size = be.core.Vec3.new(wide.length()*forest.rules.BED_EARTH,p.deck_size.y,long.length()*forest.rules.BED_EARTH)
+    let frame = bed_frame(ring)
+    let out = raised_drawn(ring,1.0,logs.len(),pieces,blocks)
+    if p.deck_size.x > 0.0 && p.deck_size.z > 0.0 { out.built.append_move(moved_by(frame.mul(be.core.Float4x4.scaling(be.core.Vec3.new(size.x/p.deck_size.x,1.0,size.z/p.deck_size.z))),p.deck)) }
+    out.blocks.push(box_block(frame.mul(be.core.Float4x4.translate(be.core.Vec3.new(0.0,BED_EARTH_UP,0.0))),size))
+    out
+}
+// The earth's middle is this high over the bed's corners, in the prefab.
+const BED_EARTH_UP:f32 = 0.25
+
+// The bed's middle, and its own three directions.
+fn bed_frame(ring:Vec<be.core.Vec3>) -> be.core.Float4x4 {
+    let (wide,long) = (ring[1].sub(ring[0]),ring[2].sub(ring[1]))
+    let z = long.scale(1.0/be.core.max(long.length(),0.000001))
+    let side = wide.scale(1.0/be.core.max(wide.length(),0.000001))
+    // A bed grown to the left goes round the other way.
+    let x = if z.cross(side).y < 0.0 { side.scale(-1.0) } else { side }
+    let y = z.cross(x)
+    let at = ring[0].add(ring[2]).scale(0.5)
+    be.core.Float4x4 { c0:be.core.Float4 { x:x.x,y:x.y,z:x.z,w:0.0 },c1:be.core.Float4 { x:y.x,y:y.y,z:y.z,w:0.0 },c2:be.core.Float4 { x:z.x,y:z.y,z:z.z,w:0.0 },c3:be.core.Float4 { x:at.x,y:at.y,z:at.z,w:1.0 } }
+}
+
+// What a dock's stilts stand on: never the water itself.
+fn dock_bottom(o:Outdoors,s:Session,p:be.core.Vec3) -> f32 {
+    let f = floor_under(o,s,p)
+    if f.wet { ground_height(o.land,p.x,p.z) ?? f.y } else { f.y }
+}
+
+fn raise_dock(p:Plan,points:Vec<be.core.Vec3>,o:Outdoors,s:Session) -> Raised {
+    let d = forest.rules.dock_pieces(points,p.log_size)
+    // The steps are brought before the stilts, and both from the far end back.
+    let pieces:Vec<PlanPiece> = []
+    for k in 0..d.steps.len() { pieces.append_move(moved_by(d.steps[d.steps.len()-1-k],p.log)) }
+    for k in 0..d.stilts.len() {
+        let t = d.stilts[d.stilts.len()-1-k]
+        pieces.append_move(moved_by(forest.rules.stilt_at(t,dock_bottom(o,s,be.core.Vec3.new(t.over.x,t.over.y-STILT_LOOK,t.over.z))),p.deck))
+    }
+    raised_drawn(points,1.0,forest.rules.dock_logs(d),pieces,[box_block(b.0,b.1) for b in d.solids])
+}
+// `floor_under` looks from a little over a place: this far down it doesn't meet the dock's own steps.
+const STILT_LOOK:f32 = 3.5
+
+fn raise_bridge(p:Plan,ends:Vec<be.core.Vec3>) -> Raised {
+    if ends.len() != 2 { return raised_drawn(ends,1.0,0,[],[]) }
+    let logs = forest.rules.bridge_logs(ends[0],ends[1],p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    for m in logs { pieces.append_move(moved_by(m,p.log)) }
+    raised_drawn(ends,1.5,forest.rules.bridge_cost(logs.len()),pieces,[box_block(b.0,b.1) for b in forest.rules.bridge_solids(logs,ends[1].sub(ends[0]).length(),p.log_size)])
+}
+
+// A brace's points are the wall's two ends, and a place on its side of the wall.
+fn raise_brace(p:Plan,points:Vec<be.core.Vec3>) -> Raised {
+    if points.len() != 3 { return raised_drawn(points,1.0,0,[],[]) }
+    let spots = forest.rules.brace_places(points[0],points[1],points[2],p.log_size)
+    let pieces:Vec<PlanPiece> = []
+    for m in spots { pieces.append_move(moved_by(m,p.log)) }
+    let sticks = pieces.len()
+    for m in spots { pieces.append_move(moved_by(m,p.deck)) }
+    let (at,size) = forest.rules.brace_solid(points[0],points[1],points[2])
+    let out = raised_drawn(points,2.0,0,pieces,[box_block(at,size)])
+    out.needs = [PlanNeed { item:forest.rules.fence_item(.Sticks),amount:spots.len()*forest.rules.BRACE_STICKS,count:0,pieces:Vec.from_fn(sticks,|i| i) },
+        PlanNeed { item:forest.rules.fence_item(.Rocks),amount:spots.len()*forest.rules.BRACE_ROCKS,count:0,pieces:Vec.from_fn(out.ghost.len()-sticks,|i| sticks+i) }]
+    out
+}
+
+// A hole shows as the floor that would go. It never stands: the floor keeps it.
+fn raise_hole(p:Plan,ring:Vec<be.core.Vec3>) -> Raised {
+    if ring.len() != 4 { return raised_drawn(ring,0.5,0,[],[]) }
+    // A floor goes out past its corners; a hole is cut where they are.
+    let over = 0.65*1.025*p.log_size.x
+    let (x,z) = (ring[0].sub(ring[3]),ring[0].sub(ring[1]))
+    let (in_x,in_z) = (x.scale(over/be.core.max(x.length(),0.000001)),z.scale(over/be.core.max(z.length(),0.000001)))
+    let out = raise_floor(p,[ring[0].sub(in_x).sub(in_z),ring[1].sub(in_x).add(in_z),ring[2].add(in_x).add(in_z),ring[3].add(in_x).sub(in_z)],[])
+    out.needs = []
+    out.built = []
+    out.blocks = []
+    out
+}
+
+const PLANK:be.core.Vec3 = be.core.Vec3 { x:1.3163,y:0.6795,z:12.68 }
+const SPAN:be.core.Vec3 = be.core.Vec3 { x:4.438,y:0.68,z:1.3163 }
+const ACROSS:be.core.Vec3 = be.core.Vec3 { x:1.3163,y:0.6795,z:7.2277 }
+const SPIKE:be.core.Vec3 = be.core.Vec3 { x:1.292,y:8.924,z:1.2587 }
+
+test "a bed costs its logs, and its earth fills it whichever way it grew" {
+    let p = drawn_plan(91,PLANK)
+    p.deck_size = be.core.Vec3.new(5.25,0.6,5.25)
+    for to in [be.core.Vec3.new(0.0,0.0,0.0),be.core.Vec3.new(15.0,0.0,-20.0),be.core.Vec3.new(-3.0,0.0,1.0)] {
+        let ring = forest.rules.bed_ring(be.core.Float4x4.translate(be.core.Vec3.new(1.0,9.0,2.0)),.Some(to))
+        let r = raise_bed(p,ring)
+        assert r.needs[0].item == 78 && r.needs[0].amount == r.ghost.len() && r.built.len() == r.ghost.len()+1 && r.blocks.len() == r.ghost.len()+1
+        let earth = r.built[r.built.len()-1].at
+        assert earth.determinant() > 0.0 && away_from(r,ring[0].add(ring[2]).scale(0.5)) == 0.0
+        let corner = earth.transform(be.core.Vec3.new(2.5,0.0,2.5))
+        let near = false
+        for c in ring { near = near || c.sub(corner).length() < 0.01 }
+        assert near
+    }
+}
+
+test "a dock, a bridge and a brace cost what they're made of" {
+    let (s,o) = (gallery_fixture(),no_outdoors())
+    o.land = Land { side:3,cell:1000.0,tall:0.0,origin:be.core.Vec3.new(-1000.0,35.0,-1000.0),heights:[0,0,0,0,0,0,0,0,0],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let d = raise_dock(drawn_plan(84,ACROSS),[be.core.Vec3.new(0.0,43.5,0.0),be.core.Vec3.new(0.0,43.5,13.0)],o,s)
+    assert d.ghost.len() == 18 && d.needs[0].amount == 13 && d.blocks.len() == 1 && d.ghost[0].at.c3.z > d.ghost[9].at.c3.z
+    // Its stilts go down to the bottom, through the water.
+    assert be.core.abs(d.ghost[17].at.transform(be.core.Vec3.new(0.0,-4.5,0.0)).y-35.0) < 0.001
+    let b = raise_bridge(drawn_plan(162,SPAN),[be.core.Vec3.new(0.0,9.0,0.0),be.core.Vec3.new(12.0,9.0,0.0)])
+    assert b.needs[0].item == 78 && b.needs[0].amount == 1+b.ghost.len()/2 && b.blocks.len() == 2
+    let w = raise_brace(drawn_plan(281,SPIKE),[be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,6.3),be.core.Vec3.new(2.0,0.0,3.0)])
+    assert w.needs.len() == 2 && w.needs[0].item == 57 && w.needs[0].amount == 10 && w.needs[1].item == 53 && w.needs[1].amount == 15 && w.blocks.len() == 1
+    // Rocks come after the sticks.
+    let some = pieces_standing(w,[10,0])
+    assert some[4] && !some[5]
+    let h = raise_hole(drawn_plan(87,PLANK),forest.rules.hole_ring(forest.rules.Hole { x:0.0,z:0.0,turn:0.0 },3.0))
+    assert !h.ghost.is_empty() && h.needs.is_empty() && h.blocks.is_empty()
+    assert raise_bridge(drawn_plan(162,SPAN),[]).ghost.is_empty() && raise_brace(drawn_plan(281,SPIKE),[]).ghost.is_empty() && raise_bed(drawn_plan(91,PLANK),[]).ghost.is_empty()
+}
+
+test "a floor comes back from a save with its holes, and one from before has none" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,14.0),be.core.Vec3.new(14.0,0.0,14.0),be.core.Vec3.new(14.0,0.0,0.0)]
+    let l = drawn_lot(82,ring)
+    l.done = true
+    l.holes = [forest.rules.Hole { x:7.0,z:7.0,turn:30.0 }]
+    let .Some(back) = lots_from(std.json.encode(LotFile { version:1,lots:[l.clone()] })) else { assert false; return }
+    assert back[0] == l
+    let p = drawn_plan(82,PLANK)
+    assert raise_floor(p,ring,back[0].holes).blocks.len() > raise_floor(p,ring,[]).blocks.len()
+    let .Some(old) = lots_from("{\"version\":1,\"lots\":[{\"kind\":82,\"ends\":[0,0,0,0,0,9,9,0,9],\"given\":[3]}]}") else { assert false; return }
+    assert old[0].holes.is_empty() && old[0].given[0] == 3
+    l.holes = Vec.filled<forest.rules.Hole>(21,l.holes[0])
+    assert lots_from(std.json.encode(LotFile { version:1,lots:[l] })).is_none()
+}

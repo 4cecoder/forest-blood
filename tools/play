@@ -4,6 +4,8 @@
   tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
   tools/play smoke              play the standard scenarios side by side and check them
   tools/play parity [SYSTEM]    compare format, physics or world facts with the installation, without a window
+  tools/play plans              every plan of the survival book: its ingredients against the installation's, placed, filled, saved and
+                                loaded, or on the list of missing ones. Without the game it passes over
   tools/play check              types, lint, unit tests and the build, side by side
   tools/play leaks [--double] [NAME...]   repeat actions and fail on excess CPU or GPU memory growth
   tools/play all                check, then smoke
@@ -30,6 +32,9 @@ Steps for run, in order:
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
+  stand:X:Z:YAW      begin a new game at that place on the map, looking that way (FOREST_STAND), wherever in the steps it stands
+  built:KIND:X:Z,..  finished buildings in a new game (FOREST_BUILT), wherever in the steps it stands
+  plan:KIND    take that plan from the survival book
   idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
   site:N       wake at crash site N (FOREST_SITE), wherever in the steps it stands; else any of them
   intro        play a new game's opening (else FOREST_SKIP_INTRO leaves it out), wherever in the steps it stands
@@ -242,6 +247,9 @@ class Game:
             self.env["FOREST_GIVE"] = o["give"]
         if o.get("site"):
             self.env["FOREST_SITE"] = o["site"]
+        for wish in ("stand", "built"):
+            if o.get(wish):
+                self.env["FOREST_" + wish.upper()] = o[wish]
         if not o.get("intro"):
             self.env["FOREST_SKIP_INTRO"] = "1"
         # The hidden screen has no graphics card, so the world is drawn on the desktop's, in a window that is never shown.
@@ -394,6 +402,8 @@ class Game:
                 self.x("mousemove_relative", "--", *rest.split(","))
                 time.sleep(0.05)
             self.settle(was)
+        elif verb == "plan":
+            self.take_plan(int(rest))
         elif verb == "goto":
             self.walk_to(int(rest))
         elif verb == "face":
@@ -452,6 +462,34 @@ class Game:
             found = re.search(rf"<pid>{self.game.pid}</pid>.*?<used_memory>(\d+) MiB", said, re.S)
             card = int(found.group(1)) if found else None
         return {"own": own, "card": card}
+
+    def take_plan(self, kind):
+        """Open the book, go through its chapters until a page has the plan, and click on it."""
+        self.x("key", "b")
+        self.step('until:"BOOK"')
+        seen, chapters = {}, []
+        for _ in range(200):
+            page = self.trace["selected"]
+            spot = next((p for p in self.trace["plans"] if p[0] == kind), None)
+            if spot:
+                self.step(f"click:{spot[1]},{spot[2]}")
+                return self.step("until:world")
+            if page == "Index" and not seen:
+                chapters = self.trace["chapters"]
+            if page == "Index":
+                if not chapters:
+                    break
+                _, x, y = chapters.pop(0)
+                turn = ("mousemove", "--window", self.window, str(x), str(y), "click", "1")
+            else:
+                turn = ("key", "Right")
+            seen[page] = [p[0] for p in self.trace["plans"]]
+            self.x(*turn)
+            end = time.time() + 5
+            while self.trace["selected"] == page:
+                assert time.time() < end, f"the page {page} doesn't turn"
+                time.sleep(0.01)
+        raise AssertionError(f"no page of the book has plan {kind}: {seen}")
 
     def spot_of(self, item, group):
         """Whether it is in reach, and the nearest of it with its place, as the trace has it."""
@@ -545,7 +583,9 @@ def play(steps, o):
     out = {"ok": True, "steps": []}
     given = ",".join(s[5:] for s in steps if s.startswith("give:"))
     site = next((s[5:] for s in steps if s.startswith("site:")), "")
-    o, steps = dict(o, give=given, site=site, intro="intro" in steps), [s for s in steps if not s.startswith(("give:", "site:")) and s != "intro"]
+    stand = next((s[6:] for s in steps if s.startswith("stand:")), "")
+    built = ",".join(s[6:] for s in steps if s.startswith("built:"))
+    o, steps = dict(o, give=given, site=site, stand=stand, built=built, intro="intro" in steps), [s for s in steps if not s.startswith(("give:", "site:", "stand:", "built:")) and s != "intro"]
     place = seat()
     try:
         g = Game(o)
@@ -638,6 +678,23 @@ SMOKE = {
                  "look:900,0", "wait:0.4", "b", "wait:0.8", "click:406,54", "wait:0.6", "click:570,265", "until:\"kind\": 60", "e", "until:\"stands\": 2", "until:plan 60", "e", "hold:c:0.9", "until:\"stands\": 1",
                  "look:0,-100", "c", "until:SLOT 2", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 2",
                  "wait:0.5", "Return", "until:\"lit\": 1", "expect:\"stands\": 1", 'expect:"meals": 1', "shot:loaded"],
+    # The plans with rules of their own, on level open ground: a brace against a spiked wall (half filled: that is all the rocks one
+    # can carry), a garden, a hole cut in a floor, a rock path and a bridge between two buildings; all there after loading.
+    "plans": ["give:78:40,57:10,53:15", "stand:1188:-756:0", "built:280:1185:-752.5,82:1182:-776,200:1199:-756,200:1182:-756,190:1176:-744"] + NEW + ["wait:1", "look:0,9", "plan:281",
+                 'until:"kind": 281', "wait:0.3", 'expect:"clear": true', "e", 'until:"placing": null', "until:plan 281", *["e"] * 15, 'until:"given": 15', "shot:bracedone", "look:111,9", "wait:0.8",
+                 "plan:91", 'until:"kind": 91', "wait:0.5", 'expect:"clear": true', "click", "wait:0.3", "e", 'until:"placing": null', "until:plan 91", *["e"] * 8, 'until:"done": 6', "shot:beddone",
+                 "look:111,-26", "wait:1.2", "plan:87", 'until:"kind": 87', "wait:0.4", 'expect:"clear": true', "e", 'until:"holes": 1', "plan:350", 'until:"kind": 350', "wait:0.4", "click",
+                 'until:"points": 1', "look:55,0", "wait:1", 'expect:"clear": true', "e", 'until:"placing": null', "look:-147,24", "wait:1", "plan:162", 'until:"kind": 162', "wait:0.4",
+                 'expect:"clear": true', "click", 'until:"points": 1', "look:180,0", "wait:1.2", 'expect:"clear": true', "click", 'until:"placing": null', "until:plan 162", *["e"] * 12,
+                 'until:"done": 7', "shot:bridgedone", "look:79,-15", "wait:1", "hold:w:2", 'until:"shelter": true', "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape",
+                 "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", "wait:1",
+                 'expect:"stands": 9', 'expect:"done": 7', 'expect:"given": 26', 'expect:"holes": 1', "shot:loaded"],
+    # A dock with three points off a shore, filled, and there after loading.
+    "dock": ["give:78:20", "stand:-1380:1308:270", "built:190:-1380:1316"] + NEW + ["wait:1", "plan:84", 'until:"kind": 84', "wait:0.4", 'expect:"clear": true', "click", 'until:"points": 1',
+                 "hold:w:1.2", "wait:0.4", 'expect:"clear": true', "click", 'until:"points": 2', "look:49,0", "wait:0.8", "e", 'until:"placing": null', "until:plan 84", *["e"] * 18, 'until:"done": 2',
+                 "shot:filled", "look:117,0", "wait:1", "hold:w:1.6", 'until:"shelter": true', "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up",
+                 "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", "wait:1", 'expect:"stands": 2', 'expect:"done": 2',
+                 "shot:loaded"],
     # The opening in full, with the book left until its key shows; then skipped in its first seconds.
     "intro": ["intro"] + NEW + ["expect:\"act\": \"seat\"", "wait:6", "shot:seat", "look:200,120", "until:\"offered\": true", "shot:table", "e", "until:\"act\": \"book\"", "look:-190,-112", "wait:9", "shot:reading",
               "until:\"act\": \"fall\"", "wait:3", "shot:front-torn", "wait:6", "shot:falling", "wait:6", "until:\"down\": true", "wait:1.5", "shot:sliding", "until:\"act\": \"taken\"", "wait:5", "shot:floor", "wait:5", "shot:carried-off",
@@ -758,15 +815,16 @@ def check(_):
 
     jobs["budgets"] = [sys.executable, HOME + "/tests/smoke_budgets.py"]
     jobs["parity"] = [sys.executable, HOME + "/tests/parity_command.py"]
+    jobs["plans"] = [sys.executable, HOME + "/tests/plans_command.py"]
 
     def one(item):
         name, args = item
         began = time.time()
-        command = args if name in ("parity", "budgets") else [HOME + "/tools/inspector.sh", *args]
+        command = args if name in ("parity", "budgets", "plans") else [HOME + "/tools/inspector.sh", *args]
         r = subprocess.run(["nice", "-n", "5", *command], env=env, capture_output=True, text=True)
         text = (r.stdout + r.stderr).splitlines()
         wrong = [l[:300] for l in text if re.search(r"rejected|^error|^fail| error | warning lint|refused=[1-9]", l)][:20]
-        if name in ("parity", "budgets") and r.returncode:
+        if name in ("parity", "budgets", "plans") and r.returncode:
             wrong = text[-20:]
         last = next((l for l in reversed(text) if l.strip()), "")
         ok = r.returncode == 0 and not (name == "lint" and wrong)
@@ -805,7 +863,7 @@ def main():
         print(__doc__)
         return 0
     verb, rest = args[0], args[1:]
-    o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + ("/unity" if verb == "parity" else "/forest-view"), "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
+    o = {"level": 0, "out": os.path.join(tempfile.gettempdir(), f"forest-play-{os.getuid()}"), "binary": HOME + ("/unity" if verb in ("parity", "plans") else "/forest-view"), "install": STEAM, "saves": "", "size": "", "gl": "card", "image": "", "host": HOME + "/forest-live"}
     while rest and rest[0].startswith("--"):
         if verb == "leaks" and rest[0] == "--double":
             o["double"] = True
@@ -840,6 +898,9 @@ def main():
     elif verb == "parity":
         from parity import parity
         r = parity(o["binary"], o["install"], rest)
+    elif verb == "plans":
+        from plans import plans
+        r = plans(o["binary"], o["install"])
     elif verb == "check":
         r = check(o)
     elif verb == "all":

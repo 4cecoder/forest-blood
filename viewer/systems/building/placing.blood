@@ -11,7 +11,9 @@ struct Placing {
     /// The plan of the book that this one came from, where that may become either of two.
     swap:u64 = 0,
     /// A floor or a roof: what it goes on, whether it takes all of that, and a roof's height once its ring is drawn.
-    top:Option<Top> = .None, fills:bool = true, tall:Option<f32> = .None
+    top:Option<Top> = .None, fills:bool = true, tall:Option<f32> = .None,
+    /// A garden's place once it's kept, and the points that the ghosts in joining.blood show.
+    frame:Option<be.core.Float4x4> = .None, shown:Vec<be.core.Vec3> = []
 }
 
 const DEGREES:f32 = 57.29577951
@@ -36,7 +38,7 @@ fn step_placing(mut ui:Ui,mut g:Game,dt:f32) -> bool {
     let click = g.hands.struck
     g.hands.struck = false
     let free = ui.cards[0].out.plans.all[k].free
-    let over = if free { if goes_on_top(p.kind) { step_over(mut ui,mut g,mut p,k,click) } else { step_points(mut ui,mut g,mut p,k,click) } } else { step_whole(mut ui,mut g,mut p,k,click) }
+    let over = if joins_up(p.kind) { step_joining(mut ui,mut g,mut p,k,click) } else if free { if goes_on_top(p.kind) { step_over(mut ui,mut g,mut p,k,click) } else { step_points(mut ui,mut g,mut p,k,click) } } else { step_whole(mut ui,mut g,mut p,k,click) }
     if !over { g.building.placing = .Some(p) } else { play_cue(mut ui,.PlacePlan) }
     show_ghosts(mut ui,g)
     true
@@ -57,6 +59,17 @@ fn aim(ui:Ui,g:Game,away:u64) -> (be.core.Vec3,f32) {
 
 fn step_whole(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
     if forest.rules.mount_of(p.kind) is .Some(m) { return step_mount(mut ui,mut g,mut p,m,click) }
+    stand_whole(ui,g,mut p,k)
+    if !p.clear || !(take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE)) || click) { return false }
+    add_stead(mut ui,mut g,forest.host.whole_lot(p.kind,p.at,p.up,p.yaw))
+    true
+}
+
+// The box's foot is a twentieth of its half height over the ground: Create puts its middle 1.05 half heights up.
+fn lift_of(plan:forest.host.Plan) -> f32 { 0.05*0.5*(plan.high.y-plan.low.y)-plan.low.y }
+
+// Where the ghost of a plan that is put down whole stands now, and whether it may.
+fn stand_whole(ui:Ui,g:Game,mut p:Placing,k:u64) {
     let plan = ui.cards[0].out.plans.all[k]
     let (at,look) = aim(ui,g,plan.away)
     p.yaw = g.session.eye.yaw*DEGREES+p.turn
@@ -76,16 +89,12 @@ fn step_whole(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
     ground.land = under.land
     let foot = forest.rules.settle(under.y,corners,wet,look,ground)
     let m = forest.rules.stand_at(be.core.Vec3.new(at.x,foot.y,at.z),foot.up,p.yaw)
-    // The box's foot is a twentieth of its half height over the ground: Create puts its middle 1.05 half heights up.
     let middle = plan.low.add(plan.high).scale(0.5)
-    p.at = m.transform(be.core.Vec3.new(-middle.x,0.05*half.y-plan.low.y,-middle.z))
+    p.at = m.transform(be.core.Vec3.new(-middle.x,lift_of(plan),-middle.z))
     p.up = foot.up
     // Its lowest part may touch what it stands on.
     let low = be.core.Vec3.new(plan.low.x,plan.low.y+be.core.min(0.5,half.y*0.5),plan.low.z)
     p.clear = foot.clear && (plan.anywhere || !forest.host.box_blocked(g.session,forest.rules.stand_at(p.at,p.up,p.yaw),low,plan.high))
-    if !p.clear || !(take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE)) || click) { return false }
-    add_stead(mut ui,mut g,forest.host.whole_lot(p.kind,p.at,p.up,p.yaw))
-    true
 }
 
 /// Which of its two a plan of the book is here.

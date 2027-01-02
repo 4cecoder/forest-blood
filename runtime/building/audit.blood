@@ -1,0 +1,204 @@
+namespace forest.host
+
+// Goes through every plan of the installation with no window: what each asks for, and whether it can be put down, filled
+// piece by piece, saved and read back the same. `tools/play plans` compares this with the installation's own bytes.
+
+/// An item and how many of it.
+@derive(Copy, Eq, std.Json)
+pub struct Ask { pub item:u64, pub amount:u64 }
+
+/// Where a script lies in an installed file, so that somebody else can read it.
+@derive(std.Json)
+pub struct ScriptSpot { pub name:str, pub file:str, pub at:u64, pub size:u64 }
+
+@derive(std.Json)
+pub struct PlanAudit {
+    pub kind:u64, pub ready:bool, pub drawn:bool,
+    /// What the engine read from the plan's script, and what a sample of it takes where it was put down for this.
+    pub asks:Vec<Ask>, pub takes:Vec<Ask>,
+    pub ghost:u64, pub built:u64, pub solids:u64, pub hooks:u64, pub log:Vec<f32>, pub deck:Vec<f32>,
+    pub scripts:Vec<ScriptSpot>,
+    /// What went wrong, if anything did.
+    pub trouble:str
+}
+
+@derive(std.Json)
+pub struct BuildingAudit { pub blueprints:ScriptSpot, pub book:Vec<u64>, pub swaps:Vec<Vec<u64>>, pub plans:Vec<PlanAudit> }
+
+pub fn audit_plans(data:str) -> BuildingAudit needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed,std.sys.IoError } {
+    let s = open_stock(data)?
+    let (o,_,_) = furnish(data,s,false)?
+    let names = script_names(s)?
+    let index = forest.unity.components(s.crates[0].bytes)?
+    let .Some(list) = find_list(s,names,index) else { fail std.Malformed { at:0 } }
+    let session = walk_session(data,mut o)?
+    let out = BuildingAudit { blueprints:script_spot(s,0,CONSTRUCTIONS,list),book:book_kinds(data)?,swaps:[],plans:[] }
+    for k in out.book { if forest.rules.swap_of(k) is .Some(w) { out.swaps.push([k,w.0,w.1]) } }
+    let scripts = ghost_scripts(s,names,forest.unity.blueprints(s.crates[0].bytes,s.crates[0].dir.entries[list])?)?
+    let at = o.sites[0].at.transform(be.core.Vec3.ZERO)
+    at.y = ground_height(o.land,at.x,at.z) ?? at.y
+    for p in o.plans.all {
+        let a = PlanAudit { kind:p.kind,ready:plan_ready(o.plans,p.kind),drawn:p.free,asks:[Ask { item:n.item,amount:n.amount } for n in p.needs],takes:[],
+            ghost:0,built:0,solids:0,hooks:p.hooks.len(),log:[p.log_size.x,p.log_size.y,p.log_size.z],deck:[p.deck_size.x,p.deck_size.y,p.deck_size.z],scripts:scripts.lookup(p.kind) ?? [],trouble:"" }
+        // One that turns into either of two is tried as those.
+        if a.ready && forest.rules.swap_of(p.kind).is_none() { a.trouble = try_plan(mut a,p,sample_lot(p,at),o,session) }
+        out.plans.push(a)
+    }
+    out
+}
+
+fn script_spot(s:Stock,k:u64,name:str,entry:u64) -> ScriptSpot {
+    let e = s.crates[k].dir.entries[entry]
+    ScriptSpot { name:name.clone(),file:s.crates[k].name.clone(),at:e.offset,size:e.size }
+}
+
+fn book_kinds(data:str) -> Vec<u64> needs { std.sys.Fs } fails { std.Malformed } {
+    let .Some(b) = open_book(data) else { fail std.Malformed { at:0 } }
+    let out:Vec<u64> = []
+    for t in b.taps { if t.touch is .Build { kind } && !out.contains(kind) { out.push(kind) } }
+    out.sort()
+    out
+}
+
+// The scripts of each plan's ghost that say what it takes and how it's drawn.
+fn ghost_scripts(s:Stock,names:Map<str,str>,all:Vec<forest.unity.Blueprint>) -> Map<u64,Vec<ScriptSpot>> needs { std.tasks.Tasks } fails { std.Malformed } {
+    let out = Map.new<u64,Vec<ScriptSpot>>()
+    for k in 1..s.crates.len() {
+        let .Ok(c) = (try cast(s.crates[k].bytes)) else { continue }
+        let by = Map.new<str,Vec<ScriptSpot>>()
+        for one in forest.unity.components(s.crates[k].bytes)?.components {
+            let .Some(file) = follow(s,k,one.script) else { continue }
+            let name = names.lookup("$file/${one.script.path}") ?? ""
+            if name != "Craft_Structure" && name != "WallDefensiveChunkReinforcement" && !name.contains("Architect") { continue }
+            let .Some(at) = s.crates[k].at.lookup(one.id) else { continue }
+            let list = by.lookup(one.owner.path) ?? []
+            list.push(script_spot(s,k,name,at))
+            by.insert(one.owner.path.clone(),list)
+        }
+        for b in all {
+            if follow(s,0,b.ghost) != .Some(k) { continue }
+            let .Some(t) = tree_of(c,b.ghost.path) else { continue }
+            let found:Vec<ScriptSpot> = []
+            for i in t.all { found.append_move(by.lookup(c.scene.transforms[i].owner.path) ?? []) }
+            out.insert(b.kind,found)
+        }
+    }
+    out
+}
+
+/// One of a plan, on level ground or wherever else it belongs, large enough to have every sort of piece.
+pub fn sample_lot(p:Plan,at:be.core.Vec3) -> Lot {
+    let .Some(shape) = forest.rules.shape_of(p.kind) else { return whole_lot(p.kind,at,be.core.Vec3.new(0.0,1.0,0.0),30.0) }
+    let ring:Vec<be.core.Vec3> = [at.add(be.core.Vec3.new(0.0,6.0,0.0)),at.add(be.core.Vec3.new(0.0,6.0,14.0)),at.add(be.core.Vec3.new(12.0,6.0,14.0)),at.add(be.core.Vec3.new(12.0,6.0,0.0))]
+    match shape {
+        .Fence { f } => drawn_lot(p.kind,[at,at.add(be.core.Vec3.new(forest.rules.longest(f,p.log_size)*0.9,0.5,0.0))]),
+        .Foundation | .Floor => drawn_lot(p.kind,ring),
+        .Roof => drawn_lot(p.kind,roof_points(ring,4.0)),
+        .Stairs => drawn_lot(p.kind,[at,ring[1]]),
+        .Garden => drawn_lot(p.kind,forest.rules.bed_ring(be.core.Float4x4.translate(at),.Some(be.core.Vec3.new(-9.0,0.0,20.0)))),
+        .Dock => drawn_lot(p.kind,[ring[0],ring[1],ring[1].add(be.core.Vec3.new(5.0,0.0,12.0))]),
+        .Bridge => drawn_lot(p.kind,[ring[0],ring[2].add(be.core.Vec3.new(0.0,1.5,0.0))]),
+        .Brace => drawn_lot(p.kind,[at,at.add(be.core.Vec3.new(6.3,0.0,0.0)),at.add(be.core.Vec3.new(3.0,0.0,1.0))]),
+        .Hole => drawn_lot(p.kind,forest.rules.hole_ring(forest.rules.Hole { x:at.x,z:at.z,turn:20.0 },at.y))
+    }
+}
+
+// Put it down, bring it everything, and keep it half full and finished.
+fn try_plan(mut a:PlanAudit,p:Plan,l:Lot,o:Outdoors,s:Session) -> str {
+    let up = raise_lot(p,l,o,s)
+    a.takes = [Ask { item:n.item,amount:n.amount } for n in up.needs]
+    a.ghost = up.ghost.len()
+    a.built = up.built.len()
+    a.solids = up.blocks.len()
+    if up.ghost.is_empty() { return "nothing to show where it's placed" }
+    if forest.rules.shape_of(p.kind) == .Some(.Hole) { return try_hole(l,o,s) }
+    if up.needs.is_empty() { return "takes nothing" }
+    if up.built.is_empty() && p.unlit.is_empty() && p.lit.is_empty() { return "nothing to show when it's finished" }
+    let needed = raised_counts(up)
+    let all = sum_of(needed)
+    for n in needed { if n == 0 { return "takes none of an ingredient" } }
+    let given = Vec.filled<u64>(needed.len(),0)
+    let stood:u64 = 0
+    for brought in 0..all {
+        let .Some(k) = forest.rules.next_need(given,needed,Vec.filled<bool>(needed.len(),true)) else { return "full after $brought of $all pieces" }
+        given[k] += 1
+        let now = count_true(pieces_standing(up,given))
+        if now < stood { return "a piece goes again at $brought" }
+        stood = now
+        if brought == all/2 && !comes_back(p,l,given,false,up,o,s) { return "isn't the same after loading half full" }
+    }
+    if !forest.rules.all_given(given,needed) { return "isn't finished with all its pieces" }
+    let owned:u64 = 0
+    for n in up.needs { owned += n.pieces.len() }
+    if stood != owned { return "$stood of $owned pieces stand when it's full" }
+    if !comes_back(p,l,given,true,up,o,s) { return "isn't the same after loading" }
+    ""
+}
+
+// The cutter isn't kept itself: a floor with its hole is.
+fn try_hole(l:Lot,o:Outdoors,s:Session) -> str {
+    let .Some(k) = plan_of(o.plans,82) else { return "no floor to cut" }
+    let mid = l.ends[0]-3.0
+    let y = l.ends[1]
+    let z = l.ends[2]
+    let floor = drawn_lot(82,[be.core.Vec3.new(mid-9.0,y,z-9.0),be.core.Vec3.new(mid-9.0,y,z+9.0),be.core.Vec3.new(mid+9.0,y,z+9.0),be.core.Vec3.new(mid+9.0,y,z-9.0)])
+    floor.done = true
+    let whole = raise_lot(o.plans.all[k],floor,o,s)
+    floor.holes = [forest.rules.Hole { x:mid,z,turn:20.0 }]
+    let cut = raise_lot(o.plans.all[k],floor,o,s)
+    if cut.built.len() <= whole.built.len() { return "the floor is whole" }
+    if !comes_back(o.plans.all[k],floor,[],true,cut,o,s) { return "isn't the same after loading" }
+    ""
+}
+
+fn sum_of(all:Vec<u64>) -> u64 { let n:u64 = 0; for x in all { n += x }; n }
+fn count_true(all:Vec<bool>) -> u64 { let n:u64 = 0; for x in all { if x { n += 1 } }; n }
+
+// Whether a plan is the same, piece for piece, after going through a saved file.
+fn comes_back(p:Plan,l:Lot,given:Vec<u64>,done:bool,up:Raised,o:Outdoors,s:Session) -> bool {
+    let kept = l.clone()
+    kept.given = given.clone()
+    kept.done = done
+    let .Some(back) = lots_from(std.json.encode(LotFile { version:LOT_VERSION,lots:[kept.clone()] })) else { return false }
+    if back.len() != 1 || back[0] != kept { return false }
+    let again = raise_lot(p,back[0],o,s)
+    if again.needs.len() != up.needs.len() || again.blocks.len() != up.blocks.len() { return false }
+    for i in 0..up.needs.len() { if again.needs[i].item != up.needs[i].item || again.needs[i].amount != up.needs[i].amount { return false } }
+    for i in 0..up.blocks.len() { if again.blocks[i].at != up.blocks[i].at || again.blocks[i].size != up.blocks[i].size { return false } }
+    same_pieces(again.ghost,up.ghost) && same_pieces(again.built,up.built)
+}
+
+fn same_pieces(a:Vec<PlanPiece>,b:Vec<PlanPiece>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].model != b[i].model || a[i].at != b[i].at { return false } }
+    true
+}
+
+fn audited(p:Plan,l:Lot) -> (PlanAudit,str) {
+    let a = PlanAudit { kind:p.kind,ready:true,drawn:p.free,asks:[],takes:[],ghost:0,built:0,solids:0,hooks:0,log:[],deck:[],scripts:[],trouble:"" }
+    let o = no_outdoors()
+    o.land = Land { side:3,cell:1000.0,tall:0.0,origin:be.core.Vec3.new(-1000.0,50.0,-1000.0),heights:[0,0,0,0,0,0,0,0,0],layers:[-1;8],shares:[-1;2],tint:-1,tiles:1.0 }
+    let trouble = try_plan(mut a,p,l,o,gallery_fixture())
+    (a,trouble)
+}
+
+test "a plan that fills and comes back is well, and its faults are named" {
+    let at = be.core.Vec3.new(3.0,50.0,4.0)
+    for kind in [271u64,280,272,274,350,85,82,81,83,91,84,162,281] {
+        let p = drawn_plan(kind,be.core.Vec3.new(1.3,1.3,7.3))
+        p.deck_size = be.core.Vec3.new(1.3,0.7,12.0)
+        let (a,trouble) = audited(p,sample_lot(p,at))
+        assert trouble == "" && a.ghost > 0 && a.takes[0].amount > 0
+    }
+    let p = drawn_plan(60,be.core.Vec3.splat(1.0))
+    p.free = false
+    p.ghost = p.log.clone()
+    p.built = p.log.clone()
+    assert audited(p,sample_lot(p,at)).1 == "takes nothing"
+    p.needs = [PlanNeed { item:57,amount:0,count:0,pieces:[0] }]
+    assert audited(p,sample_lot(p,at)).1 == "takes none of an ingredient"
+    p.needs[0].amount = 3
+    assert audited(p,sample_lot(p,at)).1 == ""
+    p.built = []
+    assert audited(p,sample_lot(p,at)).1 == "nothing to show when it's finished"
+}

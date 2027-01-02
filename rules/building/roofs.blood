@@ -16,7 +16,10 @@ pub fn roof_most(ring:Vec<be.core.Vec3>,wide:f32) -> f32 {
     be.core.max(rows.to_f32()*wide*0.25,ROOF_LEAST)
 }
 
-pub fn roof_logs(ring:Vec<be.core.Vec3>,tall:f32,log:be.core.Vec3) -> Vec<Timber> {
+pub fn roof_logs(ring:Vec<be.core.Vec3>,tall:f32,log:be.core.Vec3) -> Vec<Timber> { roof_beside(ring,tall,log,[]) }
+
+/// The same, with holes in it.
+pub fn roof_beside(ring:Vec<be.core.Vec3>,tall:f32,log:be.core.Vec3,holes:Vec<Hole>) -> Vec<Timber> {
     let out:Vec<Timber> = []
     let (_,rows) = chord_rows(ring,log.x)
     let (longest,shortest) = (0.0f32,1.0e9f32)
@@ -25,12 +28,13 @@ pub fn roof_logs(ring:Vec<be.core.Vec3>,tall:f32,log:be.core.Vec3) -> Vec<Timber
         let d = b.sub(a).length()
         let part = if longest-shortest < 0.0001 { 0.0 } else { (longest-d)/(longest-shortest) }
         let ridge = a.add(b).scale(0.5).add(be.core.Vec3.new(0.0,(1.0-part*(1.0-shortest/longest))*tall,0.0))
-        for from in [a,b] {
-            let way = ridge.sub(from)
+        for from in [a,b] { for (p,q) in beside_holes(from,a.add(b).scale(0.5),holes) {
+            let up_ = ridge.sub(from)
+            let (foot,way) = (from.add(up_.scale(p)),up_.scale(q-p))
             let n = be.core.max(be.core.ceil(way.length()/(log.z*2.0)),1.0).to_u64()
             let long = way.length()/n.to_f32()/log.z
-            for i in 0..n { out.push(Timber { at:faced(from.add(way.scale(i.to_f32()/n.to_f32())),way,be.core.Vec3.new(1.0,1.0,long)),long }) }
-        }
+            for i in 0..n { out.push(Timber { at:faced(foot.add(way.scale(i.to_f32()/n.to_f32())),way,be.core.Vec3.new(1.0,1.0,long)),long }) }
+        } }
     }
     out
 }
@@ -55,4 +59,20 @@ test "a roof over a triangle is lower where it's narrow" {
     let (low,high) = (1.0e9f32,0.0f32)
     for t in roof_logs(ring,4.0,ROOF_LOG) { let y = t.at.transform(be.core.Vec3.new(0.0,0.0,ROOF_LOG.z)).y; low = be.core.min(low,y); high = be.core.max(high,y) }
     assert be.core.abs(high-4.0) < 0.01 && low < 2.0
+}
+
+fn timber_length(logs:Vec<Timber>) -> f32 { let sum:f32 = 0.0; for t in logs { sum += t.long }; sum }
+
+test "a hole takes the middle out of a floor and of a roof, and leaves the rest as it was" {
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,14.0),be.core.Vec3.new(14.0,0.0,14.0),be.core.Vec3.new(14.0,0.0,0.0)]
+    let h = Hole { x:7.0,z:7.0,turn:0.0 }
+    let plank = be.core.Vec3.new(1.316,0.68,12.68)
+    let (whole,cut) = (floor_rows(ring,0.0,plank),floor_beside(ring,0.0,plank,[h]))
+    // 7.6 metres by 5: three or four rows lose their middle.
+    let gone = timber_length(whole)*12.68-timber_length(cut)*12.68
+    assert gone > 22.0 && gone < 31.0 && cut.len() > whole.len()
+    for t in cut { let m = t.at.transform(be.core.Vec3.new(0.0,0.0,6.34)); assert be.core.abs(m.x-7.0) > 3.7 || be.core.abs(m.z-7.0) > 2.4 }
+    let (up_,open) = (roof_logs(ring,4.0,ROOF_LOG),roof_beside(ring,4.0,ROOF_LOG,[h]))
+    assert timber_length(open)*7.3 < timber_length(up_)*7.3-20.0 && open.len() == up_.len()
+    for t in open { assert t.at.determinant() > 0.0 }
 }

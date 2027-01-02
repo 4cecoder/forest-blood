@@ -31,6 +31,17 @@ pub fn no_outdoors() -> Outdoors {
 
 /// `fresh`: with the flight that a new game opens with.
 pub fn open_outdoors(data:str,fresh:bool) -> Outdoors needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
+    let s = open_stock(data)?
+    // All that placing needed is gone again before the textures come: together they would take the most memory of the game.
+    let (out,wanted,flown) = furnish(data,s,fresh)?
+    out.sheets = read_sheets(data,s,wanted)
+    if !out.flight.is_empty() { out.flight[0].out.sheets = read_sheets(data,s,flown); out.flight[0].words = flight_words(data) }
+    read_ground(mut out)
+    out.solids.barriers = std.tasks.par_map(std.mem.take(mut out.solids.barriers),|b| indexed(b))
+    out
+}
+
+fn open_stock(data:str) -> Stock needs { std.sys.Fs,std.tasks.Tasks } fails { std.Malformed } {
     let s = Stock { crates:[],names:Map.new<str,u64>() }
     scope {
         let jobs:Vec<std.tasks.Task<Option<Crate>,std.tasks.NoError>> = []
@@ -43,13 +54,7 @@ pub fn open_outdoors(data:str,fresh:bool) -> Outdoors needs { std.sys.Fs,std.tas
         }
     }
     if s.crates.len() != LEVEL_FILES.len() { fail std.Malformed { at:0 } }
-    // All that placing needed is gone again before the textures come: together they would take the most memory of the game.
-    let (out,wanted,flown) = furnish(data,s,fresh)?
-    out.sheets = read_sheets(data,s,wanted)
-    if !out.flight.is_empty() { out.flight[0].out.sheets = read_sheets(data,s,flown); out.flight[0].words = flight_words(data) }
-    read_ground(mut out)
-    out.solids.barriers = std.tasks.par_map(std.mem.take(mut out.solids.barriers),|b| indexed(b))
-    out
+    s
 }
 
 fn read_sheets(data:str,s:Stock,wanted:Vec<(u64,str)>) -> Vec<Sheet> needs { std.sys.Fs,std.tasks.Tasks } {

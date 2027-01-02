@@ -5,6 +5,8 @@ What changed for players and contributors, newest first. There are no numbered r
 ## Unreleased
 
 ### Added
+- Garden beds, docks, bridges, rock paths, braces for spiked walls and holes cut in floors and roofs. They are saved and come back.
+- `tools/play plans`: tries every plan of the survival book and compares its ingredients with the installation's. Steps `plan:`, `stand:` and `built:` for playing by script.
 - Floors, roofs, stairs and rock walls, drawn from point to point. They are saved and come back.
 - Small things scattered over the island, the same on every visit. Suitcases give their cloth and stay open after loading.
 - Trees, bushes and saplings can be cut. Trees fall and leave logs to carry, put down and build with; they stay felled after loading.
@@ -13,6 +15,7 @@ What changed for players and contributors, newest first. There are no numbered r
 - Documentation in order: an index, the original's files and how it works, gaps, testing, good habits, Blood, porting, and a roadmap.
 
 ### Changed
+- A bone fence takes eight bones, and platforms, floors and stairs take as many logs as the original's measures say. Half-finished ones from before may ask for a few more or less.
 - Small things are numbered anew. A save from before may show the wrong ones as taken.
 
 ### Known faults

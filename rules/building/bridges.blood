@@ -1,0 +1,107 @@
+namespace forest.rules
+
+// A bridge between two finished buildings: the original's BridgeArchitect. It hangs from the higher hook to the lower one,
+// one half log after the other.
+
+// A log's width on the way is this much more than its box, and each one sinks by this part of the way that is left
+// (_verticalBend).
+const BRIDGE_GAP:f32 = 1.075
+const BRIDGE_BEND:f32 = 0.003
+// The colliders: _maxColliderLength, how wide, and how thick in log widths.
+const BRIDGE_SOLID:f32 = 10.0
+const BRIDGE_WIDE:f32 = 4.5
+const BRIDGE_THICK:f32 = 0.65
+// No bridge has more logs than this: a guard, and no rule of the original's.
+const BRIDGE_MOST:u64 = 2000
+
+// How near to the line of sight a hook is found.
+const HOOK_RADIUS:f32 = CASTER_RADIUS
+/// _castDistanceRatio on the middle placer.
+pub const HOOK_REACH:f32 = 1.2
+
+/// Where each log lies from `a` to `b`. `log` is its box; z is how wide it is along the way.
+pub fn bridge_logs(a:be.core.Vec3,b:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let (at,end) = if a.y <= b.y { (b,a) } else { (a,b) }
+    let wide = log.z*BRIDGE_GAP
+    let out:Vec<be.core.Float4x4> = []
+    while out.len() < BRIDGE_MOST {
+        let way = end.sub(at)
+        let left = way.length()
+        if left <= wide/3.0 { break }
+        let sag = left*BRIDGE_BEND
+        let next = at.add(way.scale(be.core.min((wide-sag)/left,1.0))).sub(up(sag))
+        out.push(faced(at,next.sub(at),be.core.Vec3.splat(1.0)))
+        at = next
+    }
+    out
+}
+
+/// One log makes two of the bridge's, but the first two cost one each: the script's count begins at a whole one.
+pub fn bridge_cost(logs:u64) -> u64 { if logs == 0 { 0 } else { 1+logs/2 } }
+
+/// What is solid: flat boxes from log to log.
+pub fn bridge_solids(logs:Vec<be.core.Float4x4>,long:f32,log:be.core.Vec3) -> Vec<(be.core.Float4x4,be.core.Vec3)> {
+    let out:Vec<(be.core.Float4x4,be.core.Vec3)> = []
+    if logs.is_empty() { return out }
+    let wide = log.z*BRIDGE_GAP
+    let n = be.core.max(be.core.ceil(long/BRIDGE_SOLID),1.0).to_u64()
+    let each = (logs.len()+n-1)/n
+    let from = logs[0].transform(be.core.Vec3.ZERO)
+    for k in 1..n+1 {
+        let to = logs[std.num.min(each*k,logs.len()-1)].transform(be.core.Vec3.ZERO)
+        let way = to.sub(from)
+        if way.length() > 0.001 { out.push((faced(from.add(to).scale(0.5),way,be.core.Vec3.splat(1.0)),be.core.Vec3.new(BRIDGE_WIDE,wide*BRIDGE_THICK,way.length()+(if k == n { wide*0.5 } else { 0.0 })))) }
+        from = to
+    }
+    out
+}
+
+/// Of these places, the first that a look from `eye` along `way` comes near to.
+pub fn hook_seen(hooks:Vec<be.core.Vec3>,eye:be.core.Vec3,way:be.core.Vec3,far:f32) -> Option<u64> {
+    let best:Option<u64> = .None
+    let least = far
+    for i in 0..hooks.len() {
+        let to = hooks[i].sub(eye)
+        let along = to.dot(way)
+        if along <= 0.0 || along >= least || to.sub(way.scale(along)).length() > HOOK_RADIUS { continue }
+        least = along
+        best = .Some(i)
+    }
+    best
+}
+
+const SPAN_LOG:be.core.Vec3 = be.core.Vec3 { x:4.438,y:0.68,z:1.3163 }
+
+test "a bridge hangs from the higher hook to the lower one" {
+    let low = be.core.Vec3.new(0.0,5.0,0.0)
+    let high = be.core.Vec3.new(20.0,8.0,0.0)
+    let b = bridge_logs(low,high,SPAN_LOG)
+    assert b.len() >= 14 && b.len() <= 17 && b[0].transform(be.core.Vec3.ZERO) == high
+    for m in b { assert m.determinant() > 0.0 }
+    // It sags under the straight line, and ends near the other hook.
+    let middle = b[b.len()/2].transform(be.core.Vec3.ZERO)
+    assert middle.y < 5.0+3.0*middle.x/20.0-0.05
+    assert b[b.len()-1].transform(be.core.Vec3.ZERO).sub(low).length() < 1.5
+    assert bridge_logs(high,low,SPAN_LOG).len() == b.len()
+    assert bridge_logs(low,low,SPAN_LOG).is_empty()
+}
+
+test "two logs of a bridge take one of the player's, after the first" {
+    assert bridge_cost(0) == 0 && bridge_cost(1) == 1 && bridge_cost(2) == 2 && bridge_cost(3) == 2 && bridge_cost(4) == 3
+}
+
+test "a bridge can be walked from end to end" {
+    let (a,b) = (be.core.Vec3.new(0.0,5.0,0.0),be.core.Vec3.new(25.0,5.5,3.0))
+    let logs = bridge_logs(a,b,SPAN_LOG)
+    let s = bridge_solids(logs,b.sub(a).length(),SPAN_LOG)
+    assert s.len() == 3
+    let sum:f32 = 0.0
+    for (_,size) in s { sum += size.z }
+    assert sum > 24.0 && sum < 27.0 && bridge_solids([],0.0,SPAN_LOG).is_empty()
+}
+
+test "the nearest hook by the line of sight is the one" {
+    let hooks:Vec<be.core.Vec3> = [be.core.Vec3.new(0.0,0.0,8.0),be.core.Vec3.new(1.0,0.0,5.0),be.core.Vec3.new(0.0,2.0,3.0),be.core.Vec3.new(0.0,0.0,-2.0)]
+    let on = be.core.Vec3.new(0.0,0.0,1.0)
+    assert hook_seen(hooks,be.core.Vec3.ZERO,on,9.5) == .Some(1) && hook_seen(hooks,be.core.Vec3.ZERO,on,4.0).is_none()
+}

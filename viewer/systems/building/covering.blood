@@ -10,8 +10,8 @@ struct Top { ring:Vec<be.core.Vec3>, closed:bool, y:f32 }
 /// Where the player's look meets a building.
 struct Met { stead:u64, at:be.core.Vec3, out:be.core.Vec3 }
 
-// How far off the original finds what to cover: its middle placer and a part more (castDistanceRatio).
-const COVER_REACH:f32 = 14.0
+// How far off the original finds what to cover: see `caster_reach`.
+const COVER_RATIO:f32 = 1.1
 /// On a building's points one of these can be no nearer the last: a floor's _minChunkLength.
 const NEXT_LEAST:f32 = 1.3
 
@@ -42,7 +42,7 @@ fn building_hit(ui:Ui,g:Game,way:be.core.Vec3,far:f32) -> Option<Met> {
 
 /// What the building looked at offers to be covered, if it can carry anything.
 fn looked_top(ui:Ui,g:Game) -> Option<Top> {
-    let .Some(h) = building_hit(ui,g,look_way(g),COVER_REACH) else { return .None }
+    let .Some(h) = building_hit(ui,g,look_way(g),forest.rules.caster_reach(1,COVER_RATIO)) else { return .None }
     top_from(ui,g,h.stead)
 }
 
@@ -99,6 +99,7 @@ fn step_over(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
     let n = p.points.len()
     if back && n > 0 { p.points.truncate(n-1); return false }
     let (at,_) = aim(ui,g,1)
+    if s is .Floor && n > 1 { at = forest.rules.angle_snapped(at,p.points[n-1],p.points[n-2]) }
     let on = forest.rules.on_edge(at,t.ring,t.closed)
     p.at = be.core.Vec3.new(on.x,y,on.z)
     p.closes = n > 2 && flat_way(p.at,p.points[0]).length() < forest.rules.RING_SNAP

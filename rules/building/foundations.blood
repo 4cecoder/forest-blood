@@ -34,8 +34,9 @@ pub fn foundation_stretch(a:be.core.Vec3,b:be.core.Vec3,low:[f32;2],first:bool,l
         let on = a.add(way.scale(0.5)).sub(up(drop))
         out.push(Timber { at:faced(on,way,be.core.Vec3.new(1.0,1.0,share)),long:share })
         if tall > LEANS_FROM*log.z {
+            // It's longer than the beam, but costs the same.
             let slant = std.f32.sqrt(1.0+share*share)
-            out.push(Timber { at:faced(on.sub(up(log.z*0.5)),way.scale(0.5).sub(up(log.z*0.5)),be.core.Vec3.new(1.0,1.0,slant)),long:slant })
+            out.push(Timber { at:faced(on.sub(up(log.z*0.5)),way.scale(0.5).sub(up(log.z*0.5)),be.core.Vec3.new(1.0,1.0,slant)),long:share })
         }
     }
     out
@@ -63,10 +64,14 @@ pub fn logs_making(all:Vec<Timber>,makes:f32) -> u64 {
 
 /// The floor inside a ring of corners (the first isn't repeated): rows of half logs along lines square to the first edge.
 /// `log` is the floor log's box; its model begins at zero and runs along z.
-pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> {
+pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> { floor_beside(ring,y,log,[]) }
+
+/// The same, with holes in it.
+pub fn floor_beside(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3,holes:Vec<Hole>) -> Vec<Timber> {
     let out:Vec<Timber> = []
     let (_,rows) = chord_rows(ring,log.x*1.025)
-    for (a,b) in rows {
+    for (begin,end) in rows { for (p,q) in beside_holes(begin,end,holes) {
+        let (a,b) = (begin.add(end.sub(begin).scale(p)),begin.add(end.sub(begin).scale(q)))
         let way = b.sub(a)
         let n = be.core.max(be.core.ceil(way.length()/(log.z*2.0)),1.0).to_u64()
         let long = way.length()/n.to_f32()/log.z
@@ -74,7 +79,7 @@ pub fn floor_rows(ring:Vec<be.core.Vec3>,y:f32,log:be.core.Vec3) -> Vec<Timber> 
             let at = a.add(way.scale(i.to_f32()/n.to_f32()))
             out.push(Timber { at:faced(be.core.Vec3.new(at.x,y,at.z),way,be.core.Vec3.new(1.0,1.0,long)),long })
         }
-    }
+    } }
     out
 }
 
@@ -136,7 +141,8 @@ test "a stretch has posts down to the ground, a beam, and slanted logs where it'
     assert low.len() == 3 && low[0].long == 1.0 && be.core.abs(low[2].long-2.0) < 0.001
     // The post's top is at the corner and its foot one length below.
     assert be.core.abs(low[0].at.transform(be.core.Vec3.new(0.0,0.0,-2.4425)).y-10.0) < 0.001
-    assert foundation_stretch(a,b,[6.0,9.0],true,false,BEAM).len() == 4
+    let high = foundation_stretch(a,b,[6.0,9.0],true,false,BEAM)
+    assert high.len() == 4 && high[3].long == high[2].long
     assert foundation_stretch(a,b,[6.0,9.0],false,true,BEAM).len() == 2
     // Seven metres down takes two tiers, the lower one without a slant.
     assert foundation_stretch(a,b,[3.0,9.0],true,false,BEAM).len() == 7
