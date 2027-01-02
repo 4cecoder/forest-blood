@@ -16,7 +16,9 @@ pub struct MatFrame { pub light:f32 = 1.0, pub w:u64 = 0, pub h:u64 = 0, pub px:
 @derive(Copy)
 struct Nail { p:be.core.Vec3, n:be.core.Vec3, t:be.core.Vec3, side:f32, u:f32, v:f32 }
 @derive(Copy)
-struct Tile { a:u32, b:u32, c:u32, sheen:u32, view:u32 }
+struct Tile { a:u32, b:u32, c:u32, sheen:u32, view:u32,
+    /// It belongs to the scenery, and to nothing in it that spreads.
+    stands:bool = false }
 // A triangle on the screen: its corners, how near each is, what perspective weighs it by, and its shares.
 @derive(Copy)
 struct Flat { x:[f32;3], y:[f32;3], near:[f32;3], weight:[f32;3], s:[f32;3], t:[f32;3], top:f32, low:f32, id:u32, sheen:u32 }
@@ -30,7 +32,9 @@ struct Span { piece:u32, copy:u32, base:u32 }
 
 // What was last gathered, and the sun's mat_picture of it: turning a fan reuses both.
 @derive(std.Default)
-struct Kept { world:MatWorld = MatWorld {}, show:Vec<Showing> = [], dark:Vec<MatHit> = [], shaded:bool = false, motion:Motion = Motion {} }
+struct Kept { world:MatWorld = MatWorld {}, show:Vec<Showing> = [], dark:Vec<MatHit> = [],
+    /// The sun's picture of the scenery that never moves. Its leaves take most of the time.
+    ground:Vec<MatHit> = [], shaded:bool = false, motion:Motion = Motion {} }
 
 const NOTHING:MatHit = MatHit { near:0.0,id:0xffffffff,s:0.0,t:0.0 }
 const BLANK:u32 = 0xffffffff
@@ -211,7 +215,7 @@ fn mat_gather(mut m:MatScene,showing:Vec<Showing>) -> MatWorld needs { std.sys.F
                     let a = (base+g.indices[at]).to_u32()
                     let b = (base+g.indices[at+1]).to_u32()
                     let c = (base+g.indices[at+2]).to_u32()
-                    out.tiles.push(Tile { a,b:if mirrored { c } else { b },c:if mirrored { b } else { c },sheen,view:p.view })
+                    out.tiles.push(Tile { a,b:if mirrored { c } else { b },c:if mirrored { b } else { c },sheen,view:p.view,stands:p.view == SCENERY && p.movers.is_empty() })
                 }
             }
         }
@@ -243,13 +247,21 @@ fn bounded(f:Flat) -> Flat {
 
 const BATCH:u64 = 4096
 
+// Who looks: the camera at everything, or the sun at what never moves or at the rest.
+@derive(Copy, Eq)
+enum Seer { Camera, SunGround, SunThings }
+
 // Work through the triangles in batches side by side, and keep them in order.
-fn joined(world:MatWorld,from:MatAim,w:u64,h:u64,sun:bool) -> Vec<Flat> needs { std.tasks.Tasks } {
+fn joined(world:MatWorld,from:MatAim,w:u64,h:u64,by:Seer) -> Vec<Flat> needs { std.tasks.Tasks } {
     let parts:Vec<Vec<Flat>> = []
     for k in 0..(world.tiles.len()+BATCH-1)/BATCH { parts.push([]) }
     std.tasks.par_for_chunks_mut(mut parts,1,{ k,mut out =>
         let last = std.num.min((k+1)*BATCH,world.tiles.len())
-        out[0] = if sun { sun_flats(world,from,k*BATCH,last) } else { seen_flats(world,from,w,h,k*BATCH,last) }
+        out[0] = match by {
+            .Camera => seen_flats(world,from,w,h,k*BATCH,last),
+            .SunGround => sun_flats(world,from,k*BATCH,last,true),
+            .SunThings => sun_flats(world,from,k*BATCH,last,false)
+        }
     })
     let all:Vec<Flat> = []
     for p in parts { all.append_copy(p) }
@@ -285,11 +297,12 @@ fn seen_flats(world:MatWorld,from:MatAim,w:u64,h:u64,first:u64,last:u64) -> Vec<
 }
 
 // The sun sees everything side on, without perspective. Both faces throw a shadow.
-fn sun_flats(world:MatWorld,from:MatAim,first:u64,last:u64) -> Vec<Flat> {
-    let out = Vec.with_capacity<Flat>(last-first)
+fn sun_flats(world:MatWorld,from:MatAim,first:u64,last:u64,ground:bool) -> Vec<Flat> {
+    let out:Vec<Flat> = []
     let side = SUN_SIDE.to_f32()
     for i in first..last {
         let t = world.tiles[i]
+        if t.stands != ground { continue }
         let ids:[u32;3] = [t.a,t.b,t.c]
         let f = Flat { x:[0.0;3],y:[0.0;3],near:[0.0;3],weight:[1.0;3],s:[0.0,1.0,0.0],t:[0.0,0.0,1.0],top:0.0,low:0.0,id:i.to_u32(),sheen:t.sheen }
         for k in 0..3 {
@@ -316,7 +329,10 @@ fn opacity(m:MatScene,world:MatWorld,f:Flat,s:f32,t:f32) -> f32 {
 
 const STRIP:u64 = 16
 
-fn nearest_hits(m:MatScene,world:MatWorld,flats:Vec<Flat>,w:u64,h:u64) -> Vec<MatHit> needs { std.tasks.Tasks } {
+fn nearest_hits(m:MatScene,world:MatWorld,flats:Vec<Flat>,w:u64,h:u64) -> Vec<MatHit> needs { std.tasks.Tasks } { hits_over(m,world,flats,w,h,Vec.filled<MatHit>(w*h,NOTHING)) }
+
+// The same on top of what was hit before.
+fn hits_over(m:MatScene,world:MatWorld,flats:Vec<Flat>,w:u64,h:u64,move before:Vec<MatHit>) -> Vec<MatHit> needs { std.tasks.Tasks } {
     let strips = (h+STRIP-1)/STRIP
     let sorted:Vec<Vec<u32>> = []
     for k in 0..strips { sorted.push([]) }
@@ -327,7 +343,7 @@ fn nearest_hits(m:MatScene,world:MatWorld,flats:Vec<Flat>,w:u64,h:u64) -> Vec<Ma
         let to = std.num.min(f.low.to_u64(),h-1)/STRIP
         for k in from..to+1 { sorted[k].push(i.to_u32()) }
     }
-    let hits = Vec.filled<MatHit>(w*h,NOTHING)
+    let hits = before
     std.tasks.par_for_chunks_mut(mut hits,w*STRIP,{ strip,mut out =>
         let first = strip*STRIP
         let rows = out.len()/w
@@ -496,7 +512,7 @@ pub fn draw_mat(mut m:MatScene,mut f:MatFrame,showing:Vec<Showing>,w:u64,h:u64,m
     let kept = std.mem.take(mut m.kept)
     let eye = mat_eye(m,w,h)
     let fresh = kept.dark.is_empty() || kept.show != showing
-    if fresh { kept = Kept { world:mat_gather(mut m,showing),show:showing.clone() } }
+    if fresh { kept = Kept { world:mat_gather(mut m,showing),show:showing.clone(),ground:std.mem.take(mut kept.ground) } }
     let moved = kept.motion != motion
     let part = Window { x:0,y:0,w,h }
     if moved {
@@ -509,7 +525,9 @@ pub fn draw_mat(mut m:MatScene,mut f:MatFrame,showing:Vec<Showing>,w:u64,h:u64,m
     if !shade && !moved && f.w == w && f.h == h { m.kept = kept; return false }
     let from = sun_aim(m)
     if shade {
-        kept.dark = nearest_hits(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,true),SUN_SIDE,SUN_SIDE)
+        if kept.ground.is_empty() { kept.ground = nearest_hits(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,.SunGround),SUN_SIDE,SUN_SIDE) }
+        // Only how near they are counts in the shadow, so it doesn't matter that the scenery's triangles had other numbers.
+        kept.dark = hits_over(m,kept.world,joined(kept.world,from,SUN_SIDE,SUN_SIDE,.SunThings),SUN_SIDE,SUN_SIDE,kept.ground.clone())
         kept.shaded = still
     }
     if f.w != w || f.h != h { f = MatFrame { light:f.light,w,h,px:Vec.filled<u32>(w*h,0),who:Vec.filled<u32>(w*h,SCENERY) } }
@@ -519,7 +537,7 @@ pub fn draw_mat(mut m:MatScene,mut f:MatFrame,showing:Vec<Showing>,w:u64,h:u64,m
 }
 
 fn draw_part(mut m:MatScene,kept:Kept,mut f:MatFrame,part:Window,from:MatAim,eye:MatAim) needs { std.tasks.Tasks } {
-    let flats = joined(kept.world,eye,f.w,f.h,false)
+    let flats = joined(kept.world,eye,f.w,f.h,.Camera)
     for i in 0..flats.len() {
         flats[i].top -= part.y.to_f32()
         flats[i].low -= part.y.to_f32()
@@ -619,6 +637,31 @@ test "meat looks as rotten as it is, and everything else as it always does" {
     m.views[0].rots = [5,6,7]
     assert rotten_look(m,Showing { view:0,rot:2 }) == .Some(7) && rotten_look(m,Showing { view:0,rot:6 }) == .Some(7) && rotten_look(m,Showing { view:0,rot:1 }) == .Some(6)
     assert rotten_look(m,Showing { view:0 }).is_none() && rotten_look(m,Showing { view:1,rot:2 }).is_none()
+}
+
+test "the scenery's shadow with things laid over it is the shadow of both, in whatever order they come" {
+    let m = plain_scene([(57u64,false)])
+    m.sun = be.core.Vec3.new(0.0,-1.0,0.0)
+    let from = sun_aim(m)
+    let w = MatWorld { sheens:[Sheen { albedo:BLANK,bump:BLANK,gloss:BLANK,metal:false,color:be.core.Vec3.ZERO,spec:be.core.Vec3.ZERO,smooth:0.0,bend:1.0,su:1.0,sv:1.0,ou:0.0,ov:0.0,cut:0.0 }] }
+    // A floor, a thing above it and one below.
+    for (size,y,view) in [(0.5f32,-3.0f32,0u32),(2.0,-3.5,SCENERY),(1.0,-4.0,0)] {
+        let base = w.nails.len().to_u32()
+        for (x,z) in [(-1.0f32,-1.0f32),(1.0,-1.0),(0.0,1.0)] {
+            w.nails.push(Nail { p:be.core.Vec3.new(x*size,y,z*size),n:be.core.Vec3.ZERO,t:be.core.Vec3.ZERO,side:1.0,u:0.0,v:0.0 })
+        }
+        w.tiles.push(Tile { a:base,b:base+1,c:base+2,sheen:0,view,stands:view == SCENERY })
+    }
+    provide { std.tasks.PoolTasks } {
+        let ground = nearest_hits(m,w,joined(w,from,64,64,.SunGround),SUN_SIDE,SUN_SIDE)
+        let flats = joined(w,from,64,64,.SunGround)
+        flats.append_copy(joined(w,from,64,64,.SunThings))
+        let whole = nearest_hits(m,w,flats,SUN_SIDE,SUN_SIDE)
+        let laid = hits_over(m,w,joined(w,from,64,64,.SunThings),SUN_SIDE,SUN_SIDE,ground.clone())
+        let over:u64 = 0
+        for k in 0..whole.len() { assert whole[k].near == laid[k].near; if laid[k].near > ground[k].near { over += 1 } }
+        assert flats.len() == 3 && over > 1000
+    }
 }
 
 pub fn inventory_light(time:f32) -> f32 {

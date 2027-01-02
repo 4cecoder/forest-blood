@@ -44,9 +44,9 @@ fn run_inventory(mut ui:Ui,mut g:Game) -> bool needs { Display,Gl,std.sys.Clock,
     let d = OpenBag { before:now,lived:now }
     d.frame.light = forest.host.inventory_light(g.run.time)
     let left = mat_loop(mut ui,mut mat,mut g,mut d)
-    // Parts that were on their way onto a weapon are on it, and the crafting mat is emptied.
-    if d.fitting is .Some(f) { forest.rules.end_fitting(mut g.bag,f) }
-    forest.rules.clear_mat(mut g.bag)
+    // Parts that aren't on their weapon yet come back, and the crafting mat is emptied.
+    if d.fitting is .Some(f) { forest.rules.end_fitting(mat.scene.catalog,mut g.bag,f) }
+    forest.rules.clear_mat(mat.scene.catalog,mut g.bag)
     ui.mat = .Some(mat)
     if ui.trace { std.sys.Stdio.eprintln("TRACE {\"bag\":{\"open\":false,${bag_words(g.bag)}}}") }
     if left == .Gone { return false }
@@ -99,7 +99,9 @@ fn mat_loop(mut ui:Ui,mut mat:Mat,mut g:Game,mut d:OpenBag) -> Left needs { Disp
 // Draw what has changed.
 fn show_mat(mut ui:Ui,mut mat:Mat,g:Game,mut d:OpenBag,now:u64) needs { Display,std.sys.Clock,std.sys.Fs,std.tasks.Tasks } {
     if d.stale {
+        let was = d.ready
         d.ready = d.fitting.is_none() && forest.rules.ready_recipe(mat.scene.catalog,g.bag).is_some()
+        if d.ready && !was { d.cues.push(.CogReady) }
         d.shows = forest.host.showing(mat.scene.views,mat.scene.order,g.bag)
         if d.ready && mat.scene.cog != NO_VIEW { d.shows.push(forest.host.Showing { view:mat.scene.cog }) }
     }
@@ -152,7 +154,7 @@ fn heed(mut ui:Ui,mut mat:Mat,mut g:Game,mut d:OpenBag) -> Option<Left> needs { 
     }
     if key != "" && bound(ui.set,ACT_INVENTORY,e) { return .Some(.Shut) }
     if key != "" && e.code != 0 {
-        if bound(ui.set,ACT_DROP,e) { sweep_mat(mut d,mut g.bag); return .None }
+        if bound(ui.set,ACT_DROP,e) { sweep_mat(mat.scene,mut d,mut g.bag); return .None }
         let on_cog = d.hot != NO_VIEW && d.hot == mat.scene.cog
         if d.ready && (bound(ui.set,ACT_JUMP,e) || (on_cog && bound(ui.set,ACT_BUILD,e))) { turn_cog(mat.scene,mut d,mut g.bag,mut g.vitals,now); return .None }
     }

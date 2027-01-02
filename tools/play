@@ -3,8 +3,8 @@
 
   tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
   tools/play smoke              play the standard scenarios side by side and check them
-  tools/play parity [SYSTEM]    compare format, physics or world facts with the installation, without a window
-  tools/play check              types, lint, unit tests and the build, side by side
+  tools/play parity [SYSTEM]    compare format, physics, world or crafting facts with the installation, without a window
+  tools/play check              types, lint, unit tests and the build, side by side, and every recipe if the game is installed
   tools/play leaks [--double] [NAME...]   repeat actions and fail on excess CPU or GPU memory growth
   tools/play all                check, then smoke
   tools/play doctor             will the game run on this screen? What is wrong and how to mend it; shows no window
@@ -624,6 +624,10 @@ SMOKE = {
             "at:57", "press:3", "at:53", "press:3", "at:54", "press:3", 'until:"cog": true', "shot:cog", "at:cog", "press:3", 'until:"busy": "jump"', "wait:0.3", "shot:jump", 'until:"busy": ""', 'expect:"mat": {"87": 1}',
             "g", 'until:"mat": {}', "at:57", "press:3", "at:42", "press:3", "at:104", "press:3", 'until:"cog": true', "space", 'until:"busy": "fitting"', "wait:0.9", "shot:fitting", 'until:[105, 42, 1]', 'until:"busy": ""',
             "move:5,5", "wait:3", "idle", "i", 'until:"open": false', "shot:after"],
+    # A skin without a copy of its own on the mat becomes a bag for rocks. Feathers come back when the bag closes before they're on.
+    "craft": ["give:54:3,33:1,292:1,57:1,42:2,104:2"] + NEW + ["goto:80", "e", 'until:"hands": [80]', "i", 'until:"open": true', "at:292", "press:3", 'until:"mat": {"292": 1}', "at:33", "press:3", "at:54", "press:3", "wait:0.5", "at:54", "press:3", "wait:0.5", "at:54", "press:3",
+              'until:"cog": true', "at:cog", "press:3", 'until:"mat": {"214": 1}', 'until:"busy": ""', "g", 'until:"mat": {}',
+              "at:80", "press:3", 'until:"hands": []', "at:80", "press:3", "at:42", "press:3", "at:104", "press:3", 'until:"cog": true', "space", 'until:"busy": "fitting"', "wait:0.2", "i", 'until:"open": false', 'expect:"42": 2', 'expect:"104": 2'],
     # Day one's body; it's saved tired, and comes back as it was saved. Then the mode without needs.
     "care": NEW + ["expect:\"health\": 28.0", "until:\"energy\": 10.0", "idle:15", "b", "wait:1", "click:850,67", "until:12 1 Stats", "shot:stats", "b", "wait:0.5", "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return",
                    "until:SINGLE PLAYER", "Return", "until:NEW GAME", "Down", "Return", "until:SLOT 1", "Return", "until:world", "expect:\"energy\": 10.0", "expect:\"health\": 28.0"],
@@ -777,7 +781,28 @@ def check(_):
         return name, {"ok": ok, "seconds": round(time.time() - began, 1), "last": last[:200], "errors": [] if ok else wrong}
     with ThreadPoolExecutor(3) as pool:
         parts = dict(pool.map(one, jobs.items()))
+    parts["recipes"] = recipes(env)
     return {"ok": all(p["ok"] for p in parts.values()), **parts}
+
+
+def recipes(env):
+    """Every installed recipe by the game's own rules. Passed over where the game isn't, as on GitHub."""
+    from crafting import crafting
+    began, binary = time.time(), HOME + "/unity"
+    try:
+        built = subprocess.run(["nice", "-n", "5", HOME + "/forest", "build", "inspector"], env=env, capture_output=True, text=True)
+        if built.returncode:
+            return {"ok": False, "errors": (built.stdout + built.stderr).splitlines()[:20]}
+        raw = subprocess.run([binary, "preflight"], capture_output=True, text=True, timeout=30)
+        status = json.loads(raw.stdout)["status"]
+        if status == "not_found":
+            return {"ok": True, "seconds": round(time.time() - began, 1), "skipped": "the game isn't installed"}
+        if status != "data_found":
+            return {"ok": False, "errors": ["preflight: " + status]}
+        r = crafting(binary, "")
+    except (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.SubprocessError) as e:
+        return {"ok": False, "errors": [f"{type(e).__name__}: {e}"]}
+    return {"ok": not r["differs"], "seconds": round(time.time() - began, 1), "recipes": r["recipes"]["all"], "turns": r["turns"], "errors": r["differs"][:20]}
 
 
 def doctor(o):

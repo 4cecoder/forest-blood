@@ -3,10 +3,13 @@ import json
 import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 
+from crafting import crafting
+
 ROOT = Path(__file__).resolve().parents[1]
-SYSTEMS = ("format", "physics", "world")
+SYSTEMS = ("format", "physics", "world", "crafting")
 
 
 def capture(file, pattern):
@@ -75,10 +78,10 @@ def parity(binary, install, args):
             names = ["format"] if not args or args == ["format"] else []
             if not names:
                 raise ValueError("unsupported_format")
-        systems = {name: compare(facts(name, info)) for name in names}
+        systems = {name: crafting(binary, install) if name == "crafting" else compare(facts(name, info)) for name in names}
         return dict(ok=info["status"] == "data_found" and all(not (s["differs"] or s["missing"]) for s in systems.values()),
                     status=info["status"], systems=systems, guesses=list(guesses()))
     except FileNotFoundError as exc:
         return dict(ok=False, fatal=True, error=f"{exc}. Build the inspector with ./forest build inspector")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.SubprocessError) as exc:
         return dict(ok=False, fatal=True, error=str(exc))

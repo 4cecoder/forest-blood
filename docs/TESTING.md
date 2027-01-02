@@ -1,7 +1,7 @@
 # Testing and playing by script
 
 `tools/play` builds, tests and plays the game on a hidden screen. Each command prints one JSON object and exits with 0 when all is well, so that scripts and AI
-agents can use it. `check` needs no game files; the parity report needs the local installation and inspector. Scripted gameplay also needs Xvnc, xdotool and xwd.
+agents can use it. `check` needs no game files, and passes over every installed recipe if it finds the game; the parity report needs the local installation and inspector. Scripted gameplay also needs Xvnc, xdotool and xwd.
 
 | Before | Run |
 | --- | --- |
@@ -20,12 +20,18 @@ Build the inspector with `./forest build inspector`. Run `tools/play parity` for
 | format | Serialized version and Unity family accepted by runtime preflight |
 | physics | Fixed timestep in the installation against the loose-object settling step |
 | world | Availability of the new game level and each file in the world loader's list |
+| crafting | Every recipe of the installation, laid on the mat and made by the game's own rules |
 
 Each percentage is matches divided by measured facts in that group, including missing facts.
 100% only covers the named checks. It says nothing about unmeasured gameplay, item counts, menus or animations.
 The inspector reads installed data. The report reads the corresponding declarations from this source tree
 and fails if it cannot find them. Rebuild after editing the engine. The guesses list indexes explicitly
 marked source comments across systems, outside the score. Unmarked assumptions need manual review.
+
+The crafting group lays out each recipe in several ways: exactly, again, with more than it takes, one short, with something that
+doesn't belong, with a full bag, on a weapon that has parts, and with the bag closed meanwhile. `tools/crafting.py` reads the recipe
+book by itself, works out what the original's cog leaves, and compares what is spent, made, improved and kept. Its head lists where
+the game differs from the original on purpose. It doesn't see pictures, sounds or titles. `matches` is a count there.
 
 Exit 0 means all selected checks passed, 1 indicates missing or differing data and 2 indicates an invalid
 request or unavailable input. An unsupported format limits the report to format checks.

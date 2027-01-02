@@ -97,11 +97,12 @@ fn move_count(mut s:Satchel,item:u64,n:u64,from:Where) {
 }
 
 /// Move up to `amount` copies that look like the `nth` one, itself first, between the bag and the mat.
-pub fn move_alike(mut s:Satchel,item:u64,nth:u64,amount:u64,from:Where) -> u64 {
+pub fn move_alike(c:Catalog,mut s:Satchel,item:u64,nth:u64,amount:u64,from:Where) -> u64 {
     let have = count_at(s,item,from)
     if nth >= have || from == .Hand { return 0 }
     let to:Where = if from == .Bag { .Mat } else { .Bag }
     let moved:u64 = 0
+    let marked = marks_at(s,item,.Bag)
     if mark_index(s,item,from,nth) is .Some(first) {
         let look = s.marks[first]
         if amount > 0 { move_mark(mut s,first,to); moved = 1 }
@@ -112,6 +113,7 @@ pub fn move_alike(mut s:Satchel,item:u64,nth:u64,amount:u64,from:Where) -> u64 {
         }
     } else { moved = std.num.min(amount,have-std.num.min(marks_at(s,item,from),have)) }
     move_count(mut s,item,moved,from)
+    if from == .Mat { shed_excess(c,mut s,item,moved,std.u64.saturating_sub(marks_at(s,item,.Bag),marked)) }
     moved
 }
 
@@ -124,15 +126,16 @@ pub fn take_copy(mut s:Satchel,item:u64,at:Where,nth:u64) -> bool {
 }
 
 test "copies that look alike move together, the one pointed at first, and others stay" {
+    let c = Catalog { items:[item(83,4,30,0)],recipes:[],tips:[],starting:[] }
     let s = Satchel { owned:[forest.unity.Stock { item:83,quantity:6 }] }
     for b in [10i64,21,10] { s.marks.push(Mark { item:83,bonus:b }) }
     s.marks[2].value = 5.0
     assert bonus_of(s,83,.Bag,1) == 21 && bonus_of(s,83,.Bag,3) == PLAIN && bonus_of(s,83,.Mat,0) == PLAIN
-    assert move_alike(mut s,83,2,1,.Bag) == 1 && mark_of(s,83,.Mat,0).map_or(false,{ move m => m.value == 5.0 })
-    assert move_alike(mut s,83,0,9,.Bag) == 1 && count_of(s.mat,83) == 2 && bonus_of(s,83,.Bag,0) == 21
-    assert move_alike(mut s,83,1,9,.Bag) == 3 && count_of(s.owned,83) == 1 && count_of(s.mat,83) == 5
-    assert move_alike(mut s,83,0,9,.Mat) == 2 && count_of(s.owned,83) == 3 && marks_at(s,83,.Bag) == 3
-    assert move_alike(mut s,83,7,1,.Bag) == 0 && move_alike(mut s,1,0,1,.Bag) == 0
+    assert move_alike(c,mut s,83,2,1,.Bag) == 1 && mark_of(s,83,.Mat,0).map_or(false,{ move m => m.value == 5.0 })
+    assert move_alike(c,mut s,83,0,9,.Bag) == 1 && count_of(s.mat,83) == 2 && bonus_of(s,83,.Bag,0) == 21
+    assert move_alike(c,mut s,83,1,9,.Bag) == 3 && count_of(s.owned,83) == 1 && count_of(s.mat,83) == 5
+    assert move_alike(c,mut s,83,0,9,.Mat) == 2 && count_of(s.owned,83) == 3 && marks_at(s,83,.Bag) == 3
+    assert move_alike(c,mut s,83,7,1,.Bag) == 0 && move_alike(c,mut s,1,0,1,.Bag) == 0
 }
 
 test "a mark goes when its copy does, and plain ones move first when nobody says which" {
