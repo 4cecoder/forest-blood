@@ -1,6 +1,6 @@
 namespace viewer
 
-struct Figures { details:forest.host.FigureReport = forest.host.FigureReport {}, notice_until:u64 = 0, report:str = "", summary:str = "", expanded:bool = false }
+struct Figures { wildlife:str = "[]", updated:f64 = -1.0, details:forest.host.FigureReport = forest.host.FigureReport {}, notice_until:u64 = 0, report:str = "", summary:str = "", expanded:bool = false }
 
 fn begin_figures(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
     let report = forest.host.FigureReport {}
@@ -35,7 +35,7 @@ fn figure_notice(mut ui:Ui,g:Game) needs { std.sys.Clock } {
     let rows = std.num.min(report.gaps.len(),10)
     block(mut ui,12.0,top+14.0,680.0,94.0+rows.to_f32()*23.0,0,0.85)
     words(mut ui,1,"FIGURE LINKS     F8 to close",24.0,top,17.0,WHITE,1.0)
-    words(mut ui,0,"Arms ${report.arms}    Axe ${report.axe}    Cabin ${g.scene.passengers}/${report.passengers}    Animal models ${report.animal_models}    Placed ${report.animal_instances}",24.0,top-24.0,16.0,WHITE,1.0)
+    words(mut ui,0,"Arms ${report.arms}    Axe ${report.axe}    Cabin ${g.scene.passengers}/${report.passengers}    Animated ${report.animated_species}/${report.animal_models}    Placed ${report.animal_instances}",24.0,top-24.0,16.0,WHITE,1.0)
     for i in 0..rows {
         let gap = report.gaps[i]
         words(mut ui,0,"${gap.code}   ${gap.owner}    ${gap.action}",24.0,top-49.0-i.to_f32()*23.0,15.0,0xffcb76,1.0)
@@ -43,11 +43,33 @@ fn figure_notice(mut ui:Ui,g:Game) needs { std.sys.Clock } {
     words(mut ui,0,"Full report in the save directory    figure-report.json",24.0,top-55.0-rows.to_f32()*23.0,15.0,WHITE,1.0)
 }
 
-fn step_figures(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } { false }
+fn step_figures(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() || g.things.clock-g.figures.updated < 0.033 { return false }
+    let elapsed = if g.figures.updated < 0.0 { dt } else { (g.things.clock-g.figures.updated).to_f32() }
+    g.figures.updated = g.things.clock
+    let near = forest.host.move_wildlife(mut ui.cards[0].out,g.session.eye.pos,elapsed)
+    g.figures.wildlife = forest.host.wildlife_trace(ui.cards[0].out,g.session.eye.pos)
+    if near == 0 { return false }
+    pose_animals(mut ui.cards[0],g.things.clock.to_f32())
+    true
+}
+
+fn pose_animals(mut c:Card,seconds:f32) needs { Gl } {
+    Gl.bind_buffer(ARRAY,c.vertices)
+    for rig in c.out.figures.wildlife {
+        for moving in [false,true] {
+            if moving && !rig.moving_near || !moving && !rig.resting_near { continue }
+            let .Some(id) = forest.host.wildlife_pose(rig,moving,seconds,mut c.figures.updates) else { continue }
+            let start = c.out.models[id.to_u64()].base*forest.host.SHAPE
+            Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+        }
+    }
+}
 fn save_figures(ui:Ui,g:Game,base:str) needs { std.sys.Fs,std.sys.Stdio } { }
-fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" { return "" }; ",\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
+fn trace_figures(ui:Ui,g:Game) -> str { if g.figures.report == "" { return "" }; ",\"wildlife\":${g.figures.wildlife},\"figures\":${g.figures.report},\"figure_panel\":${g.figures.expanded},\"passenger_draws\":${g.scene.passengers}" }
 
 fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
+    c.figures.red_paint = forest.rules.red_painted(g.vitals)
     let a = c.out.figures.hand_slot
     let b = c.out.figures.tool_slot
     if a == b || b >= c.out.things.len() { return }
@@ -58,6 +80,19 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     let phase = if axe { held_phase(g) } else { 0.0 }
     let grip = grip_point(phase)
     let camera = be.core.Quat.look_rotation(s.ahead,s.up)
+    if axe && c.out.figures.axe >= 0 && c.out.figures.arms >= 0 {
+        if c.out.figures.strike is .Some(r) { if c.out.figures.grip is .Some(part) {
+            if forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) is .Some(local) {
+                let view = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
+                forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0)
+                forest.host.put_thing(mut c.out,a,c.out.figures.arms,view,4.0)
+                let start = c.out.models[part.model.to_u64()].base*forest.host.SHAPE
+                Gl.bind_buffer(ARRAY,c.vertices)
+                Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+                return
+            }
+        } }
+    }
     let tool = axe_turn(phase)
     if axe && c.out.figures.axe >= 0 {
         let turn = camera.mul(tool)

@@ -12,15 +12,15 @@ pub struct FigureLink {
 @derive(std.Json)
 pub struct FigureReport {
     pub links:Vec<FigureLink> = [],
-    pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
+    pub axe_clips:bool = false, pub arms:bool = false, pub axe:bool = false, pub passengers:u64 = 0,
     pub attendant:bool = false, pub weapon_socket:bool = false, pub wreck_markers:u64 = 0,
-    pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
+    pub animated_species:u64 = 0, pub animal_models:u64 = 0, pub animal_instances:u64 = 0, pub gaps:Vec<FigureGap> = []
 }
 
 pub struct Bodies {
     pub report:FigureReport = FigureReport {},
     pub arms:i32 = -1, pub axe:i32 = -1, pub hand_slot:u64 = 0, pub tool_slot:u64 = 0,
-    pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = []
+    pub strike:Option<AxeRig> = .None, pub grip:Option<SkinPart> = .None, pub animals:Vec<u64> = [], pub wildlife:Vec<Wildlife> = [], herd:Vec<Animal> = []
 }
 
 fn gap(mut b:Bodies,code:str,archive:str,owner:str,action:str) {
@@ -53,6 +53,8 @@ fn player_parts(s:Stock,mut w:Work,k:u64,c:Cast) {
             gap(mut w.out.figures,"B103",s.crates[k].name,r.owner,"resolve player bone references")
         } else if skin_model(s,mut w,k,r,slots,.Always,"player arms") is .Some(part) {
             cache_grip(mut part,c,r.bones)
+            w.out.figures.strike = axe_rig(s.crates[k],c,r.bones)
+            w.out.figures.report.axe_clips = w.out.figures.strike.is_some()
             w.out.figures.arms = part.model.cast_signed()
             w.out.figures.report.weapon_socket = part.socket.is_some()
             w.out.figures.report.arms = true
@@ -85,6 +87,11 @@ fn wildlife(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,archive:str,root:s
     let low = w.out.models[part.model.to_u64()].low*size.y
     w.out.figures.report.animal_models += 1
     let before = w.out.figures.animals.len()
+    let kind = w.out.figures.wildlife.len()
+    if animal_rig(s,mut w.out,k,r,part,root,size,low) is .Some(rig) {
+        w.out.figures.wildlife.push(rig)
+        w.out.figures.report.animated_species += 1
+    } else { gap(mut w.out.figures,"C102",archive,r.owner,"$root  check avatar and clips") }
     for e in c.scene.entities {
         if !e.name.contains("AnimalForestZone") || !e.name.contains(zone) { continue }
         let .Some(index) = c.owners.lookup(e.id) else { continue }
@@ -92,11 +99,13 @@ fn wildlife(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,archive:str,root:s
         let .Some(y) = ground_height(w.out.land,p.x,p.z) else { continue }
         if y <= SEA_LEVEL || water_height(w.out,p.x,p.z).is_some() { continue }
         let at = be.core.Float4x4.trs_quat(be.core.Vec3.new(p.x,y-low,p.z),be.core.Quat.IDENTITY,size)
+        if kind < w.out.figures.wildlife.len() {
+            w.out.figures.herd.push(Animal { thing:w.out.things.len(),kind,home:p,heading:(index%31).to_f32()*0.2,wait:(index%5).to_f32() })
+        }
         w.out.figures.animals.push(w.out.things.len())
         fixed(mut w.out,at,part.model.cast_signed())
     }
     if before == w.out.figures.animals.len() { gap(mut w.out.figures,"Z101","level2",zone,"resolve a dry placement in a matching zone") }
-    gap(mut w.out.figures,"C102",archive,r.owner,"$root  needs motion clips (rest pose)")
 }
 
 /// Resolve from the same install as the level, without persisting mesh data.
@@ -108,7 +117,7 @@ fn read_figures(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names
     if !w.out.figures.report.attendant { gap(mut w.out.figures,"N102","sharedassets2.assets","wreck","check attendant mesh and wreck placement") }
     if !w.out.figures.report.weapon_socket { gap(mut w.out.figures,"P103","globalgamemanagers.assets","player","resolve right hand weapon joint") }
     if !w.out.figures.report.arms { gap(mut w.out.figures,"P101","globalgamemanagers.assets","player","resolve first-person arms") }
-    else { gap(mut w.out.figures,"C101","globalgamemanagers.assets","player","bind hand animation clips; procedural grip active") }
+    else if !w.out.figures.report.axe_clips { gap(mut w.out.figures,"C101","globalgamemanagers.assets","player","bind hand animation clips; procedural grip active") }
     if !w.out.figures.report.axe { gap(mut w.out.figures,"P102","globalgamemanagers.assets","Plane_Axe","resolve held tool material and model") }
     wildlife(s,mut w,c,casts,"globalgamemanagers.assets","rabbitGo","char2_rabbitOld","Rabbits")
     wildlife(s,mut w,c,casts,"sharedassets2.assets","deerGo","char_deer_geo_low","Deer")
@@ -140,4 +149,24 @@ test "passengers and incomplete companion links leave the adjacent seat unresolv
     b.report.links[1].linked_bones = 2
     check_companion(mut b)
     assert b.report.gaps.is_empty()
+}
+
+/// The wreck camera has its own cast. Neither the seated figures nor the
+/// static attendant in the aisle proves that both moving actors are present.
+fn check_aisle_pair(mut b:Bodies) {
+    let carrier = false
+    let carried = false
+    for l in b.report.links {
+        if l.vertices == 0 || l.material_slots == 0 || l.bones == 0 || l.linked_bones != l.bones { continue }
+        if l.role == "aisle carrier" { carrier = true }
+        if l.role == "aisle companion" { carried = true }
+    }
+    if !carrier || !carried { gap(mut b,"N104","level2","wreck aisle","check both actor rigs for the Taken phase") }
+}
+
+test "the wreck attendant alone cannot fill the aisle scene" {
+    let b = Bodies {}
+    b.report.attendant = true
+    check_aisle_pair(mut b)
+    assert b.report.gaps[0].code == "N104"
 }

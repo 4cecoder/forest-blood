@@ -117,11 +117,19 @@ Run `python3 tests/cabin.py` with a local install and built viewer to check
 passenger draws, cabin effects, skip cleanup and outdoor audio after waking.
 
 The report checks the weapon socket and the attendant placement in the wreck.
-It also counts pickup markers linked to wreck props. The equipped axe uses a
-procedural finger pose until animation clips are bound.
+It also counts pickup markers linked to wreck props. The equipped axe uses five
+installed player clips for windup, impact, miss and the two recoveries. The
+hands and weapon socket share one pose. Camera pitch and clip timing are
+approximate. C101 indicates fallback to a procedural grip.
 
-An animal placement is a zone marker
-with a model and does not indicate movement or AI.
+The animal counter shows bound species and dry spawn positions. Within 180
+world units, rabbits, deer and turtles alternate between rest and roaming.
+They turn away on approach. Each species shares an idle pose and a moving
+pose sampled from local clips. The movement rules are engine defaults. They
+check slopes and water, but do not navigate around solid obstacles or save
+individual positions. The wildlife trace lists the closest instance of each
+species as `[rig index, x, y, z, moving]`.
+
 Each entry in `links` identifies the owning object, source archive and mesh,
 vertex and material counts, and how many renderer bones were linked.
 The report covers the first-person arm rig, axe, cabin passengers and the
@@ -139,6 +147,7 @@ rabbit, deer and tortoise prefabs. Other scene objects are outside this audit.
 | N101 | No passenger meshes loaded for a requested flight |
 | N102 | Attendant missing from the wreck placement list |
 | N103 | Adjacent seat companion rig is missing or incomplete. Background passengers are counted separately. |
+| N104 | The post-impact aisle sequence is missing one or both actor rigs. |
 | P103 | Right-hand weapon joint missing |
 | P101, P102 | Player arms or held axe model unavailable |
 | Z101 | No dry terrain at the animal's zone markers |
@@ -149,3 +158,5 @@ rabbit, deer and tortoise prefabs. Other scene objects are outside this audit.
 Run `python3 tests/figure_links.py` with a local install and built viewer to
 check the report against a new game and the transition out of the opening.
 The test uses a temporary save directory.
+Run `python3 tests/wildlife.py` to check approaches to all three species.
+Run `python3 tests/red_paint.py` to check the village bucket prompt and paint state.

@@ -59,7 +59,14 @@ fn show_things(mut c:Card,eye:be.core.Vec3,s:Sight,shade:Shade,at:[i32;4],frame:
             if k.albedo >= 0 && (k.holed || !dark) { show_picture(0,c.pictures[k.albedo.cast_unsigned()]) }
             if k.bump >= 0 && !dark { show_picture(1,c.pictures[k.bump.cast_unsigned()]) }
             Gl.set_four(at[1],1,k.tile)
-            if !dark { Gl.set_four(at[2],1,k.color) }
+            if !dark {
+                let color = k.color
+                if c.figures.red_paint && i.to_u32().cast_signed() == c.out.figures.arms {
+                    color[1] *= 0.09
+                    color[2] *= 0.07
+                }
+                Gl.set_four(at[2],1,color)
+            }
             let kind:[f32;4] = [if k.holed { k.cutoff } else { -1.0 },if k.leafy { 1.0 } else { 0.0 },if k.bump >= 0 && !m.card { 1.0 } else { 0.0 },if k.albedo >= 0 { 1.0 } else { 0.0 }]
             Gl.set_four(at[3],1,kind)
             Gl.draw_models(TRIANGLES,p.count.to_u32().cast_signed(),0x1405,p.first*4,crowd.counts[i].cast_signed(),m.base.to_u32().cast_signed(),crowd.starts[i])
