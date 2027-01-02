@@ -5,7 +5,7 @@ namespace forest.rules
 
 /// Seconds a swing takes at a rate of 1, and the share of it after which the blow lands. Ours, tuned by eye.
 const SWING_SECONDS:f32 = 0.9
-const SWING_LANDS:f32 = 0.42
+pub const SWING_LANDS:f32 = 0.42
 /// From this share on another click is kept for the next swing. Ours.
 const SWING_CHAINS:f32 = 0.6
 /// Below this stamina the arms are tired, and with less than a swing's cost there is none. The first is ours.

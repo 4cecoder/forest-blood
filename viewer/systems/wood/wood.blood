@@ -6,7 +6,7 @@ struct Wood {
     swing:forest.rules.Swing = forest.rules.Swing {},
     /// What the right hand holds, and what that does when it's swung. Read once for each thing taken up.
     item:u64 = 0, tool:Option<forest.unity.Weapon> = .None,
-    swings:u64 = 0, blows:u64 = 0
+    connected:bool = false, swings:u64 = 0, blows:u64 = 0
 }
 
 @derive(std.Json)
@@ -44,7 +44,8 @@ fn land_blow(mut ui:Ui,mut g:Game) {
     let balls:Vec<forest.rules.Ball> = []
     let shut:Vec<bool> = []
     for c in ui.cards[0].out.litter.cases { balls.push(forest.rules.Ball { at:c.middle,reach:CASE_WIDE }); shut.push(c.open) }
-    let .Some((i,_)) = forest.rules.blow_meets(gaze_of(g.session.eye),balls,shut,forest.rules.strike_reach(tool)) else { let _ = hit_trees(mut ui,mut g,tool); return }
+    let .Some((i,_)) = forest.rules.blow_meets(gaze_of(g.session.eye),balls,shut,forest.rules.strike_reach(tool)) else { let hit = hit_trees(mut ui,mut g,tool); g.wood.connected = hit; return }
+    g.wood.connected = true
     for spot in forest.host.open_case(mut ui.cards[0].out,i) { g.things.balls[spot].at = ui.cards[0].out.props.spots[spot].at }
     play_cue(mut ui,.HitWood) // the mixer has no cue for a case yet
 }
@@ -67,6 +68,7 @@ fn grip(ui:Ui,mut g:Game) -> bool needs { std.sys.Fs } {
 fn start_blow(mut ui:Ui,mut g:Game) {
     let .Some(tool) = g.wood.tool else { return }
     if !forest.rules.begin_swing(mut g.wood.swing,mut g.vitals,tool) { return }
+    g.wood.connected = false
     g.wood.swings += 1
     play_cue(mut ui,.Swing)
 }
@@ -99,7 +101,7 @@ fn trace_wood(ui:Ui,g:Game) -> str {
     if ui.cards.is_empty() { return "" }
     let opened:u64 = 0
     for c in ui.cards[0].out.litter.cases { if c.open { opened += 1 } }
-    ",\"wood\":{\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"near\":${ui.cards[0].out.litter.roam.near},\"over\":${ui.cards[0].out.litter.roam.over},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
+    ",\"wood\":{\"connected\":${g.wood.connected},\"held\":${g.wood.item},\"tool\":${g.wood.tool.is_some()},\"phase\":${held_phase(g)},\"swings\":${g.wood.swings},\"blows\":${g.wood.blows},\"litter\":${ui.cards[0].out.litter.laid},\"near\":${ui.cards[0].out.litter.roam.near},\"over\":${ui.cards[0].out.litter.roam.over},\"cases\":${ui.cards[0].out.litter.cases.len()},\"opened\":$opened,\"case\":${near_case(ui,g)}}"
 }
 
 test "a kept list of opened cases comes back, and one that doesn't fit is refused" {

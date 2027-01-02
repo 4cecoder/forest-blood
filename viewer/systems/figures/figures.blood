@@ -80,6 +80,19 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     let phase = if axe { held_phase(g) } else { 0.0 }
     let grip = grip_point(phase)
     let camera = be.core.Quat.look_rotation(s.ahead,s.up)
+    if axe && c.out.figures.axe >= 0 && c.out.figures.arms >= 0 {
+        if c.out.figures.strike is .Some(r) { if c.out.figures.grip is .Some(part) {
+            if forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) is .Some(local) {
+                let view = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
+                forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0)
+                forest.host.put_thing(mut c.out,a,c.out.figures.arms,view,4.0)
+                let start = c.out.models[part.model.to_u64()].base*forest.host.SHAPE
+                Gl.bind_buffer(ARRAY,c.vertices)
+                Gl.part_of_words(ARRAY,(start*4).to_i64(),(c.figures.updates.len()*4).to_i64(),c.figures.updates)
+                return
+            }
+        } }
+    }
     let tool = axe_turn(phase)
     if axe && c.out.figures.axe >= 0 {
         let turn = camera.mul(tool)
