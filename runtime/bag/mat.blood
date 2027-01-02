@@ -256,11 +256,42 @@ pub fn open_mat(data:str) -> Option<MatScene> needs { std.sys.Fs } {
     m.shapes.insert(QUAD,quad())
     for r in start.views { if w.view_ids.lookup(r.id) is .Some(v) { m.order.push(v) } }
     for r in (forest.unity.cog_views(grab(m.store,start.cog.id)) ?? []) { if w.view_ids.lookup(r.id) is .Some(v) { m.order.push(v) } }
+    lay_strangers(mut m,w,start.cog.id)
     find_cog(mut m,w,start.cog.id)
     if !find_eye(mut m,w) { return .None }
     if m.store.at.spots.contains(LUT_TEXTURE) { m.lut = lut_of(m.store) }
     read_level(data,mut m)
     .Some(m)
+}
+
+// Where the cog lays what has no copy of its own on the mat, in its own space, and how many it shows (`LambdaMultiview`).
+const STRANGERS_AT:be.core.Vec3 = be.core.Vec3 { x:-2.5,y:2.5,z:2.5 }
+const STRANGERS_MOST:u64 = 20
+
+// Boar and raccoon skins, and the better medicine and energy mix, have no copies on the mat. The original shows clones of the
+// first one in the bag, all in one place, and so does this.
+fn lay_strangers(mut m:MatScene,w:Walk,cog:u64) needs { std.sys.Fs } {
+    let .Ok(owner) = (try forest.unity.owner_of(grab(m.store,cog))) else { return }
+    let .Some(place) = w.worlds.lookup(owner) else { return }
+    let at = place.transform(STRANGERS_AT)
+    for v in m.order.clone() {
+        let it = m.views[v.to_u64()]
+        let id = it.item
+        let root = it.root
+        let source = it.source
+        if it.craft || mat_room(m,id) > 0 { continue }
+        let made = m.catalog.recipes.any({ r => r.product == id || r.costs.any({ k => k.item == id }) })
+        if !made { continue }
+        let move_by = be.core.Float4x4.translate(at.sub(root.transform(be.core.Vec3.ZERO)))
+        let mine = m.views.len().to_u32()
+        m.views.push(MatView { item:id,craft:true,many:true,most:STRANGERS_MOST,equips:false,root:move_by.mul(root),source })
+        m.order.push(mine)
+        for k in 0..m.pieces.len() {
+            if m.pieces[k].view != v { continue }
+            let p = Piece { view:mine,mesh:m.pieces[k].mesh,coats:m.pieces[k].coats.clone(),lit:m.pieces[k].lit,place:move_by.mul(m.pieces[k].place),movers:[] }
+            m.pieces.push(p)
+        }
+    }
 }
 
 // The gear waits with its renderer off until the things on the mat make something.

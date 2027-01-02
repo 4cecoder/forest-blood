@@ -88,10 +88,30 @@ pub fn gain_item(c:Catalog,mut s:Satchel,item:u64,amount:u64) -> u64 {
 
 /// Move up to `amount`, whatever they look like. `move_alike` moves those that look like the one pointed at.
 pub fn to_mat(mut s:Satchel,item:u64,amount:u64) -> u64 { move_any(mut s,item,amount,.Bag,.Mat) }
-pub fn from_mat(mut s:Satchel,item:u64,amount:u64) -> u64 { move_any(mut s,item,amount,.Mat,.Bag) }
+/// Back into the bag. The cog may have made more than can be carried, and what is over falls away here, as in the original.
+pub fn from_mat(c:Catalog,mut s:Satchel,item:u64,amount:u64) -> u64 {
+    let marked = marks_at(s,item,.Bag)
+    let n = move_any(mut s,item,amount,.Mat,.Bag)
+    shed_excess(c,mut s,item,n,marks_at(s,item,.Bag)-marked)
+    n
+}
 
-pub fn clear_mat(mut s:Satchel) {
-    while !s.mat.is_empty() { let _ = from_mat(mut s,s.mat[0].item,s.mat[0].quantity) }
+pub fn clear_mat(c:Catalog,mut s:Satchel) {
+    while !s.mat.is_empty() { let _ = from_mat(c,mut s,s.mat[0].item,s.mat[0].quantity) }
+}
+
+// Of `came` copies that just came into the bag, `marked` of them with marks, those that can't be carried go: plain ones first.
+fn shed_excess(c:Catalog,mut s:Satchel,item:u64,came:u64,marked:u64) {
+    let over = std.u64.saturating_sub(held_of(s,item)-count_of(s.mat,item),most_carried(c,s,item))
+    if over == 0 { return }
+    put_count(mut s.owned,item,std.u64.saturating_sub(count_of(s.owned,item),over))
+    // Marks that came last lie last.
+    for _ in 0..std.num.min(std.u64.saturating_sub(over,came-marked),marked) {
+        let last:Option<u64> = .None
+        for i in 0..s.marks.len() { if s.marks[i].item == item && s.marks[i].at == .Bag { last = .Some(i) } }
+        if last is .Some(i) { let _ = drop_mark(mut s,i) }
+    }
+    settle_marks(mut s)
 }
 
 priv fn item(id:u64,kinds:u64,most:u64,slot:u64) -> forest.unity.ItemFact { forest.unity.ItemFact { id,name:"",kinds,most,slot,stays:false,used:[] } }
@@ -117,7 +137,18 @@ test "a bag keeps to its limits, with the mat and hands counted" {
     assert gain_item(c,mut s,6,500) == 500
     assert equip_item(c,mut s,4,false) && count_of(s.owned,4) == 0
     assert gain_item(c,mut s,4,1) == 0
-    clear_mat(mut s)
+    clear_mat(c,mut s)
     assert s.mat.is_empty() && count_of(s.owned,1) == 5
 }
 
+test "what the cog made beyond the limit falls away on its way into the bag" {
+    let c = sample_catalog()
+    let s = Satchel { owned:[cost(1,3)],mat:[cost(1,4)],marks:[Mark { item:1,bonus:21 },Mark { item:1,at:.Mat,bonus:10 }] }
+    clear_mat(c,mut s)
+    assert count_of(s.owned,1) == 5 && s.mat.is_empty() && marks_at(s,1,.Bag) == 2
+    // Four that burn come back where one fits: one of them burns in the bag, and the others don't make plain ones burn.
+    s = Satchel { owned:[cost(1,4)],mat:[cost(1,4)] }
+    for _ in 0..4 { s.marks.push(Mark { item:1,at:.Mat,bonus:7 }) }
+    clear_mat(c,mut s)
+    assert count_of(s.owned,1) == 5 && marks_at(s,1,.Bag) == 1
+}

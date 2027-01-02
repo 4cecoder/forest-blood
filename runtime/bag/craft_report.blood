@@ -1,0 +1,139 @@
+namespace forest.host
+
+// Every installed recipe, laid on the mat and made by the game's own rules, as data that tools/crafting.py compares with the
+// original's rules. Nothing is judged here. The recipe book and the parts' numbers go along as they lie in the file, so that the
+// other side reads them itself.
+
+/// What the player has. Hands stay empty here.
+@derive(std.Json)
+pub struct CraftState { pub bag:Vec<forest.unity.Stock>, pub mat:Vec<forest.unity.Stock>, pub marks:Vec<forest.rules.Mark>, pub grown:Vec<forest.rules.Grown>, pub battery:f64 }
+
+/// One turn of the cog: what lay there, which recipe went on and how often (-1: none), what was there when it had finished or when
+/// the bag closed `closed` seconds later, and what was in the bag after that.
+@derive(std.Json)
+pub struct CogTurn { pub recipe:u64, pub name:str, pub before:CraftState, pub chosen:i64, pub times:u64, pub closed:f64, pub after:CraftState, pub home:CraftState }
+
+@derive(std.Json)
+pub struct CraftItem { pub id:u64, pub name:str, pub most:u64, pub grows:u64, pub holds:Vec<forest.unity.Stock>, pub room:u64 }
+
+/// What one and thirty of a part add to a weapon that has no others: speed, then damage.
+@derive(std.Json)
+pub struct PartGain { pub by:u64, pub one:Vec<f64>, pub thirty:Vec<f64> }
+
+@derive(std.Json)
+pub struct CraftReport { pub book:str, pub parts:str, pub items:Vec<CraftItem>, pub gains:Vec<PartGain>, pub seconds:Vec<f64>, pub turns:Vec<CogTurn> }
+
+fn craft_state(s:forest.rules.Satchel,p:forest.rules.Vitals) -> CraftState {
+    CraftState { bag:s.owned.clone(),mat:s.mat.clone(),marks:s.marks.clone(),grown:s.grown.clone(),battery:p.battery.to_f64() }
+}
+
+// The battery starts low, so that a new one shows.
+fn cog_turn(m:MatScene,recipe:u64,name:str,mut s:forest.rules.Satchel,closed:f32) -> CogTurn {
+    let p = forest.rules.Vitals {}
+    p.battery = 20.0
+    let before = craft_state(s,p)
+    let now = forest.rules.ready_recipe(m.catalog,s)
+    let made = forest.rules.craft_ready(m.catalog,mut s,mut p)
+    if made is .Some(c) { if c.fitting is .Some(f) {
+        let g = f
+        if !forest.rules.step_fitting(mut s,mut g,closed) { forest.rules.end_fitting(m.catalog,mut s,g) }
+    } }
+    let after = craft_state(s,p)
+    forest.rules.clear_mat(m.catalog,mut s)
+    CogTurn { recipe,name:name.clone(),before,chosen:if now is .Some(r) { r.recipe.to_i64() } else { -1 },times:if now is .Some(r) { r.times } else { 0 },
+        closed:closed.to_f64(),after,home:craft_state(s,p) }
+}
+
+// Lay `amount` of an item down as the player would: no more than the mat takes.
+fn lay_down(m:MatScene,mut s:forest.rules.Satchel,item:u64,amount:u64) {
+    let n = std.num.min(amount,std.u64.saturating_sub(mat_room(m,item),forest.rules.count_of(s.mat,item)))
+    if n > 0 { s.owned.push(forest.unity.Stock { item,quantity:n }); let _ = forest.rules.to_mat(mut s,item,n) }
+}
+
+fn laid(m:MatScene,r:forest.unity.Recipe,times:u64,without:u64) -> forest.rules.Satchel {
+    let s = forest.rules.Satchel {}
+    for k in 0..r.costs.len() {
+        let n = std.num.max(r.costs[k].quantity,1)*(if k == 0 { 1 } else { times })
+        lay_down(m,mut s,r.costs[k].item,if k == without { n-1 } else { n })
+    }
+    s
+}
+
+// Long enough for any weapon to be finished.
+const FINISHED:f32 = 1000.0
+const ALL:u64 = 99
+
+fn cog_turns(m:MatScene,i:u64,mut out:Vec<CogTurn>) {
+    let r = m.catalog.recipes[i]
+    let s = laid(m,r,1,ALL)
+    out.push(cog_turn(m,i,"exact",mut s,FINISHED))
+    // Once more with what that left.
+    for k in 0..r.costs.len() { let _ = forest.rules.to_mat(mut s,r.costs[k].item,100) }
+    for cost in r.costs { lay_down(m,mut s,cost.item,std.u64.saturating_sub(std.num.max(cost.quantity,1),forest.rules.count_of(s.mat,cost.item))) }
+    out.push(cog_turn(m,i,"again",mut s,FINISHED))
+    for times in [2u64,3,40] { s = laid(m,r,times,ALL); out.push(cog_turn(m,i,"times $times",mut s,FINISHED)) }
+    for k in 0..r.costs.len() { s = laid(m,r,1,k); out.push(cog_turn(m,i,"short of $k",mut s,FINISHED)) }
+    for f in m.catalog.items {
+        if r.costs.any({ k => k.item == f.id }) || mat_room(m,f.id) == 0 { continue }
+        s = laid(m,r,1,ALL)
+        lay_down(m,mut s,f.id,1)
+        out.push(cog_turn(m,i,"a stranger",mut s,FINISHED))
+        break
+    }
+    // The bag holds all of the product that it can, or all but one.
+    for less in [0u64,1] {
+        s = laid(m,r,1,ALL)
+        let most = std.u64.saturating_sub(forest.rules.most_carried(m.catalog,s,r.product),forest.rules.held_of(s,r.product)+less)
+        if most == 0 || most > 9000 { continue }
+        s.owned.push(forest.unity.Stock { item:r.product,quantity:most })
+        out.push(cog_turn(m,i,"full but for $less",mut s,FINISHED))
+    }
+    if r.kind != 1 { return }
+    if r.costs.len() > 1 {
+        s = laid(m,r,1,ALL)
+        s.marks.push(forest.rules.Mark { item:r.costs[1].item,at:.Mat,bonus:21,value:1.0 })
+        out.push(cog_turn(m,i,"poisoned",mut s,FINISHED))
+    }
+    if r.batch {
+        // Several copies, one of which has the effect.
+        s = laid(m,r,1,ALL)
+        lay_down(m,mut s,r.product,3)
+        for g in r.gains { s.marks.push(forest.rules.Mark { item:r.product,at:.Mat,bonus:g.kind.to_i64() }) }
+        out.push(cog_turn(m,i,"a batch",mut s,FINISHED))
+    }
+    if !r.gains.is_empty() { return }
+    for (by,count) in [(42u64,20u64),(42,25),(42,30),(37,29),(60,12)] {
+        s = laid(m,r,8,ALL)
+        s.grown.push(forest.rules.Grown { item:r.product,by,count })
+        out.push(cog_turn(m,i,"grown $by $count",mut s,FINISHED))
+    }
+    for tenths in [5u64,12,40,80] { s = laid(m,r,6,ALL); out.push(cog_turn(m,i,"closed",mut s,tenths.to_f32()/10.0)) }
+}
+
+fn whole_script(m:MatScene,class:str) -> str needs { std.sys.Fs } {
+    let w = Walk { kinds:Map.new<u64,str>() }
+    for id in m.store.at.spots.keys_view() {
+        if class_in(m.store,id) != 114 { continue }
+        let b = grab(m.store,id)
+        if script_kind(m.store,mut w,b) == class { return std.enc.base64_str(b[forest.unity.LEAD..],std.enc.Base64.Standard) }
+    }
+    ""
+}
+
+/// None when the inventory can't be read.
+pub fn craft_report(data:str) -> Option<CraftReport> needs { std.sys.Fs } {
+    let .Some(m) = open_mat(data) else { return .None }
+    let out = CraftReport { book:whole_script(m,"ReceipeDatabase"),parts:whole_script(m,"UpgradeCog"),items:[],gains:[],
+        seconds:[forest.rules.LIFT_SECONDS.to_f64(),forest.rules.LIFT_SECONDS.to_f64(),forest.rules.SET_SECONDS.to_f64(),forest.rules.TURN_SECONDS.to_f64()],turns:[] }
+    for f in m.catalog.items { out.items.push(CraftItem { id:f.id,name:f.name.clone(),most:f.most,grows:f.grows,holds:f.holds.clone(),room:mat_room(m,f.id) }) }
+    if m.catalog.items.is_empty() { return .None }
+    let any = m.catalog.items[0].id
+    for by in [42u64,60,37] {
+        let bare = forest.rules.Satchel {}
+        let one = forest.rules.weapon_gain(m.catalog,bare,any,.Some((by,1)))
+        let thirty = forest.rules.weapon_gain(m.catalog,bare,any,.Some((by,30)))
+        out.gains.push(PartGain { by,one:[one[0].to_f64(),one[1].to_f64()],thirty:[thirty[0].to_f64(),thirty[1].to_f64()] })
+    }
+    for i in 0..m.catalog.recipes.len() { cog_turns(m,i,mut out.turns) }
+    .Some(out)
+}

@@ -40,6 +40,16 @@ pub fn showing(views:Vec<MatView>,order:Vec<u32>,s:forest.rules.Satchel) -> Vec<
     out
 }
 
+/// How many of an item the mat takes: a pile's limit, or one for each of its places there.
+pub fn mat_room(m:MatScene,item:u64) -> u64 {
+    let out:u64 = 0
+    for v in m.order {
+        let it = m.views[v.to_u64()]
+        if it.craft && it.item == item { if it.many { return std.num.max(it.most,1) }; out += 1 }
+    }
+    out
+}
+
 /// Something is taken from under the pointer: its copy is the one that goes, and not the last of them.
 pub fn hide_last(views:Vec<MatView>,mut order:Vec<u32>,view:u32) {
     let it = views[view.to_u64()]

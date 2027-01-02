@@ -3,7 +3,7 @@ namespace viewer
 // Single sounds that the rest of the game asks for, and the original's event for each (its `PlayerSfx` and menus).
 
 @derive(Copy, Eq, Show)
-enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, Craft, Eat, Drink, Swing, HitWood, HitPlant, HitStone, HitFlesh, TreeFalls, TreeLands,
+enum Cue { Hover, Choose, Back, OpenBag, CloseBag, OpenBook, TurnPage, CloseBook, Take, Drop, Equip, CogReady, Craft, FitPart, Eat, Drink, Swing, HitWood, HitPlant, HitStone, HitFlesh, TreeFalls, TreeLands,
     PlacePlan, AddPiece, Built, LightFire, Hurt, Die, Crash, Cabin, CabinBook, Attendant, Breakup, Slide, HeadImpact, Crawl, Stand }
 
 /// A cue's name as the trace gives it.
@@ -31,8 +31,11 @@ fn cue_sound(c:Cue) -> CueSound {
         .Take => CueSound { path:"event:/player/actions/pick_up" }
         .Drop => CueSound { path:"event:/player/foley/putdown" }
         .Equip => CueSound { path:"event:/player/foley/whoosh/pickup_whoosh" }
-        // Which of the original's three crafting sounds belongs here is a guess.
+        // The cog's own two emitters, CraftingSfx2 and CraftingSfx. The original repeats the first for each thing that is laid
+        // down while the cog shows; here it plays as the cog comes up.
+        .CogReady => CueSound { path:"event:/ui/ingame/ui_crafting_complete3",over:true }
         .Craft => CueSound { path:"event:/ui/ingame/ui_crafting_complete2",over:true }
+        .FitPart => CueSound { path:"event:/ui/ingame/ui_upgrade_success",over:true }
         .Eat => CueSound { path:"event:/player/actions/eat_soft",over:true }
         .Drink => CueSound { path:"event:/player/actions/drink",over:true }
         .Swing => CueSound { path:"event:/player/foley/whoosh/axe_whoosh" }

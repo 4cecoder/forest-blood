@@ -3,30 +3,40 @@ namespace viewer
 // What stands round the crafting mat: the recipes that what lies there belongs to, the keys that work there, and how far a
 // weapon has been improved.
 
-// What an improvement is called follows from its first added ingredient, as in the original.
+// What an improvement is called follows from its first effect, and else from its second ingredient. What goes onto weapons of any
+// kind says only WEAPON, since like improvements share a line.
 fn recipe_title(m:forest.host.MatScene,r:forest.unity.Recipe) -> str {
-    let name = ""
-    if forest.host.tip_of(m,r.product) is .Some(i) { name = m.catalog.tips[i].title.upper() }
-    else { for f in m.catalog.items { if f.id == r.product { name = f.name.upper() } } }
+    let name = name_of(m,r.product)
     if r.kind == 0 { return if r.amount > 1 { "$name X${r.amount}" } else { name } }
-    for c in r.costs {
-        for f in m.catalog.items {
-            if f.id != c.item { continue }
-            match f.name {
-                "Feather" => { return "+SPEED $name" }
-                "Tooth" => { return "+DAMAGE -SPEED $name" }
-                "Booze" => { return "+DAMAGE $name" }
-                "TreeSap" => { return "STICKY $name" }
-                "Cloth" => { return "BURNING $name" }
-                "OrangePaint" => { return "ORANGE $name" }
-                "BluePaint" => { return "BLUE $name" }
-                "Battery" => { return "RECHARGED $name" }
-                "PlasticTorch" => { return "$name WITH LIGHT" }
-                _ => {}
-            }
+    if !r.gains.is_empty() {
+        match r.gains[0].kind {
+            10 | 23 => { return "INCENDIARY $name" }
+            18 => { return "$name AMMO" }
+            21 => { return "POISONED $name" }
+            22 => { return "EXTRA BURNING $name" }
+            26 => { return "BONE $name" }
+            28 => { return "POISONED WEAPON" }
+            _ => {}
         }
     }
-    for c in r.costs { if c.item != r.product { return "${name_of(m,c.item)} $name" } }
+    if r.costs.len() < 2 { return name }
+    let added = r.costs[1].item
+    for f in m.catalog.items {
+        if f.id != added { continue }
+        match f.name {
+            "Feather" => { return "+SPEED WEAPON" }
+            "Tooth" => { return "+DAMAGE -SPEED WEAPON" }
+            "Booze" => { return "+DAMAGE WEAPON" }
+            "TreeSap" => { return "STICKY $name" }
+            "Cloth" => { return "BURNING WEAPON" }
+            "OrangePaint" => { return "ORANGE $name" }
+            "BluePaint" => { return "BLUE $name" }
+            "Battery" => { return "RECHARGED $name" }
+            "PlasticTorch" => { return "$name WITH LIGHT" }
+            _ => {}
+        }
+        if f.name.starts_with("Cassette ") || f.name.starts_with("CamcorderTape") { return "${name_of(m,added)} $name" }
+    }
     name
 }
 
@@ -46,11 +56,9 @@ fn recipe_list(mut ui:Ui,mut mat:Mat,bag:forest.rules.Satchel) needs { std.sys.F
         let costs = mat.scene.catalog.recipes[at].costs.clone()
         bag_stamp(mut ui,mut mat,PANEL,middle-620.0,y+30.0,460.0,60.0,.Some(PANEL_INK),1.0)
         for k in 0..std.num.min(costs.len(),8) {
-            // The pictures end beside the title, however many there are.
-            let right = middle-395.0-45.0*(std.num.min(costs.len(),8)-1-k).to_f32()
-            // What isn't on the mat yet is faint (how faint is a guess).
-            let there = forest.rules.count_of(bag.mat,costs[k].item) >= std.num.max(costs[k].quantity,1)
-            bag_stamp(mut ui,mut mat,ITEM_KEYS+costs[k].item,right-55.0,y+27.5,55.0,55.0,.None,if there { 1.0 } else { 0.35 })
+            // The first ingredient lies beside the title and the others to its left. None is faint, whether it's there or not.
+            let right = middle-395.0-45.0*k.to_f32()
+            bag_stamp(mut ui,mut mat,ITEM_KEYS+costs[k].item,right-55.0,y+27.5,55.0,55.0,.None,1.0)
             if costs[k].quantity > 1 {
                 let n = "${costs[k].quantity}"
                 words(mut ui,0,n,right-text_width(ui.look.regular,n,25.0),y-20.0,25.0,WHITE,1.0)

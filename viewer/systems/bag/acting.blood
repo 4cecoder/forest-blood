@@ -101,21 +101,11 @@ fn storable(m:forest.host.MatScene,item:u64) -> bool {
 fn move_held(mut m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,amount:u64) {
     let h = d.held
     let n = amount
-    if h.at == .Bag { n = std.num.min(n,std.u64.saturating_sub(mat_room(m,h.item),forest.rules.count_of(bag.mat,h.item))) }
-    if n == 0 || forest.rules.move_alike(mut bag,h.item,h.nth,n,h.at) == 0 { return }
+    if h.at == .Bag { n = std.num.min(n,std.u64.saturating_sub(forest.host.mat_room(m,h.item),forest.rules.count_of(bag.mat,h.item))) }
+    if n == 0 || forest.rules.move_alike(m.catalog,mut bag,h.item,h.nth,n,h.at) == 0 { return }
     if h.at == .Bag { forest.host.hide_last(m.views,mut m.order,d.hot) }
     d.cues.push(.Take)
     d.stale = true
-}
-
-/// How many of an item the mat takes: a pile's limit, or one for each of its places there.
-fn mat_room(m:forest.host.MatScene,item:u64) -> u64 {
-    let out:u64 = 0
-    for v in m.order {
-        let it = m.views[v.to_u64()]
-        if it.craft && it.item == item { if it.many { return std.num.max(it.most,1) }; out += 1 }
-    }
-    out
 }
 
 /// Turn the cog.
@@ -130,9 +120,9 @@ fn turn_cog(m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel,mu
 }
 
 /// Everything goes back from the mat.
-fn sweep_mat(mut d:OpenBag,mut bag:forest.rules.Satchel) {
+fn sweep_mat(m:forest.host.MatScene,mut d:OpenBag,mut bag:forest.rules.Satchel) {
     if bag.mat.is_empty() || d.fitting.is_some() { return }
-    forest.rules.clear_mat(mut bag)
+    forest.rules.clear_mat(m.catalog,mut bag)
     d.cues.push(.Drop)
     d.stale = true
 }
