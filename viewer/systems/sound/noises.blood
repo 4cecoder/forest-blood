@@ -6,6 +6,7 @@ namespace viewer
 struct Noises {
     wind:forest.rules.Wind = forest.rules.Wind {}, ear:forest.host.Ear = forest.host.Ear {},
     /// One per place of the level: how far it's heard, whether it's on, and where its source is now.
+    active:Vec<str> = [],
     reach:Vec<f32> = [], on:Vec<bool> = [], at:Vec<be.core.Vec3> = [], heard:u64 = 0,
     /// Trees near enough to matter, where that was found out, and the one that each of the wind's sources sits in.
     near:Vec<be.core.Vec3> = [], near_from:be.core.Vec3 = be.core.Vec3.ZERO, sit:Vec<Option<be.core.Vec3>> = [],
@@ -81,13 +82,23 @@ fn learn_reaches(mut ui:Ui,mut n:Noises) -> bool {
 
 fn step_places(mut ui:Ui,mut n:Noises,time:f32) {
     if !learn_reaches(mut ui,mut n) { return }
+    n.active.clear()
     n.heard = 0
+    let edge:f32 = 1e9
+    for i in 0..n.reach.len() {
+        let p:view forest.host.SoundPlace = ui.cards[0].out.sounds.all[i]
+        if n.reach[i] <= 0.0 || !shore(p.path) || !audible_at(p.path,p.hours,time) { continue }
+        let (at,_,_) = place_source(p,n.ear.at)
+        let distance = at.sub(n.ear.at).length()
+        if forest.rules.place_sounds(n.on[i],distance,n.reach[i]) { edge = be.core.min(edge,distance) }
+    }
     for i in 0..n.reach.len() {
         if n.reach[i] <= 0.0 { continue }
         let (at,along,inside) = place_source(ui.cards[0].out.sounds.all[i],n.ear.at)
         let p:view forest.host.SoundPlace = ui.cards[0].out.sounds.all[i]
         let tag = PLACE_TAG+i
-        let on = forest.host.in_hours(p.hours,time) && forest.rules.place_sounds(n.on[i],at.sub(n.ear.at).length(),n.reach[i])
+        let distance = at.sub(n.ear.at).length()
+        let on = audible_at(p.path,p.hours,time) && water_near(p.path,distance,edge,n.on[i]) && forest.rules.place_sounds(n.on[i],distance,n.reach[i])
         let was = n.on[i]
         n.on[i] = on
         if !on {
@@ -95,6 +106,7 @@ fn step_places(mut ui:Ui,mut n:Noises,time:f32) {
             continue
         }
         n.heard += 1
+        if ui.trace { n.active.push(p.path.clone()) }
         let values:Vec<(str,f32)> = []
         if !inside { for v in p.values { values.push((v.0.clone(),forest.rules.value_along(v.1,along))) } }
         let path = p.path.clone()
@@ -194,4 +206,37 @@ fn step_feet(mut ui:Ui,mut n:Noises,g:Game,dt:f32) {
     let tired = g.vitals.stamina <= PUFFED
     if tired && !n.puffed { order(mut ui,.Play { tag:BREATH_TAG,path:"event:/player/foley/breathing/breathe_exert",place:.None,values:[],over:false }) }
     n.puffed = tired
+}
+
+test "daytime loops stop after dark even outside the timed scene groups" {
+    assert !audible_at("event:/ambient/fauna/songbirds",.Always,180.0)
+    assert !audible_at("event:/ambient/amb_streamed/open_field_day",.Always,180.0)
+    assert audible_at("event:/ambient/fauna/cricket_001",.Always,180.0)
+    assert !audible_at("event:/ambient/fauna/cricket_001",.Always,0.0)
+    assert audible_at("event:/ambient/fauna/songbirds",.Always,302.0)
+    assert !audible_at("event:/ambient/water/river",.Day,180.0)
+}
+
+fn audible_at(path:str,h:forest.host.SoundHours,time:f32) -> bool {
+    if !forest.host.in_hours(h,time) { return false }
+    if path == "event:/ambient/fauna/songbirds" || path == "event:/ambient/amb_streamed/open_field_day" { return forest.host.in_hours(.Day,time) }
+    if path == "event:/ambient/fauna/cricket_001" || path == "event:/ambient/amb_streamed/decidous_forest_night" { return forest.host.in_hours(.Night,time) }
+    true
+}
+
+fn shore(path:str) -> bool {
+    path.starts_with("event:/ambient/water/lake") || path.starts_with("event:/ambient/water/surf") || path == "event:/ambient/amb_streamed/clifftop_surf"
+}
+
+fn water_near(path:str,distance:f32,edge:f32,playing:bool) -> bool {
+    if path != "event:/ambient/water/river" && path != "event:/ambient/water/pond" { return true }
+    // Leave a little slack between starting and stopping at river mouths.
+    distance + (if playing { 0.0 } else { 2.0 }) < edge
+}
+
+test "a nearby shore suppresses distant running water without muting a closer river" {
+    assert shore("event:/ambient/water/lakes/lake40") && shore("event:/ambient/water/surf_close")
+    assert !water_near("event:/ambient/water/river",30.0,6.0,true)
+    assert water_near("event:/ambient/water/river",4.0,20.0,false)
+    assert water_near("event:/ambient/water/waterfall_large",40.0,6.0,true)
 }

@@ -21,7 +21,9 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = json.loads((Path(tmp) / "forest-blood/item-report.json").read_text())
     assert len(rows) > 100
     assert any(r["id"] == 80 and r["weapon"] and r["rig"] for r in rows)
-    assert any(r["weapon"] and "I102" in r["issues"] for r in rows)
+    assert all(r["rig"] for r in rows if r["weapon"]), [r for r in rows if r["weapon"] and not r["rig"]]
+    assert any(r["id"] == 306 and r["rig"] and r["clips"] for r in rows)
+    assert any("I102" in r["issues"] for r in rows)
     shots = {s["step"]: s["state"] for s in trace["steps"] if "shot" in s}
     assert shots["shot:axe"]["wood"]["held"] != 80
     assert shots["shot:weapons"]["selected_item"] != 80

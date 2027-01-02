@@ -21,5 +21,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for step in trace["steps"]:
         if step.get("shot"):
             state = step["state"]
+            assert state["wood"]["model_drawn"], step["step"]
             assert state["wood"]["action"] in state["figures"]["hand_actions"]
             print(step["step"], state["wood"]["action"])

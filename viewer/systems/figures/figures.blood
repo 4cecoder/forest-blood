@@ -82,10 +82,13 @@ fn player_mesh(mut c:Card,g:Game,s:Sight) needs { Gl } {
     let camera = be.core.Quat.look_rotation(s.ahead,s.up)
     if (axe && c.out.figures.axe >= 0 || g.wood.action != 0) && c.out.figures.arms >= 0 {
         if c.out.figures.strike is .Some(r) { if c.out.figures.grip is .Some(part) {
-            let weapon:Option<be.core.Float4x4> = if axe { forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) } else { .None }
-            if weapon.is_some() || forest.host.action_frame(r,part,g.wood.action,g.wood.elapsed,held_phase(g),mut c.figures.updates) {
+            let weapon:Option<be.core.Float4x4> = if axe { forest.host.strike_frame(r,part,phase,g.wood.connected,mut c.figures.updates) } else { forest.host.action_frame(r,part,g.wood.action,g.wood.elapsed,held_phase(g),mut c.figures.updates) }
+            if weapon is .Some(local) {
                 let view = be.core.Float4x4.trs_quat(s.eye,camera,be.core.Vec3.splat(1.0))
-                if weapon is .Some(local) { forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0) }
+                if axe { forest.host.put_thing(mut c.out,b,c.out.figures.axe,view.mul(local),4.0) }
+                else if g.trees.shoulder.logs == 0 && c.out.figures.held.lookup(g.wood.item) is .Some(held) {
+                    forest.host.put_thing(mut c.out,b,held.model,view.mul(local).mul(held.offset),5.0)
+                }
                 forest.host.put_thing(mut c.out,a,c.out.figures.arms,view,4.0)
                 let start = c.out.models[part.model.to_u64()].base*forest.host.SHAPE
                 Gl.bind_buffer(ARRAY,c.vertices)
