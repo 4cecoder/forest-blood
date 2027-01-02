@@ -11,7 +11,7 @@ struct Animal {
     thing:u64, kind:u64, home:be.core.Vec3, heading:f32, wait:f32, moving:bool = false
 }
 
-fn animal_cycle(a:Crate,id:u64,paths:Map<u32,u32>) -> Option<Cycle> {
+fn bind_cycle(a:Crate,id:u64,paths:Map<u32,u32>) -> Option<Cycle> {
     let .Some(e) = object_at(a,id) else { return .None }
     let .Ok(clip) = (try forest.unity.clip(a.bytes,e)) else { return .None }
     if clip.stop <= clip.start { return .None }
@@ -57,8 +57,8 @@ fn animal_rig(s:Stock,mut o:Outdoors,k:u64,r:forest.unity.SkinnedRenderer,part:S
         let .Some(joint) = paths.lookup(h) else { return .None }
         mesh.slots.push(joint)
     }
-    let .Some(idle) = animal_cycle(a,idle_id,paths) else { return .None }
-    let .Some(travel) = animal_cycle(a,walk_id,paths) else { return .None }
+    let .Some(idle) = bind_cycle(a,idle_id,paths) else { return .None }
+    let .Some(travel) = bind_cycle(a,walk_id,paths) else { return .None }
     // One vertex buffer range per motion. All instances in that state share it.
     let other = o.models[part.model.to_u64()].clone()
     let first = other.base*SHAPE
@@ -79,13 +79,7 @@ pub fn wildlife_pose(w:Wildlife,moving:bool,seconds:f32,mut vertices:Vec<u32>) -
     let span = clip.stop-clip.start
     let t = clip.start+(seconds-be.core.floor(seconds/span)*span)
     let pose = w.joints.clone()
-    for l in cycle.leads {
-        let i = l.joint.to_u64()
-        let p = l.first.to_u64()
-        if l.what == 1 { pose[i].place = curve_place(clip,p,t) }
-        else if l.what == 2 { pose[i].turn = curve_turn(clip,p,t) }
-        else { pose[i].size = curve_place(clip,p,t) }
-    }
+    sample_cycle(cycle,t,mut pose)
     if !skin_frame(w.part,joint_frames(pose),mut vertices) { return .None }
     .Some(if moving { w.walking } else { w.part.model })
 }
@@ -175,4 +169,15 @@ pub fn wildlife_trace(o:Outdoors,eye:be.core.Vec3) -> str {
         }
     }
     "[$out]"
+}
+
+fn sample_cycle(cycle:Cycle,t:f32,mut pose:Vec<Joint>) {
+    let clip = cycle.clip
+    for l in cycle.leads {
+        let i = l.joint.to_u64()
+        let p = l.first.to_u64()
+        if l.what == 1 { pose[i].place = curve_place(clip,p,t) }
+        else if l.what == 2 { pose[i].turn = curve_turn(clip,p,t) }
+        else { pose[i].size = curve_place(clip,p,t) }
+    }
 }

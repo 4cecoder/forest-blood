@@ -703,6 +703,10 @@ SMOKE = {
              # A saved game goes on without it.
              "c", "until:SLOT 1", "Return", "until:world", "Escape", "until:EXIT TO MAIN MENU", "Down", "Down", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1", "wait:0.5", "Return", "until:world", "expect:\"scene\": null"],
     # A suitcase by the wreck, broken open with the plane axe: its cloth taken, saved, and open and empty again after loading.
+    # Swing into empty space, recover, then connect with a closed suitcase.
+    "axe": ["site:3"] + NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.6", "click",
+                  'until:"blows": 1', 'expect:"connected": false', "wait:1", "face:case", "click",
+                  'until:"opened": 1', 'expect:"blows": 2', 'expect:"connected": true', "wait:1", "shot:recovered"],
     "wood": ["site:3"] + NEW + ["goto:80", "e", 'until:"held": 80', "wait:0.5", "face:case", "shot:shut", "click", 'until:"opened": 1', 'expect:"blows": 1', "wait:0.5", "shot:open", "goto:33", "e", 'until:"taken": 2', "shot:taken",
                    "c", "until:SLOT 1", "Return", "until:world", "wait:1", "Escape", "until:EXIT TO MAIN MENU", "Up", "Up", "Return", "until:SINGLE PLAYER", "Return", "until:CONTINUE", "Down", "Return", "until:SLOT 1",
                    "wait:0.5", "Return", "until:world", "wait:1", 'expect:"opened": 1', 'expect:"taken": 2', "shot:loaded"],
