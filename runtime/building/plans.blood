@@ -38,12 +38,24 @@ pub struct Plan {
     /// For those: one log of what stands when finished, one of the floor on it, and both logs' boxes.
     pub log:Vec<PlanPiece>, pub deck:Vec<PlanPiece>, pub log_size:be.core.Vec3, pub deck_size:be.core.Vec3,
     /// A rock wall's pieces, for one rock to five.
-    pub chunks:Vec<Vec<PlanPiece>>
+    pub chunks:Vec<Vec<PlanPiece>>,
+    /// Where a bridge may be tied to it when it's finished (StructureAnchor).
+    pub hooks:Vec<be.core.Vec3> = []
 }
 
 pub struct Plans { pub all:Vec<Plan> = [], pub at:Map<u64,u64> = Map.new<u64,u64>() }
 
 pub fn plan_of(p:Plans,kind:u64) -> Option<u64> { p.at.lookup(kind) }
+
+/// Whether the book can hand a plan over to be placed: all that it takes was found.
+pub fn plan_ready(p:Plans,kind:u64) -> bool {
+    if forest.rules.swap_of(kind) is .Some(s) { return plan_ready(p,s.1) }
+    let .Some(k) = plan_of(p,kind) else { return false }
+    if p.all[k].free { return !p.all[k].log.is_empty() }
+    // One that takes none of something is worked out as it is drawn: its rules are missing here.
+    for n in p.all[k].needs { if n.amount == 0 { return false } }
+    !p.all[k].needs.is_empty()
+}
 
 /// The Constructions script's GameObject in level 2 has one script of this name.
 const CONSTRUCTIONS:str = "Constructions"
@@ -67,9 +79,11 @@ fn yard_scripts(s:Stock,k:u64,names:Map<str,str>) -> Map<str,Vec<(str,u64)>> fai
     out
 }
 
+const HOOK_SCRIPT:str = "StructureAnchor"
+
 fn wanted_script(name:str) -> bool {
     match name {
-        "Craft_Structure" | "Fire2" | "ShelterTrigger" | "WaterSource" | "DryingRack" | "ItemHolder" => true,
+        "Craft_Structure" | "Fire2" | "ShelterTrigger" | "WaterSource" | "DryingRack" | "ItemHolder" | "StructureAnchor" => true,
         _ => false
     }
 }
@@ -186,7 +200,10 @@ fn read_built(s:Stock,mut w:Work,k:u64,c:Cast,y:Yard,t:Tree,tags:Map<str,str>,mu
     let bright:Vec<u64> = []
     for i in t.all {
         let owner = c.scene.transforms[i].owner.path
-        for (name,at) in y.scripts.lookup(owner) ?? [] { read_use(s,mut w,k,c,y,t,i,name,at,mut p)? }
+        for (name,at) in y.scripts.lookup(owner) ?? [] {
+            if name == HOOK_SCRIPT { p.hooks.push(t.back.mul(c.matrices[i]).transform(be.core.Vec3.ZERO)); continue }
+            read_use(s,mut w,k,c,y,t,i,name,at,mut p)?
+        }
         if shown(c,i) && named_like(c,i,t.root,"ModelLit",tags) { bright.push(i); continue }
         if !c.live[i] && i != t.root { continue }
         let firm = y.solids.lookup(owner) ?? []
@@ -260,6 +277,8 @@ fn read_plans(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:M
         if follow(s,0,b.ghost) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.ghost.path) is .Some(t) { read_ghost(s,mut w,k,a,y,t,mut p)? }
         if follow(s,0,b.built) is .Some(k) && casts[k] is .Some(a) && yards[k] is .Some(y) && tree_of(a,b.built.path) is .Some(t) { read_built(s,mut w,k,a,y,t,tags[k],mut p)? }
         let (low,high) = bounds_of(w.out.models,w.out.corners,if p.ghost.is_empty() { p.built.clone() } else { p.ghost.clone() })
+        // The log sled's finished model bends, and isn't read here: what it was put together from stands for it.
+        if p.built.is_empty() && p.unlit.is_empty() && p.lit.is_empty() { p.built = p.ghost.clone() }
         p.low = low
         p.high = high
         p.free = p.ghost.is_empty() || forest.rules.shape_of(p.kind).is_some()
@@ -279,4 +298,18 @@ fn find_list(s:Stock,names:Map<str,str>,index:forest.unity.ComponentIndex) -> Op
 fn open_yard(s:Stock,k:u64,names:Map<str,str>,c:Cast) -> Yard fails { std.Malformed } {
     let b:[u8] = s.crates[k].bytes
     Yard { scripts:yard_scripts(s,k,names)?,solids:yard_solids(b)?,later:yard_later(s,k,names,c)? }
+}
+
+test "a plan is ready when all that it takes is known" {
+    let whole = drawn_plan(60,be.core.Vec3.splat(1.0))
+    whole.free = false
+    let p = Plans { all:[whole,drawn_plan(91,be.core.Vec3.splat(1.0)),drawn_plan(360,be.core.Vec3.splat(1.0))] }
+    for i in 0..3 { p.at.insert(p.all[i].kind,i) }
+    assert !plan_ready(p,60) && plan_ready(p,91) && !plan_ready(p,84) && plan_ready(p,5000)
+    p.all[0].needs = [PlanNeed { item:57,amount:2,count:0,pieces:[0] }]
+    assert plan_ready(p,60)
+    p.all[0].needs.push(PlanNeed { item:54,amount:0,count:0,pieces:[] })
+    assert !plan_ready(p,60)
+    p.all[1].log = []
+    assert !plan_ready(p,91)
 }

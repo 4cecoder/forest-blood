@@ -5,8 +5,6 @@ namespace forest.rules
 // PlayerPreferences.BuildingSnapAngle and BuildingSnapRange, before the player changes them.
 const SNAP_ANGLE:f32 = 45.0
 const SNAP_RANGE:f32 = 2.0
-/// How near a corner of what it stands on a point jumps to that corner. A guess.
-const CORNER_PULL:f32 = 1.2
 
 fn flat_of(v:be.core.Vec3) -> be.core.Vec3 { be.core.Vec3.new(v.x,0.0,v.z) }
 
@@ -26,8 +24,8 @@ pub fn angle_snapped(p:be.core.Vec3,last:be.core.Vec3,before:be.core.Vec3) -> be
     be.core.Vec3.new(on.x,p.y,on.z)
 }
 
-/// The nearest place on a row of points, seen from above, or the corner there (MathEx.ClosestPointOnPolygon). `closed`
-/// joins the last point to the first.
+/// The nearest place on a row of points, seen from above (MathEx.ClosestPointOnPolygon). Corners don't pull. `closed` joins
+/// the last point to the first.
 pub fn on_edge(p:be.core.Vec3,ring:Vec<be.core.Vec3>,closed:bool) -> be.core.Vec3 {
     let best = p
     let least:f32 = 1.0e9
@@ -39,7 +37,6 @@ pub fn on_edge(p:be.core.Vec3,ring:Vec<be.core.Vec3>,closed:bool) -> be.core.Vec
         let d = flat_of(q.sub(p)).length()
         if d < least { least = d; best = q }
     }
-    for c in ring { if flat_of(c.sub(best)).length() < CORNER_PULL { return c } }
     best
 }
 
@@ -94,12 +91,12 @@ test "a nearly square corner becomes square, a slanting one stays" {
     assert be.core.abs(on.x-on.z) < 0.001 && be.core.abs(on.x-5.05) < 0.001
 }
 
-test "a point sits on the edge below it, and jumps to a corner" {
+test "a point sits on the edge below it, and at a corner only past it" {
     let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,0.0)]
     let p = on_edge(be.core.Vec3.new(5.0,7.0,-3.0),ring,true)
     assert be.core.abs(p.x-5.0) < 0.001 && p.z == 0.0 && p.y == 0.0
     assert be.core.abs(on_edge(be.core.Vec3.new(4.0,0.0,3.0),ring,false).z-3.0) < 0.001
-    assert on_edge(be.core.Vec3.new(9.5,0.0,-1.0),ring,true) == ring[3]
+    assert on_edge(be.core.Vec3.new(11.0,0.0,-1.0),ring,true) == ring[3] && be.core.abs(on_edge(be.core.Vec3.new(9.5,0.0,-1.0),ring,true).x-9.5) < 0.001
 }
 
 test "an edge may not cut through another" {

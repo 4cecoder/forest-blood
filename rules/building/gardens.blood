@@ -1,0 +1,77 @@
+namespace forest.rules
+
+// A garden's bed: the original's GardenArchitect. The first press keeps a square where it lies; then it grows towards
+// where the player looks, and half logs go round it. Nothing grows in it yet.
+
+/// GardenArchitect._size before it grows, and _maxSize.
+pub const BED_LEAST:f32 = 5.0
+pub const BED_MOST:f32 = 25.0
+/// How far over or under the bed's own height the player may look to keep its size.
+pub const BED_LEVEL:f32 = 0.25
+// _maxLogScale: a side's logs are stretched up to this; each is one of the player's.
+const BED_STRETCH:f32 = 1.25
+// A side goes past its corner by parts of the log's width, and a log a little over the one before.
+const BED_EDGE:f32 = 0.95
+const BED_LAP:f32 = 0.99
+/// How much wider than the bed its earth is.
+pub const BED_EARTH:f32 = 1.05
+
+/// The four corners of a bed begun at `at`, in the order that its logs go round, grown towards `look`. Both are in the
+/// space that `at` takes to the world. Without `look` it is the square.
+pub fn bed_ring(at:be.core.Float4x4,look:Option<be.core.Vec3>) -> Vec<be.core.Vec3> {
+    let to = look ?? be.core.Vec3.ZERO
+    let (x0,x1) = bed_side(to.x)
+    let (z0,z1) = bed_side(to.z)
+    [at.transform(be.core.Vec3.new(x0,0.0,z0)),at.transform(be.core.Vec3.new(x1,0.0,z0)),at.transform(be.core.Vec3.new(x1,0.0,z1)),at.transform(be.core.Vec3.new(x0,0.0,z1))]
+}
+
+// Where a side begins and ends: half the square behind the place, and the rest before it, whichever way that is.
+fn bed_side(to:f32) -> (f32,f32) {
+    let way:f32 = if to < 0.0 { -1.0 } else { 1.0 }
+    let begin = -0.5*BED_LEAST*way
+    (begin,begin+way*be.core.min(be.core.abs(to)+BED_LEAST,BED_MOST))
+}
+
+/// The logs round a bed, side after side. `log` is a floor log's box; its model begins at zero and runs along z.
+pub fn bed_logs(ring:Vec<be.core.Vec3>,log:be.core.Vec3) -> Vec<Timber> {
+    let out:Vec<Timber> = []
+    if ring.len() != 4 { return out }
+    let over = log.x*0.5*BED_EDGE
+    for k in 0..4 {
+        let (a,b,c) = (ring[k],ring[(k+1)%4],ring[(k+2)%4])
+        let (way,next) = (b.sub(a),c.sub(b))
+        if way.length() < 0.001 || next.length() < 0.001 { continue }
+        let (along,out_) = (way.scale(1.0/way.length()),next.scale(-1.0/next.length()))
+        let long = (way.length()+log.x)/log.z
+        let n = be.core.max(be.core.ceil(long/BED_STRETCH),1.0)
+        let from = a.sub(along.scale(over*2.0)).add(out_.scale(over))
+        for i in 0..n.to_u64() { out.push(Timber { at:faced(from.add(along.scale(i.to_f32()*log.z*BED_LAP*long/n)),along,be.core.Vec3.new(1.0,1.0,long/n)),long:long/n }) }
+    }
+    out
+}
+
+const BED_LOG:be.core.Vec3 = be.core.Vec3 { x:1.316,y:0.68,z:12.68 }
+
+test "a bed is a square of four logs, and grows the way the player looks up to 25 metres" {
+    let at = be.core.Float4x4.translate(be.core.Vec3.new(10.0,2.0,0.0))
+    let small = bed_ring(at,.None)
+    assert small[0] == be.core.Vec3.new(7.5,2.0,-2.5) && small[2] == be.core.Vec3.new(12.5,2.0,2.5) && bed_logs(small,BED_LOG).len() == 4
+    let back = bed_ring(at,.Some(be.core.Vec3.new(-7.0,0.1,40.0)))
+    // Its near side stays, and the far ones are 12 and 25 metres off.
+    assert back[0].x == 12.5 && back[1].x == 0.5 && back[1].z == -2.5 && back[2].z == 22.5 && back[2].y == 2.0
+    let logs = bed_logs(back,BED_LOG)
+    assert logs.len() == 6
+    for t in logs { assert t.at.determinant() > 0.0 && t.long <= BED_STRETCH }
+}
+
+test "a bed's logs lie outside it and pass its corners" {
+    let ring = bed_ring(be.core.Float4x4.IDENTITY,.None)
+    let over = 1.316*0.475
+    for t in bed_logs(ring,BED_LOG) {
+        let (a,b) = (t.at.c3,t.at.transform(be.core.Vec3.new(0.0,0.0,BED_LOG.z)))
+        let far = be.core.max(be.core.abs(a.x+b.x),be.core.abs(a.z+b.z))*0.5
+        // The middle of each is half a bed and its own half width out, whichever side it's on.
+        assert be.core.abs(far-(2.5+over)) < 0.1
+        assert be.core.abs(t.long*BED_LOG.z-6.316) < 0.01
+    }
+}

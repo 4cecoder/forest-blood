@@ -37,6 +37,18 @@ Exit 0 means all selected checks passed, 1 indicates missing or differing data a
 request or unavailable input. An unsupported format limits the report to format checks.
 `python3 tests/parity_command.py` exercises a wrong timestep, missing files and incompatible data using a temporary inspector.
 
+## Every plan of the survival book
+
+`tools/play plans` needs the inspector and the installation; without the game it says `skipped` and exits with 0. For every
+plan it compares the ingredients with the installation's own bytes, which `tools/plans.py` reads apart from the engine. Each
+plan that can be placed is put down in memory, filled piece by piece, saved and loaded, half full and finished. The numbers
+that drawn plans go by are compared with the original's scripts.
+
+`missing` and `partly` come from two lists in `tools/plans.py`, with the issue that each waits for. A plan that can't be
+placed and isn't listed fails the check, and so does one that is listed and can. Not seen: what it looks like, where the
+original would refuse a place, and how many logs a drawn plan of some length takes there.
+`python3 tests/plans_command.py` tests the comparison with made-up data, and is part of `check`.
+
 ## Smoke performance limits
 
 Run `tools/play smoke` with the matching viewer build. The JSON includes measurements under
@@ -78,6 +90,8 @@ Play and test Forest Blood without a desktop. Made for AI agents and scripts: ev
 
   tools/play run STEP...        start the built viewer on a private screen, do the steps, report what happened
   tools/play smoke              play the standard scenarios side by side and check them
+  tools/play plans              every plan of the survival book: its ingredients against the installation's, placed, filled, saved and
+                                loaded, or on the list of missing ones. Without the game it passes over
   tools/play check              types, lint, unit tests and the build, side by side
   tools/play leaks [--double] [NAME...]   repeat actions and fail on excess CPU or GPU memory growth
   tools/play all                check, then smoke
@@ -104,6 +118,9 @@ Steps for run, in order:
   wait:S       wait S seconds                    until:TEXT   wait (20 s at most) until the trace shows TEXT
   shot:NAME    save a PNG, and the state beside it
   give:ID:N,.. put items in a new game's bag (FOREST_GIVE), wherever in the steps it stands
+  stand:X:Z:YAW      begin a new game at that place on the map, looking that way (FOREST_STAND), wherever in the steps it stands
+  built:KIND:X:Z,..  finished buildings in a new game (FOREST_BUILT), wherever in the steps it stands
+  plan:KIND    take that plan from the survival book
   idle[:MAX]   measure CPU for a second          expect:TEXT  fail unless the latest state contains TEXT
   site:N       wake at crash site N (FOREST_SITE), wherever in the steps it stands; else any of them
   intro        play a new game's opening (else FOREST_SKIP_INTRO leaves it out), wherever in the steps it stands

@@ -6,6 +6,12 @@ namespace forest.rules
 /// How far ahead of the player the three placers are, from level 2: close, middling and far.
 pub const PLACER_AHEAD:[f32;3] = [4.0022,10.02405,18.86194]
 
+// SpherecastAnchoring._anchorCastRadius.
+const CASTER_RADIUS:f32 = 1.25
+/// How far off a plan finds what it goes on or is tied to: a ball is cast towards a placer, `ratio` of the way less its own
+/// width (_castDistanceRatio), and meets what is one radius before it. The eye's height over the placer is left out.
+pub fn caster_reach(away:u64,ratio:f32) -> f32 { PLACER_AHEAD[away]*ratio-CASTER_RADIUS }
+
 // KeepAboveTerrain.Update: the ghost turns at 60 degrees a second, and three times as fast once the key was held this long.
 const TURN_SLOW:f32 = 60.0
 const TURN_FAST_AFTER:f32 = 0.5

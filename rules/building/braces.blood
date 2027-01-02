@@ -1,0 +1,51 @@
+namespace forest.rules
+
+// Sticks and rocks against the foot of a spiked wall: the original's WallDefensiveChunkReinforcement.
+
+/// _stickCostPerLog and _rockCostPerLog, for each log of the wall, in the order the plan asks for them.
+pub const BRACE_STICKS:u64 = 2
+pub const BRACE_ROCKS:u64 = 3
+/// How far the original looks for a wall to brace (_castDistanceRatio on the middle placer).
+pub const BRACE_REACH:f32 = 1.1
+
+/// Where each log's part of it goes, from the wall's first end on. `side` is a place on the side that it leans against, and
+/// `log` the spiked log's box.
+pub fn brace_places(a:be.core.Vec3,b:be.core.Vec3,side:be.core.Vec3,log:be.core.Vec3) -> Vec<be.core.Float4x4> {
+    let way = b.sub(a)
+    let flat = flat_of(way)
+    if flat.length() < 0.001 { return [] }
+    let n = be.core.max(be.core.round(way.length()/log.z),1.0)
+    let along = flat.scale(1.0/flat.length())
+    let step = along.scale(way.length()/n).add(up(way.y/flat.length()*log.z))
+    let looks = if brace_right(a,b,side) { along } else { along.scale(-1.0) }
+    Vec.from_fn(n.to_u64(),|i| faced(a.add(step.scale(i.to_f32())),looks,be.core.Vec3.splat(1.0)))
+}
+
+/// Whether `side` is to the right of the way from `a` to `b`.
+pub fn brace_right(a:be.core.Vec3,b:be.core.Vec3,side:be.core.Vec3) -> bool { up(1.0).cross(b.sub(a)).dot(side.sub(a)) > 0.0 }
+
+/// The leaning board that stops whoever walks into it: size, and place.
+pub fn brace_solid(a:be.core.Vec3,b:be.core.Vec3,side:be.core.Vec3) -> (be.core.Float4x4,be.core.Vec3) {
+    let long = b.sub(a).length()
+    let lean:f32 = if brace_right(a,b,side) { 34.0 } else { 146.0 }
+    let (s,c) = (be.core.sin(lean*0.01745329252),be.core.cos(lean*0.01745329252))
+    let frame = faced(a,b.sub(a),be.core.Vec3.splat(1.0))
+    let turn = placed(be.core.Vec3.ZERO,be.core.Vec3.new(c,s,0.0),be.core.Vec3.new(-s,c,0.0),be.core.Vec3.new(0.0,0.0,1.0))
+    (frame.mul(turn).mul(be.core.Float4x4.translate(be.core.Vec3.new(2.0,0.0,long*0.5-0.5))),be.core.Vec3.new(3.0,0.5,long))
+}
+
+test "a brace goes along the wall on the side it was put" {
+    let log = be.core.Vec3.new(1.292,8.924,1.259)
+    let (a,b) = (be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,6.3))
+    let right = be.core.Vec3.new(3.0,0.0,2.0)
+    let p = brace_places(a,b,right,log)
+    assert p.len() == 5 && p[0].transform(be.core.Vec3.ZERO) == a && be.core.abs(p[4].c3.z-5.04) < 0.01
+    // What is to the right of the model is on that side, and the board too.
+    assert p[2].transform(be.core.Vec3.new(1.0,0.0,0.0)).x > 0.9 && brace_places(a,b,right.scale(-1.0),log)[2].transform(be.core.Vec3.new(1.0,0.0,0.0)).x < -0.9
+    for s in [right,right.scale(-1.0)] {
+        let (at,size) = brace_solid(a,b,s)
+        let m = at.transform(be.core.Vec3.ZERO)
+        assert m.x*s.x > 0.0 && m.y > 0.5 && size.z == 6.3 && at.determinant() > 0.0
+    }
+    assert brace_places(a,a,right,log).is_empty()
+}

@@ -3,10 +3,11 @@ namespace forest.rules
 // The plans that are drawn from point to point, and what each asks of its points.
 
 @derive(Copy, Eq)
-pub enum Shape { Fence { f:Fence }, Foundation, Floor, Roof, Stairs }
+pub enum Shape { Fence { f:Fence }, Foundation, Floor, Roof, Stairs, Garden, Dock, Bridge, Brace, Hole }
 
 pub fn shape_of(kind:u64) -> Option<Shape> {
-    match kind { 85 => .Some(.Foundation), 82 => .Some(.Floor), 81 => .Some(.Roof), 83 => .Some(.Stairs), _ => if fence_of(kind) is .Some(f) { .Some(.Fence { f }) } else { .None } }
+    match kind { 85 => .Some(.Foundation), 82 => .Some(.Floor), 81 => .Some(.Roof), 83 => .Some(.Stairs), 91 | 92 => .Some(.Garden), 84 => .Some(.Dock), 162 => .Some(.Bridge), 281 => .Some(.Brace), 87 => .Some(.Hole),
+        _ => if fence_of(kind) is .Some(f) { .Some(.Fence { f }) } else { .None } }
 }
 
 /// Each architect script's _maxPoints and _minAngleBetweenEdges; the points that are enough; whether the points make a
@@ -16,17 +17,20 @@ pub struct Drawing { pub most:u64, pub angle:f32, pub enough:u64, pub ring:bool,
 
 pub fn drawing_of(s:Shape) -> Drawing {
     match s {
-        .Fence { .. } => Drawing { most:WALL_POINTS,angle:WALL_ANGLE,enough:2,ring:false,on_top:false },
+        .Fence { f } => Drawing { most:WALL_POINTS,angle:if f == .Path { PATH_ANGLE } else { WALL_ANGLE },enough:2,ring:false,on_top:false },
         .Foundation => Drawing { most:FOUNDATION_POINTS,angle:FOUNDATION_ANGLE,enough:3,ring:true,on_top:false },
         .Floor | .Roof => Drawing { most:20,angle:45.0,enough:3,ring:true,on_top:true },
-        .Stairs => Drawing { most:50,angle:90.0,enough:2,ring:false,on_top:false }
+        .Stairs => Drawing { most:50,angle:90.0,enough:2,ring:false,on_top:false },
+        .Dock => Drawing { most:DOCK_POINTS,angle:DOCK_ANGLE,enough:2,ring:false,on_top:false },
+        // These aren't drawn point by point; each has its own way to be placed.
+        .Garden | .Bridge | .Brace | .Hole => Drawing { most:2,angle:0.0,enough:2,ring:false,on_top:false }
     }
 }
 
 /// How high over its own points a wall, a foundation or a floor ends, where others may stand on it: GetHeight of each
 /// architect. `wide` is the width of its log.
 pub fn top_of(s:Shape,wide:f32) -> Option<f32> {
-    match s { .Fence { f } => if f == .Wall { .Some(0.92*5.0*wide) } else { .None }, .Foundation => .Some(wide*0.5), .Floor => .Some(wide*0.45), .Roof | .Stairs => .None }
+    match s { .Fence { f } => if f == .Wall { .Some(0.92*5.0*wide) } else { .None }, .Foundation => .Some(wide*0.5), .Floor => .Some(wide*0.45), .Roof | .Stairs | .Garden | .Dock | .Bridge | .Brace | .Hole => .None }
 }
 
 /// How far under that top a floor's or a roof's own points are (FloorArchitect and RoofArchitect, SupportHeight).

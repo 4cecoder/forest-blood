@@ -70,6 +70,36 @@ fn given_satchel(c:forest.rules.Catalog) -> forest.rules.Satchel needs { std.sys
     out
 }
 
+// The numbers of one part of a test's wish, as "82:10.5:-4".
+fn wished(part:str) -> Vec<f32> {
+    let out:Vec<f32> = []
+    for p in part.trim().split(":") { let n:Option<f32> = try std.num.parse_f32(p); if n is .Some(v) { out.push(v) } }
+    out
+}
+
+// Tests of a new game begin where they need to: FOREST_STAND="120:-45:90" is a place on the map and the way to look.
+fn stand_as_wished(world:forest.host.Outdoors,mut s:forest.host.Session) needs { std.sys.Env } {
+    let to = wished(std.os.env("FOREST_STAND") ?? "")
+    if to.len() != 3 { return }
+    s.eye.pos = be.core.Vec3.new(to[0],(forest.host.ground_height(world.land,to[0],to[1]) ?? 0.0)+EYE_HEIGHT,to[1])
+    s.eye.yaw = to[2]/DEGREES
+    s.eye.pitch = 0.0
+}
+
+// And what stands there, finished: FOREST_BUILT="200:120:-60,82:130:-60" is a kind and a place each.
+fn build_as_wished(mut ui:Ui,mut g:Game) needs { Display,Gl,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
+    if ui.cards.is_empty() { return }
+    for part in (std.os.env("FOREST_BUILT") ?? "").split(",") {
+        let to = wished(part)
+        if to.len() != 3 || to[0] < 0.0 { continue }
+        let .Some(k) = forest.host.plan_of(ui.cards[0].out.plans,to[0].to_u64()) else { continue }
+        let y = forest.host.ground_height(ui.cards[0].out.land,to[1],to[2]) ?? 0.0
+        let lot = forest.host.sample_lot(ui.cards[0].out.plans.all[k],be.core.Vec3.new(to[1],y,to[2]))
+        lot.done = true
+        add_stead(mut ui,mut g,lot)
+    }
+}
+
 /// Where playing goes on from, and where it stopped. The last two let newer code take over: see viewer/live.
 enum Standing { Title, Open { run:Run, home:str, own:Option<Run> }, Playing { game:Game }, Left }
 
@@ -99,6 +129,7 @@ fn open_game(mut ui:Ui,data:str,move run:Run,home:str,own:Option<Run>) -> Option
     if move opened.world is .Some(world) {
         if fresh && world.flight.is_empty() { std.sys.Stdio.eprintln("Could not read the opening; starting in the wreck") }
         arrive(mut world,mut session,run.site)
+        if saved.is_none() { stand_as_wished(world,mut session) }
         forest.host.make_solid(world,mut session)
         forest.host.settle(mut world,session)
         if make_card(move world) is .Some(card) { ui.cards.push(card) }
@@ -112,6 +143,7 @@ fn open_game(mut ui:Ui,data:str,move run:Run,home:str,own:Option<Run>) -> Option
     let usual = std.mem.replace(mut ui.home,home.clone())
     begin_systems(mut ui,mut g)
     ui.home = usual
+    if saved.is_none() { build_as_wished(mut ui,mut g) }
     if own is .Some(r) { g.run.slot = r.slot; g.run.shared = r.shared }
     .Some(g)
 }

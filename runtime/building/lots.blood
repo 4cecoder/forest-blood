@@ -12,7 +12,9 @@ pub struct Meal { pub item:u64, pub age:f32 = 0.0 }
 pub struct Lot {
     pub kind:u64, pub at:Vec<f32> = [], pub ends:Vec<f32> = [], pub given:Vec<u64> = [], pub done:bool = false,
     pub flame:forest.rules.Flame = forest.rules.Flame { fuel:0.0 }, pub charred:bool = false,
-    pub meals:Vec<Meal> = [], pub store:u64 = 0, pub water:f32 = 0.0
+    pub meals:Vec<Meal> = [], pub store:u64 = 0, pub water:f32 = 0.0,
+    /// Holes cut in a floor or a roof.
+    pub holes:Vec<forest.rules.Hole> = []
 }
 
 @derive(std.Json)
@@ -38,6 +40,8 @@ pub fn lot_matrix(l:Lot) -> be.core.Float4x4 {
 fn sound_lot(l:Lot) -> bool {
     for v in l.at { if !v.is_finite() { return false } }
     for v in l.ends { if !v.is_finite() { return false } }
+    if l.holes.len() > forest.rules.HOLES_MOST { return false }
+    for h in l.holes { if !(h.x.is_finite() && h.z.is_finite() && h.turn.is_finite()) { return false } }
     for m in l.meals { if !m.age.is_finite() { return false } }
     l.flame.fuel.is_finite() && l.flame.wait.is_finite() && l.water.is_finite() && (l.at.len() == 7 && l.ends.is_empty() || l.at.is_empty() && l.ends.len() >= 6 && l.ends.len()%3 == 0)
 }

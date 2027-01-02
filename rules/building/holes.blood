@@ -1,0 +1,81 @@
+namespace forest.rules
+
+// Holes in floors and roofs: the original's FloorHoleArchitect. A floor keeps its holes, and its rows leave them out.
+
+/// Half of the hole's sides (_holeSize): 7.6 metres by 5.
+pub const HOLE_HALF:(f32,f32) = (3.8,2.5)
+/// How many holes one floor or roof may have.
+pub const HOLES_MOST:u64 = 20
+
+/// A hole as it is saved: its middle, and its turn in degrees.
+@derive(Copy, Eq, std.Json)
+pub struct Hole { pub x:f32, pub z:f32, pub turn:f32 }
+
+/// The corners of a hole, at height `y`.
+pub fn hole_ring(h:Hole,y:f32) -> Vec<be.core.Vec3> {
+    let (s,c) = (be.core.sin(h.turn*0.01745329252),be.core.cos(h.turn*0.01745329252))
+    let (x,z) = HOLE_HALF
+    let corners:[(f32,f32);4] = [(x,z),(x,-z),(-x,-z),(-x,z)]
+    [be.core.Vec3.new(h.x+c*a+s*b,y,h.z+c*b-s*a) for (a,b) in corners]
+}
+
+/// The parts of the way from `a` to `b` that no hole takes, as shares of it from 0 to 1.
+pub fn beside_holes(a:be.core.Vec3,b:be.core.Vec3,holes:Vec<Hole>) -> Vec<(f32,f32)> {
+    let left:Vec<(f32,f32)> = [(0.0,1.0)]
+    for h in holes {
+        let .Some((from,to)) = in_hole(a,b,h) else { continue }
+        let next:Vec<(f32,f32)> = []
+        for (p,q) in left {
+            if to <= p || from >= q { next.push((p,q)); continue }
+            if from > p+SHORTEST { next.push((p,from)) }
+            if to < q-SHORTEST { next.push((to,q)) }
+        }
+        left = next
+    }
+    left
+}
+// Ends shorter than this part of a row aren't kept.
+const SHORTEST:f32 = 0.002
+
+// Where a way is inside a hole, seen from above: a box clipped in its own two directions.
+fn in_hole(a:be.core.Vec3,b:be.core.Vec3,h:Hole) -> Option<(f32,f32)> {
+    let (s,c) = (be.core.sin(h.turn*0.01745329252),be.core.cos(h.turn*0.01745329252))
+    let half:[f32;2] = [HOLE_HALF.0,HOLE_HALF.1]
+    let from:[f32;2] = [c*(a.x-h.x)-s*(a.z-h.z),s*(a.x-h.x)+c*(a.z-h.z)]
+    let to:[f32;2] = [c*(b.x-h.x)-s*(b.z-h.z),s*(b.x-h.x)+c*(b.z-h.z)]
+    let (near,far) = (0.0f32,1.0f32)
+    for k in 0..2 {
+        let d = to[k]-from[k]
+        if be.core.abs(d) < 1.0e-6 { if be.core.abs(from[k]) >= half[k] { return .None }; continue }
+        let (one,two) = ((-half[k]-from[k])/d,(half[k]-from[k])/d)
+        near = be.core.max(near,be.core.min(one,two))
+        far = be.core.min(far,be.core.max(one,two))
+    }
+    if far-near < 1.0e-5 { .None } else { .Some((near,far)) }
+}
+
+/// Whether a hole takes anything of a ring: one of its rows loses a part.
+pub fn hole_cuts(ring:Vec<be.core.Vec3>,h:Hole,wide:f32) -> bool {
+    let (_,rows) = chord_rows(ring,wide)
+    for (a,b) in rows { if in_hole(a,b,h).is_some() { return true } }
+    false
+}
+
+test "a way through a hole keeps its two ends, and one beside it is whole" {
+    let h = Hole { x:10.0,z:0.0,turn:0.0 }
+    let (a,b) = (be.core.Vec3.ZERO,be.core.Vec3.new(20.0,0.0,0.0))
+    let p = beside_holes(a,b,[h])
+    assert p.len() == 2 && be.core.abs(p[0].1-0.31) < 0.001 && be.core.abs(p[1].0-0.69) < 0.001
+    // Turned by a quarter it's narrower this way.
+    assert be.core.abs(beside_holes(a,b,[Hole { x:10.0,z:0.0,turn:90.0 }])[0].1-0.375) < 0.001
+    assert beside_holes(a.add(be.core.Vec3.new(0.0,0.0,2.6)),b.add(be.core.Vec3.new(0.0,0.0,2.6)),[h]) == [(0.0f32,1.0f32)]
+    assert beside_holes(a,b,[h,Hole { x:3.0,z:0.0,turn:0.0 },Hole { x:17.0,z:0.0,turn:0.0 }]).is_empty()
+    assert beside_holes(a,b,[]).len() == 1
+}
+
+test "a hole's corners are where its turn takes them, and it must reach the floor" {
+    let r = hole_ring(Hole { x:1.0,z:2.0,turn:90.0 },5.0)
+    assert be.core.abs(r[0].x-3.5) < 0.001 && be.core.abs(r[0].z+1.8) < 0.001 && r[0].y == 5.0
+    let ring:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,10.0),be.core.Vec3.new(10.0,0.0,0.0)]
+    assert hole_cuts(ring,Hole { x:5.0,z:5.0,turn:20.0 },1.3) && !hole_cuts(ring,Hole { x:30.0,z:5.0,turn:20.0 },1.3)
+}

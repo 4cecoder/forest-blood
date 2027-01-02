@@ -1,0 +1,118 @@
+namespace forest.rules
+
+// A dock: the original's DockArchitect. Half logs lie across the way from point to point over the water, on stilts.
+
+/// The ghost's _maxEdgeLength, and _maxPoints. Edges may turn by 30 degrees (_maxAngleBetweenEdges), which `bends` counts
+/// from the other side.
+pub const DOCK_EDGE:f32 = 30.0
+pub const DOCK_POINTS:u64 = 6
+pub const DOCK_ANGLE:f32 = 150.0
+/// How high over the water it lies.
+pub const DOCK_OVER:f32 = 2.0
+// groundToWaterMaxDistance, and how far under the ground water still counts as its own.
+const DOCK_SHORE:f32 = 1.3
+const DOCK_DRY:f32 = 1.0
+// _logCost: one log of the player's makes two across.
+const DOCK_MAKES:u64 = 2
+// Each second stretch is a little lower, so that logs don't lie in each other.
+const DOCK_RAISED:f32 = 0.2
+const STILT_EACH:u64 = 4
+// The stilt's top is this far over the log it holds.
+const STILT_UP:f32 = 1.0
+
+/// What height a dock counts from: the water here, or the ground where that is a little higher. None where there is no
+/// water near enough. `land` is the highest dry thing.
+pub fn dock_water(water:Option<f32>,land:f32) -> Option<f32> {
+    let .Some(w) = water else { return .None }
+    if w+DOCK_SHORE > land-DOCK_DRY { .Some(be.core.max(w,land-DOCK_DRY)) } else { .None }
+}
+
+/// The next point, no further off than an edge may be.
+pub fn dock_point(last:be.core.Vec3,p:be.core.Vec3) -> be.core.Vec3 {
+    let way = p.sub(last)
+    if way.length() <= DOCK_EDGE { p } else { last.add(way.scale(DOCK_EDGE/way.length())) }
+}
+
+/// A stilt: where it stands, and the place whose ground says how long it is.
+@derive(Copy)
+pub struct Stilt { pub at:be.core.Vec3, pub over:be.core.Vec3 }
+
+pub struct Dock { pub steps:Vec<be.core.Float4x4>, pub stilts:Vec<Stilt>, pub solids:Vec<(be.core.Float4x4,be.core.Vec3)> }
+
+/// `log` is a step's box: wide, high, and long across the way.
+pub fn dock_pieces(points:Vec<be.core.Vec3>,log:be.core.Vec3) -> Dock {
+    let out = Dock { steps:[],stilts:[],solids:[] }
+    let aside = log.z*0.5+log.x*0.3
+    for i in 1..points.len() {
+        let (a,b) = (points[i-1],points[i])
+        let flat = flat_of(b.sub(a))
+        if flat.length() < 0.001 { continue }
+        let step = flat.scale(log.x/flat.length())
+        let across = up(1.0).cross(flat)
+        let side = across.scale(aside/across.length())
+        let n = be.core.ceil(flat.length()/log.x).to_u64()
+        let from = if i%2 == 1 { a.add(up(DOCK_RAISED)) } else { a }
+        for k in 0..n {
+            let at = from.add(step.scale(k.to_f32()))
+            out.steps.push(faced(at,across,be.core.Vec3.splat(1.0)))
+            let last = k+1 == n
+            if k%STILT_EACH != 0 && !last { continue }
+            // At a bend the two sides of the inner corner share one.
+            let (right,left) = (true,true)
+            if last && i+1 < points.len() {
+                let (back,on) = (a.sub(b),points[i+1].sub(b))
+                if back.cross(on).y > 0.0 { right = false } else { left = false }
+                let middle = back.scale(1.0/back.length()).add(on.scale(1.0/be.core.max(on.length(),0.000001)))
+                if middle.length() > 0.001 { out.stilts.push(Stilt { at:at.add(middle.scale(aside/middle.length())).add(up(STILT_UP)),over:at }) }
+            }
+            if i > 1 && k == 0 { if b.sub(a).cross(points[i-2].sub(a)).y < 0.0 { right = false } else { left = false } }
+            if left { out.stilts.push(Stilt { at:at.add(side).add(up(STILT_UP)),over:at }) }
+            if right { out.stilts.push(Stilt { at:at.sub(side).add(up(STILT_UP)),over:at }) }
+        }
+        let long = b.sub(a).length()
+        out.solids.push((faced(from.add(b.sub(a).scale(0.5)).sub(up(0.34)),b.sub(a),be.core.Vec3.splat(1.0)),be.core.Vec3.new(log.z,log.y,long)))
+    }
+    out
+}
+
+/// A stilt's model in its place, when the ground under it is at `low`.
+pub fn stilt_at(s:Stilt,low:f32) -> be.core.Float4x4 {
+    be.core.Float4x4.translate(s.at).mul(be.core.Float4x4.scaling(be.core.Vec3.new(1.0,(be.core.abs(s.over.y-low)+STILT_UP)/POST_TALL,1.0)))
+}
+
+/// What a dock costs in logs: one a stilt, and one for two steps. An odd step left over is free, as in the original.
+pub fn dock_logs(d:Dock) -> u64 { d.stilts.len()+d.steps.len()/DOCK_MAKES }
+
+test "a dock counts from the water, or from a shore a little over it" {
+    assert dock_water(.Some(41.5),30.0) == .Some(41.5) && dock_water(.Some(41.5),43.0) == .Some(42.0)
+    assert dock_water(.Some(41.5),43.9).is_none() && dock_water(.None,0.0).is_none()
+}
+
+test "a straight dock has a step a log's width and two stilts at every fourth and the last" {
+    let way:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,13.0)]
+    let d = dock_pieces(way,STEP_LOG)
+    // Ten steps; stilts at the first, fifth, ninth and tenth.
+    assert d.steps.len() == 10 && d.stilts.len() == 8 && dock_logs(d) == 13 && d.solids.len() == 1
+    assert be.core.abs(be.core.abs(d.stilts[0].at.x)-(3.6+0.402)) < 0.001 && be.core.abs(d.steps[0].c3.y-0.2) < 0.0001
+    for s in d.steps { assert s.determinant() > 0.0 }
+    // Its foot is on the ground four metres down, one length of the model below its top.
+    let foot = stilt_at(d.stilts[0],-4.0).transform(be.core.Vec3.new(0.0,-POST_TALL,0.0))
+    assert be.core.abs(foot.y+4.0) < 0.001
+}
+
+test "where a dock bends, the inner corner has one stilt and the outer one keeps its own" {
+    for side in [-1.0f32,1.0f32] {
+        let way:Vec<be.core.Vec3> = [be.core.Vec3.ZERO,be.core.Vec3.new(0.0,0.0,13.0),be.core.Vec3.new(5.0*side,0.0,25.0)]
+        let d = dock_pieces(way,STEP_LOG)
+        let near:u64 = 0
+        for s in d.stilts { if be.core.abs(s.over.z-12.06) < 0.01 || s.over == way[1] { near += 1; assert s.at.x*side > 2.0 || s.at.x*side < -2.0 } }
+        // One shared, one on the outside, and one for the first step of the next stretch.
+        assert near == 3
+    }
+}
+
+test "a point too far off comes as near as an edge may be" {
+    let p = dock_point(be.core.Vec3.ZERO,be.core.Vec3.new(60.0,0.0,0.0))
+    assert p.x == 30.0 && dock_point(be.core.Vec3.ZERO,be.core.Vec3.new(6.0,0.0,0.0)).x == 6.0
+    assert bends(be.core.Vec3.new(1.0,0.0,0.0),be.core.Vec3.new(1.0,0.0,0.5),DOCK_ANGLE) && !bends(be.core.Vec3.new(1.0,0.0,0.0),be.core.Vec3.new(1.0,0.0,0.7),DOCK_ANGLE)
+}

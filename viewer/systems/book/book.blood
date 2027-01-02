@@ -204,7 +204,7 @@ fn book_loop(mut ui:Ui,mut book:Book,survival:forest.rules.Vitals) -> bool needs
             }
             show_frame(ui.s,ui.t,"Forest Blood - Survival book")
             dirty = false
-            if ui.trace && told != book.scene.leaves[leaf.to_u64()].name { told = book.scene.leaves[leaf.to_u64()].name.clone(); trace_book(told.clone()) }
+            if ui.trace && told != book.scene.leaves[leaf.to_u64()].name { told = book.scene.leaves[leaf.to_u64()].name.clone(); trace_book(book.scene,leaf,ui.w,ui.h) }
         }
         if busy && Display.pending(ui.s.display) == 0 { std.sys.Clock.sleep(std.time.nanos(4000000)); continue }
         for i in 0..64 {
@@ -260,7 +260,17 @@ fn refitted(from:Vec<u32>,w:u64,h:u64,wide:u64,high:u64) -> Vec<u32> {
     out
 }
 
-fn trace_book(move page:str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("TRACE ${std.json.encode(ScreenTrace { screen:["BOOK",page.clone()],selected:page })}") }
+// Scripts find the page's plans by their kind and its links by their page, with the place to click.
+fn trace_book(b:forest.host.BookScene,leaf:u32,w:u64,h:u64) needs { std.sys.Stdio } {
+    let page = b.leaves[leaf.to_u64()].name.clone()
+    let out = ScreenTrace { screen:["BOOK",page.clone()],selected:page }
+    for p in page_places(b,leaf,w,h) {
+        if p.x < 0.0 || p.y < 0.0 { continue }
+        let (x,y) = (p.x.to_u64(),p.y.to_u64())
+        match b.taps[p.view.to_u64()].touch { .Build { kind } => { out.plans.push([kind,x,y]) }, .Turn { leaf:to } => { out.chapters.push([to.to_u64(),x,y]) } }
+    }
+    std.sys.Stdio.eprintln("TRACE ${std.json.encode(out)}")
+}
 
 fn page_places(b:forest.host.BookScene,leaf:u32,w:u64,h:u64) -> Vec<Place> {
     let out:Vec<Place> = []

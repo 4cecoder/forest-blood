@@ -1,0 +1,194 @@
+namespace viewer
+
+// Plans that are placed in their own way: a garden grows from where it was begun, a dock goes out over water, a bridge hangs
+// between two finished buildings, a brace leans on a spiked wall, and a hole is cut in a floor. What their ghost shows is in
+// `Placing.shown`: the points that the finished one would keep.
+
+/// Whether a plan is one of these, rather than drawn on the ground or on top of something.
+fn joins_up(kind:u64) -> bool { if forest.rules.shape_of(kind) is .Some(s) { s is .Garden || s is .Dock || s is .Bridge || s is .Brace || s is .Hole } else { false } }
+
+fn step_joining(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool) -> bool {
+    let .Some(s) = forest.rules.shape_of(p.kind) else { return false }
+    let back = std.mem.take(mut g.hands.second)
+    let build = take_press(mut g,bit(ACT_BUILD) | bit(ACT_TAKE))
+    match s {
+        .Garden => step_bed(mut ui,mut g,mut p,k,click,build,back),
+        .Dock => step_dock(mut ui,mut g,mut p,k,click,build,back),
+        .Bridge => step_bridge(mut ui,mut g,mut p,k,click || build,back),
+        .Brace => step_brace(mut ui,mut g,mut p,click || build),
+        .Hole => step_hole(mut ui,mut g,mut p,k,click || build),
+        .Fence { .. } | .Foundation | .Floor | .Roof | .Stairs => false
+    }
+}
+
+// A click keeps the square where it is; then it grows towards the place looked at until the next press.
+fn step_bed(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool,build:bool,back:bool) -> bool {
+    let plan = ui.cards[0].out.plans.all[k]
+    if back { p.frame = .None }
+    let .Some(f) = p.frame else {
+        stand_whole(ui,g,mut p,k)
+        let at = forest.rules.stand_at(p.at,p.up,p.yaw)
+        p.shown = forest.rules.bed_ring(at,.None)
+        if click && p.clear { p.frame = .Some(at); play_cue(mut ui,.PlacePlan) }
+        return false
+    }
+    let (at,_) = aim(ui,g,plan.away)
+    let y = forest.host.floor_under(ui.cards[0].out,g.session,at).y+lift_of(plan)
+    let to = f.inverse().transform(be.core.Vec3.new(at.x,y,at.z))
+    p.shown = forest.rules.bed_ring(f,.Some(to))
+    p.clear = be.core.abs(to.y) < forest.rules.BED_LEVEL
+    if !p.clear || !(click || build) { return false }
+    add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.shown))
+    true
+}
+
+fn step_dock(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,click:bool,build:bool,back:bool) -> bool {
+    let plan = ui.cards[0].out.plans.all[k]
+    let n = p.points.len()
+    if back && n > 0 { p.points.truncate(n-1); return false }
+    let (at,_) = aim(ui,g,plan.away)
+    let f = forest.host.floor_under(ui.cards[0].out,g.session,at)
+    let dry = if f.wet { forest.host.ground_height(ui.cards[0].out.land,at.x,at.z) ?? f.y } else { f.y }
+    let level = forest.rules.dock_water(forest.host.water_height(ui.cards[0].out,at.x,at.z),dry)
+    let wide = plan.log_size.x
+    if n == 0 {
+        p.at = be.core.Vec3.new(at.x,if level is .Some(y) { y+forest.rules.DOCK_OVER } else { f.y+1.0 },at.z)
+        p.clear = level.is_some()
+        p.shown = [p.at,p.at.add(flat_ahead(g).scale(wide*0.8))]
+        if click && p.clear { p.points.push(p.at) }
+        return false
+    }
+    let last = p.points[n-1]
+    p.at = forest.rules.dock_point(last,be.core.Vec3.new(at.x,last.y,at.z))
+    let way = flat_way(last,p.at)
+    p.clear = level.is_some() && n < forest.rules.DOCK_POINTS && way.length() > plan.log_size.z && (n < 2 || forest.rules.bends(flat_way(p.points[n-2],last),way,forest.rules.DOCK_ANGLE))
+    p.shown = p.points.clone()
+    if way.length() > wide*0.5 { p.shown.push(p.at) } else if n == 1 { p.shown.push(last.add(flat_ahead(g).scale(wide*0.8))) }
+    if (click || build) && p.clear { p.points.push(p.at); p.shown = p.points.clone() }
+    if !build || p.points.len() < 2 { return false }
+    add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.points))
+    true
+}
+
+/// A place to tie a bridge to, and the building it belongs to.
+@derive(Copy)
+struct Hook { at:be.core.Vec3, stead:u64 }
+const SAME_HOOK:f32 = 0.05
+
+// Every hook of finished buildings that no bridge has taken.
+fn free_hooks(ui:Ui,g:Game,kind:u64) -> Vec<Hook> {
+    let taken:Vec<be.core.Vec3> = []
+    for s in g.building.all { if s.lot.kind == kind { taken.append_move(forest.host.lot_points(s.lot)) } }
+    let out:Vec<Hook> = []
+    for i in 0..g.building.all.len() {
+        let s = g.building.all[i]
+        if !s.lot.done { continue }
+        let plan = ui.cards[0].out.plans.all[plan_at(ui,s.lot.kind)]
+        if plan.free { continue }
+        for h in plan.hooks {
+            let at = s.up.at.transform(h)
+            let used = false
+            for t in taken { used = used || t.sub(at).length() < SAME_HOOK }
+            if !used { out.push(Hook { at,stead:i }) }
+        }
+    }
+    out
+}
+
+fn step_bridge(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,press:bool,back:bool) -> bool {
+    let plan = ui.cards[0].out.plans.all[k]
+    if back { p.points = [] }
+    let hooks = free_hooks(ui,g,p.kind)
+    if !p.points.is_empty() {
+        // The other end is at another building.
+        let mine = g.building.all.len()
+        for h in hooks { if h.at.sub(p.points[0]).length() < SAME_HOOK { mine = h.stead } }
+        hooks = [h for h in hooks if h.stead != mine]
+    }
+    let far = forest.rules.caster_reach(std.num.min(plan.away,2),forest.rules.HOOK_REACH)
+    let seen = forest.rules.hook_seen([h.at for h in hooks],g.session.eye.pos,look_way(g),far)
+    p.clear = seen.is_some()
+    let (at,look) = aim(ui,g,plan.away)
+    p.at = if seen is .Some(i) { hooks[i].at } else { be.core.Vec3.new(at.x,look,at.z) }
+    p.shown = if p.points.is_empty() { [p.at,p.at.add(flat_ahead(g).scale(plan.log_size.z))] } else { [p.points[0],p.at] }
+    if !press || !p.clear { return false }
+    p.points.push(p.at)
+    play_cue(mut ui,.PlacePlan)
+    if p.points.len() < 2 { return false }
+    add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.points))
+    true
+}
+
+// A finished spiked wall that has none yet takes one, on the side that is looked at.
+fn step_brace(mut ui:Ui,mut g:Game,mut p:Placing,press:bool) -> bool {
+    let (at,look) = aim(ui,g,1)
+    p.at = be.core.Vec3.new(at.x,look,at.z)
+    p.shown = []
+    p.clear = false
+    let .Some(h) = building_hit(ui,g,look_way(g),forest.rules.caster_reach(1,forest.rules.BRACE_REACH)) else { return false }
+    let wall = g.building.all[h.stead].lot
+    if forest.rules.fence_of(wall.kind) != .Some(.Spiked) || !wall.done { return false }
+    let ends = forest.host.lot_points(wall)
+    for s in g.building.all {
+        if s.lot.kind != p.kind { continue }
+        let own = forest.host.lot_points(s.lot)
+        if own.len() == 3 && own[0].sub(ends[0]).length() < SAME_HOOK && own[1].sub(ends[1]).length() < SAME_HOOK { return false }
+    }
+    p.shown = [ends[0],ends[1],h.at]
+    p.clear = true
+    if !press { return false }
+    add_stead(mut ui,mut g,forest.host.drawn_lot(p.kind,p.shown))
+    true
+}
+
+// How far under the place looked at a floor may be to be cut: the cutter's own box. A little over it, for what one looks at
+// from below, is a guess.
+const CUT_UNDER:f32 = 7.0
+const CUT_OVER:f32 = 1.0
+
+// Cuts every finished floor and roof there. What else stands in the hole stays, unlike in the original.
+fn step_hole(mut ui:Ui,mut g:Game,mut p:Placing,k:u64,press:bool) -> bool {
+    let plan = ui.cards[0].out.plans.all[k]
+    let (at,look) = aim(ui,g,plan.away)
+    p.at = be.core.Vec3.new(at.x,look,at.z)
+    p.yaw = g.session.eye.yaw*DEGREES+p.turn
+    let hole = forest.rules.Hole { x:at.x,z:at.z,turn:p.yaw }
+    let cuts:Vec<u64> = []
+    for i in 0..g.building.all.len() {
+        let l = g.building.all[i].lot
+        let .Some(s) = forest.rules.shape_of(l.kind) else { continue }
+        if !l.done || l.holes.len() >= forest.rules.HOLES_MOST || !(s is .Floor || s is .Roof) { continue }
+        let ring = forest.host.lot_points(l)
+        let (low,high) = (ring[0].y,ring[ring.len()-1].y)
+        if s is .Roof { ring.truncate(ring.len()-1) }
+        if low > look+CUT_OVER || high < look-CUT_UNDER { continue }
+        if forest.rules.hole_cuts(ring,hole,ui.cards[0].out.plans.all[plan_at(ui,l.kind)].log_size.x) { cuts.push(i) }
+    }
+    p.clear = !cuts.is_empty()
+    p.shown = forest.rules.hole_ring(hole,if p.clear { g.building.all[cuts[0]].lot.ends[1]+0.1 } else { look })
+    if !press || !p.clear { return false }
+    for i in cuts { g.building.all[i].lot.holes.push(hole); raise_again(mut ui,mut g,i) }
+    true
+}
+
+/// A building's own shape has changed: make it anew where it stands.
+fn raise_again(mut ui:Ui,mut g:Game,i:u64) {
+    forest.host.make_loose(mut g.session,mut g.building.all[i].stand)
+    let up = forest.host.raise_lot(ui.cards[0].out.plans.all[plan_at(ui,g.building.all[i].lot.kind)],g.building.all[i].lot,ui.cards[0].out,g.session)
+    g.building.all[i].up = up
+    if g.building.all[i].lot.done { forest.host.make_firm(mut g.session,mut g.building.all[i].stand,g.building.all[i].up.blocks) }
+    show_stead(mut ui,mut g,i)
+}
+
+fn joining_hint(ui:Ui,p:Placing) -> str {
+    let (build,turn) = (key_of(ui,ACT_BUILD),key_of(ui,ACT_ROTATE))
+    let .Some(s) = forest.rules.shape_of(p.kind) else { return "" }
+    match s {
+        .Garden => if p.frame.is_none() { "CLICK  BEGIN     $turn  ROTATE     ESC  CANCEL" } else if p.clear { "LOOK FURTHER TO GROW IT     $build  PLACE     RIGHT CLICK  TAKE BACK" } else { "NOT LEVEL     RIGHT CLICK  TAKE BACK" },
+        .Dock => if p.points.is_empty() { if p.clear { "CLICK  FIRST POINT     ESC  CANCEL" } else { "LOOK AT WATER     ESC  CANCEL" } } else { "CLICK  NEXT POINT     $build  LAST POINT     RIGHT CLICK  TAKE BACK" },
+        .Bridge => if !p.clear { "LOOK AT A BRIDGE'S PLACE ON A FINISHED BUILDING     ${if p.points.is_empty() { "ESC  CANCEL" } else { "RIGHT CLICK  TAKE BACK" }}" } else if p.points.is_empty() { "CLICK  FIRST END" } else { "CLICK  OTHER END     RIGHT CLICK  TAKE BACK" },
+        .Brace => if p.clear { "$build  PLACE     ESC  CANCEL" } else { "LOOK AT A SPIKED WALL     ESC  CANCEL" },
+        .Hole => if p.clear { "$build  CUT     $turn  ROTATE     ESC  CANCEL" } else { "LOOK AT A FLOOR OR A ROOF     ESC  CANCEL" },
+        .Fence { .. } | .Foundation | .Floor | .Roof | .Stairs => ""
+    }
+}

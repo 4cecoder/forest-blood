@@ -1,7 +1,8 @@
 namespace viewer
 
 // Building from the survival book. This file keeps what stands and says who takes each step; placing.blood chooses a place,
-// drawing.blood and covering.blood draw from point to point, filling.blood brings a plan its ingredients, hearth.blood and stores.blood are what finished things do, marks.blood shows
+// drawing.blood and covering.blood draw from point to point, joining.blood places gardens, docks, bridges, braces and holes,
+// filling.blood brings a plan its ingredients, hearth.blood and stores.blood are what finished things do, marks.blood shows
 // what the player can do, and ghost.blood and flames.blood draw.
 
 /// One plan or building: what is kept of it, what it consists of, and what shows of it now.
@@ -38,10 +39,7 @@ fn begin_building(mut ui:Ui,mut g:Game,base:str) needs { Display,Gl,std.sys.Cloc
 /// Whether the book can hand this plan over to be placed.
 fn can_plan(ui:Ui,kind:u64) -> bool {
     if ui.cards.is_empty() { return false }
-    if forest.rules.swap_of(kind) is .Some(s) { return can_plan(ui,s.1) }
-    let .Some(k) = forest.host.plan_of(ui.cards[0].out.plans,kind) else { return false }
-    let p = ui.cards[0].out.plans.all[k]
-    if p.free { !p.log.is_empty() } else { !p.needs.is_empty() }
+    forest.host.plan_ready(ui.cards[0].out.plans,kind)
 }
 
 fn step_building(mut ui:Ui,mut g:Game,dt:f32) -> bool needs { Display,Gl,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } {
@@ -82,15 +80,17 @@ fn trace_building(ui:Ui,g:Game) -> str {
     let done:u64 = 0
     let lit:u64 = 0
     let given:u64 = 0
+    let holes:u64 = 0
     for s in g.building.all {
         if s.lot.done { done += 1 }
         if s.lot.flame.lit { lit += 1 }
         for n in s.lot.given { given += n }
+        holes += s.lot.holes.len()
     }
     let meals = if ui.cards.is_empty() { 0 } else { ui.cards[0].ghosts.meals.len() }
     let placing = if g.building.placing is .Some(p) { "{\"kind\":${p.kind},\"clear\":${p.clear},\"points\":${p.points.len()},\"tall\":${p.tall ?? 0.0},\"at\":[${p.at.x},${p.at.y},${p.at.z}],\"yaw\":${p.yaw},\"pieces\":${ui.cards[0].ghosts.pieces.len()}}" } else { "null" }
     let near = match g.building.near { .Nothing => "", .Plan { at } => "plan ${g.building.all[at].lot.kind}", .Spot { at,.. } => "use ${g.building.all[at].lot.kind}" }
-    ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)},\"meals\":$meals}"
+    ",\"building\":{\"stands\":${g.building.all.len()},\"done\":$done,\"lit\":$lit,\"given\":$given,\"holes\":$holes,\"near\":\"$near\",\"placing\":$placing,\"shelter\":${near_shelter(ui,g)},\"warm\":${near_fire(g)},\"meals\":$meals}"
 }
 
 /// Keys that mean something to a building here, so that they don't open a screen: saving and crafting share one.
@@ -106,6 +106,8 @@ fn add_stead(mut ui:Ui,mut g:Game,move lot:forest.host.Lot) {
     let up = forest.host.raise_lot(ui.cards[0].out.plans.all[k],lot,ui.cards[0].out,g.session)
     let need = forest.host.raised_counts(up)
     if lot.given.len() != need.len() { lot.given = Vec.filled<u64>(need.len(),0) }
+    // One from an older save may have more than it takes now.
+    if !lot.done && !need.is_empty() && forest.rules.all_given(lot.given,need) { lot.done = true }
     let spot = up.at.transform(up.low.add(up.high).scale(0.5))
     let s = Stead { lot,spot,reach:up.high.sub(up.low).length()*0.5,up }
     if s.lot.done { forest.host.make_firm(mut g.session,mut s.stand,s.up.blocks) }

@@ -5,43 +5,94 @@ namespace forest.host
 
 fn log_prefab(s:forest.rules.Shape) -> str {
     match s {
-        .Fence { f } => match f { .Wall => "ExLog_WallBuilt", .Spiked => "ExLog_WallDefensiveBuilt", .Sticks => "ExLog_StickFenceBuilt", .Bones => "ExLog_BoneFenceBuilt", .Rocks => "StoneWall_1U" },
+        .Fence { f } => match f { .Wall => "ExLog_WallBuilt", .Spiked => "ExLog_WallDefensiveBuilt", .Sticks => "ExLog_StickFenceBuilt", .Bones => "ExLog_BoneFenceBuilt", .Rocks => "StoneWall_1U", .Path => "ExLog_RockPathBuilt" },
         .Foundation => "ExLog_FoundationBuilt",
-        .Floor => DECK_PREFAB,
+        .Floor | .Hole => DECK_PREFAB,
         .Roof => "ExLog_RoofBuilt",
-        .Stairs => "ExLog_StairsBuilt_2"
+        .Stairs | .Dock => "ExLog_StairsBuilt_2",
+        .Garden => "ExLog_FloorBuilt_1",
+        .Bridge => "ExLog_BridgeFlatBuilt_1",
+        .Brace => BRACE_PREFAB
     }
 }
 const DECK_PREFAB:str = "ExLog_FloorBuilt_3"
 const POST_PREFAB:str = "ExLog_StairsStiltBuilt"
+const BRACE_PREFAB:str = "ExLog_WallDefensiveReinforcement"
+
+// The ghost's own log, whose box says how many logs a plan takes. Finished ones are a little wider or narrower; where both
+// are the same none is named.
+fn measure_prefab(s:forest.rules.Shape) -> str {
+    match s {
+        .Foundation => "Ghost_ExLog_Foundation",
+        .Floor | .Hole | .Garden => DECK_MEASURE,
+        .Stairs | .Dock => "Ghost_ExLog_Stairs",
+        .Brace => "ExLog_WallDefensiveBuilt",
+        .Fence { .. } | .Roof | .Bridge => log_prefab(s)
+    }
+}
+const DECK_MEASURE:str = "Ghost_ExLog_Floor"
 const ROCK_PREFABS:[str;5] = ["StoneWall_1U","StoneWall_2U","StoneWall_3U","StoneWall_4U","StoneWall_51U"]
 
 fn read_logs(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,mut p:Plan) {
     let .Some(shape) = forest.rules.shape_of(p.kind) else { return }
-    let (log,size) = sized_pieces(s,mut w,casts,log_prefab(shape))
-    p.log = log
+    // Without a measure it can't be drawn: then the book says so.
+    let .Some(size) = measured(s,w,casts,measure_prefab(shape)) else { return }
     p.log_size = size
-    if forest.rules.fence_of(p.kind) == .Some(.Rocks) { for name in ROCK_PREFABS { p.chunks.push(named_pieces(s,mut w,casts,name)) } }
-    if shape == .Foundation || shape == .Stairs {
-        let (deck,thick) = sized_pieces(s,mut w,casts,if shape == .Stairs { POST_PREFAB } else { DECK_PREFAB })
-        p.deck = deck
-        p.deck_size = thick
+    p.log = named_pieces(s,mut w,casts,log_prefab(shape),"")
+    if forest.rules.fence_of(p.kind) == .Some(.Rocks) { for name in ROCK_PREFABS { p.chunks.push(named_pieces(s,mut w,casts,name,"")) } }
+    match shape {
+        .Foundation => { p.deck = named_pieces(s,mut w,casts,DECK_PREFAB,""); p.deck_size = measured(s,w,casts,DECK_MEASURE) ?? size }
+        .Stairs | .Dock => { p.deck = named_pieces(s,mut w,casts,POST_PREFAB,"") }
+        // Its sticks, and its rocks.
+        .Brace => { p.log = named_pieces(s,mut w,casts,BRACE_PREFAB,"s"); p.deck = named_pieces(s,mut w,casts,BRACE_PREFAB,"r") }
+        // The earth in it.
+        .Garden => {
+            p.deck = named_pieces(s,mut w,casts,"Ex_GardenBuilt","Dirt")
+            let (low,high) = bounds_of(w.out.models,w.out.corners,p.deck)
+            p.deck_size = high.sub(low)
+        }
+        .Fence { .. } | .Floor | .Roof | .Bridge | .Hole => {}
     }
 }
 
-fn sized_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> (Vec<PlanPiece>,be.core.Vec3) {
-    let all = named_pieces(s,mut w,casts,name)
-    let (low,high) = bounds_of(w.out.models,w.out.corners,all)
-    (all,high.sub(low))
+// A prefab's box as the original measures its logs: round the corners of each mesh's own box, which is more than round the
+// mesh itself where that is turned.
+fn measured(s:Stock,w:Work,casts:Vec<Option<Cast>>,name:str) -> Option<be.core.Vec3> {
+    for k in 1..s.crates.len() {
+        let .Some(c) = casts[k] else { continue }
+        let .Some(id) = named(c.scene,name) else { continue }
+        let .Some(t) = tree_of(c,id) else { continue }
+        let low = be.core.Vec3.splat(1.0e9)
+        let high = be.core.Vec3.splat(-1.0e9)
+        for i in t.all {
+            let .Some(link) = c.meshes.get_view(c.scene.transforms[i].owner.path) else { continue }
+            let .Some(from) = follow(s,k,link) else { continue }
+            let .Some(g) = w.shapes.get_view("$from/${link.path}") else { continue }
+            let (a,b) = (be.core.Vec3.splat(1.0e9),be.core.Vec3.splat(-1.0e9))
+            for p in g.positions { a = a.min(xyz(p)); b = b.max(xyz(p)) }
+            let m = t.back.mul(c.matrices[i])
+            for n in 0..8 {
+                let q = m.transform(be.core.Vec3.new(if n%2 == 0 { a.x } else { b.x },if n/2%2 == 0 { a.y } else { b.y },if n/4 == 0 { a.z } else { b.z }))
+                low = low.min(q)
+                high = high.max(q)
+            }
+        }
+        let size = high.sub(low)
+        if size.x > 0.0 && size.y > 0.0 && size.z > 0.0 && size.x < 1.0e6 { return .Some(size) }
+    }
+    .None
 }
 
-fn named_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str) -> Vec<PlanPiece> {
+// What shows of a prefab; or only its parts called `part`, if that isn't empty.
+fn named_pieces(s:Stock,mut w:Work,casts:Vec<Option<Cast>>,name:str,part:str) -> Vec<PlanPiece> {
     for k in 1..s.crates.len() {
         let .Some(c) = casts[k] else { continue }
         for e in c.scene.entities {
             if e.name != name { continue }
             let .Some(t) = tree_of(c,e.id) else { continue }
-            return place_pieces(s,mut w,k,c,t,[i for i in t.all if shown(c,i)])
+            let mine = Map.new<str,bool>()
+            if part != "" { for x in c.scene.entities { if x.name == part { mine.insert(x.id.clone(),true) } } }
+            return place_pieces(s,mut w,k,c,t,[i for i in t.all if shown(c,i) && (part == "" || mine.contains(c.scene.transforms[i].owner.path))])
         }
     }
     []

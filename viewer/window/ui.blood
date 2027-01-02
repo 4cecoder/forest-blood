@@ -327,7 +327,7 @@ fn ask(mut ui:Ui,spots:Vec<Spot>,was:Vec<Spot>,logo:f32,mut sel:u64,done:std.syn
 }
 
 @derive(std.Json)
-struct ScreenTrace { screen:Vec<str>, selected:str }
+struct ScreenTrace { screen:Vec<str>, selected:str, plans:Vec<Vec<u64>> = [], chapters:Vec<Vec<u64>> = [] }
 
 fn trace_screen(spots:Vec<Spot>,sel:u64,more:str) needs { std.sys.Stdio } {
     let seen:Vec<str> = []
