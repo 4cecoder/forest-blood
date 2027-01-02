@@ -5,6 +5,7 @@ namespace viewer
 const THING_VERTEX:str = """
 layout(location=0) in vec3 at; layout(location=1) in vec3 normal; layout(location=2) in vec4 tangent; layout(location=3) in vec2 place;
 layout(location=4) in vec4 r0; layout(location=5) in vec4 r1; layout(location=6) in vec4 r2; layout(location=7) in vec4 color_in;
+layout(location=8) in float fade; flat out float lodFade;
 uniform int card; uniform vec4 tile;
 out vec3 world; out vec3 n; out vec4 t; out vec2 uv; out vec4 dyed;
 void main() {
@@ -21,6 +22,7 @@ void main() {
         mat3 c = mat3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
         n = c*normal*sign(determinant(m)); t = vec4(m*tangent.xyz,tangent.w);
     }
+    lodFade = fade;
     dyed = color_in;
     uv = place*tile.xy+tile.zw;
     gl_Position = project(world);
@@ -31,7 +33,13 @@ const THING_PIXEL:str = """
 in vec3 world; in vec3 n; in vec4 t; in vec2 uv;
 uniform sampler2D albedo; uniform sampler2D bump; uniform vec4 color; uniform vec4 kind; // holes from, leafy, has bump, has picture
 out vec4 result;
+flat in float lodFade;
 void main() {
+    if (lodFade != 0.0) {
+        float mask = fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715))));
+        if ((lodFade > 0.0) == (mask < abs(lodFade))) discard;
+    }
+
     vec4 c = kind.w > 0.5 ? texture(albedo,uv) : vec4(1.0);
     if (kind.x >= 0.0 && c.a < kind.x) discard;
     vec3 up = normalize(n);

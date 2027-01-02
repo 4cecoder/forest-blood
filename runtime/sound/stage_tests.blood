@@ -290,3 +290,14 @@ test "a hushed game goes on where it was" {
         assert listen_to(mut m,15).2 > 0.05
     }
 }
+
+test "impact gain and pitch affect only the requested voice" {
+    let m = stage_mixer([flat_sample(2000)])
+    let p = add_wave(mut m.lib,0,0.0,0,0)
+    add_event(mut m.lib,"event:/hit",line_of([box_at(p,0,2000,false)]),forest.unity.SoundBus {},[])
+    obey_sound(mut m,.Impact { path:"event:/hit",at:be.core.Vec3.ZERO,gain_db:-2.0,semitones:-1.0 })
+    start_path(mut m,"event:/hit")
+    assert m.all.len() == 2 && m.all[0].act.once
+    assert near(m.all[0].into.dB-m.all[1].into.dB,-2.0)
+    assert near(m.all[0].into.pitch-m.all[1].into.pitch,-1.0)
+}

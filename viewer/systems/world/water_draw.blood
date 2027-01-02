@@ -3,7 +3,7 @@ namespace viewer
 // Draws the sea, the lakes and what it is like under them.
 
 /// `seen` and `deep` are copies of the picture and its depths from before there was water in it.
-struct WaterCard { sea:Shade, pool:Shade, murk:Shade, waves:i32, pool_at:i32, numbers:i32, lists:i32, local:i32, thick:i32, seen:u32, deep:u32 }
+struct WaterCard { wake:Wake = Wake {}, sea:Shade, pool:Shade, murk:Shade, waves:i32, pool_at:i32, numbers:i32, lists:i32, local:i32, thick:i32, seen:u32, deep:u32 }
 
 const CUBE:u32 = 0x8513
 const RINGS:i32 = 180
@@ -80,6 +80,7 @@ fn show_water(mut c:Card,s:Sight,frame:[f32;80]) -> bool needs { Gl } {
     keep_behind(c)
     Gl.off(0x0b44)
     Gl.use_program(c.water.pool.id)
+    Gl.set_four(Gl.uniform(c.water.pool.id,c"wake"),6,c.water.wake.rings)
     Gl.set_four(c.water.pool.frame,20,frame)
     Gl.bind_array(c.shape)
     for p in c.out.waters.pools {
@@ -100,13 +101,19 @@ fn show_water(mut c:Card,s:Sight,frame:[f32;80]) -> bool needs { Gl } {
     }
     Gl.bind_array(c.empty)
     Gl.use_program(c.water.sea.id)
+    let hull:[f32;12] = [0.0;12]
+    if c.out.waters.hull is .Some(a) {
+        hull = [a.c0.x,a.c1.x,a.c2.x,a.c3.x,a.c0.y,a.c1.y,a.c2.y,a.c3.y,a.c0.z,a.c1.z,a.c2.z,a.c3.z]
+    }
+    Gl.set_four(Gl.uniform(c.water.sea.id,c"hull"),3,hull)
+    Gl.set_four(Gl.uniform(c.water.sea.id,c"wake"),6,c.water.wake.rings)
     Gl.set_four(c.water.sea.frame,20,frame)
     show_picture(0,c.water.seen)
     show_picture(1,c.water.deep)
     Gl.draw_many(5,0,2*(ROUND+1),RINGS)
     c.calls += 1
     let top = forest.host.water_over(c.out,s.eye) ?? (if s.eye.y < forest.host.SEA_LEVEL && (forest.host.ground_height(c.out.land,s.eye.x,s.eye.z) ?? -1.0e9) < s.eye.y { forest.host.SEA_LEVEL } else { -1.0e9 })
-    if s.eye.y >= top { return false }
+    if forest.host.dry_hull(c.out.waters,s.eye) || s.eye.y >= top { return false }
     keep_behind(c)
     Gl.use_program(c.water.murk.id)
     Gl.set_four(c.water.murk.frame,20,frame)
@@ -115,4 +122,41 @@ fn show_water(mut c:Card,s:Sight,frame:[f32;80]) -> bool needs { Gl } {
     Gl.draw(TRIANGLES,0,3)
     Gl.on(0x0b71)
     true
+}
+
+// A short trail of rings anchored in the water, independent of camera motion.
+struct Wake {
+    rings:[f32;24] = [0.0;24], last:Option<be.core.Vec3> = .None,
+    next:u64 = 0, clock:f32 = 0.0, sent:f32 = 0.0
+}
+
+fn step_wake(mut w:Wake,contact:Option<be.core.Vec3>,now:f32) {
+    let dt = now-w.clock
+    if dt < 0.0 || dt > 2.0 { w = Wake {} }
+    w.clock = now
+    for i in 0..6 {
+        let k = i*4+3
+        w.rings[k] = be.core.max(0.0,w.rings[k]-be.core.max(dt,0.0))
+    }
+    let .Some(p) = contact else { w.last = .None; return }
+    if w.last is .Some(last) && (now-w.sent < 0.18 || p.sub(last).length() < 0.45) { return }
+    let k = w.next*4
+    w.rings[k] = p.x
+    w.rings[k+1] = p.y
+    w.rings[k+2] = p.z
+    w.rings[k+3] = 1.2
+    w.next = (w.next+1)%6
+    w.sent = now
+    w.last = .Some(p)
+}
+
+test "water rings stay behind, stop spawning at rest and expire on land" {
+    let w = Wake {}
+    step_wake(mut w,.Some(be.core.Vec3.ZERO),0.0)
+    step_wake(mut w,.Some(be.core.Vec3.ZERO),0.4)
+    assert w.next == 1
+    step_wake(mut w,.Some(be.core.Vec3.new(1.0,0.0,0.0)),0.6)
+    assert w.next == 2 && w.rings[0] == 0.0 && w.rings[4] == 1.0
+    step_wake(mut w,.None,2.0)
+    assert w.rings[3] == 0.0 && w.rings[7] == 0.0
 }

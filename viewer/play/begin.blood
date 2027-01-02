@@ -80,8 +80,8 @@ fn wished(part:str) -> Vec<f32> {
 // Tests of a new game begin where they need to: FOREST_STAND="120:-45:90" is a place on the map and the way to look.
 fn stand_as_wished(world:forest.host.Outdoors,mut s:forest.host.Session) needs { std.sys.Env } {
     let to = wished(std.os.env("FOREST_STAND") ?? "")
-    if to.len() != 3 { return }
-    s.eye.pos = be.core.Vec3.new(to[0],(forest.host.ground_height(world.land,to[0],to[1]) ?? 0.0)+EYE_HEIGHT,to[1])
+    if to.len() != 3 && to.len() != 4 { return }
+    s.eye.pos = be.core.Vec3.new(to[0],if to.len() == 4 { to[3] } else { (forest.host.ground_height(world.land,to[0],to[1]) ?? 0.0)+EYE_HEIGHT },to[1])
     s.eye.yaw = to[2]/DEGREES
     s.eye.pitch = 0.0
 }

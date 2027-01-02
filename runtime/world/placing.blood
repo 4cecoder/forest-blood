@@ -42,7 +42,20 @@ fn place_plants(s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:Map<str,
         let .Some(root) = p.ids.lookup(refs[0].path) else { continue }
         let back = be.core.Float4x4.scaling(xyz(p.scene.transforms[root].scale)).mul(p.matrices[root].inverse())
         let thing = w.out.things.len()-1
-        add_firm(mut w,p,root,unscaled(c.matrices[i]).mul(back),.Some(thing))
+        let before = w.out.solids.firm.len()+w.out.solids.walls.len()
+        let world = unscaled(c.matrices[i])
+        add_firm(mut w,p,root,world.mul(back),.Some(thing))
+        // Some large rock prefabs have no active collision hierarchy.
+        // Keep their near mesh solid independently of the visual LOD.
+        if before == w.out.solids.firm.len()+w.out.solids.walls.len() && names.lookup("$k/${one.script.path}") == .Some("LOD_Rocks") && w.out.things[thing].reach >= 6.0 {
+            for (owner,local) in prefab_pieces(p,root) {
+                let .Some(link) = p.meshes.lookup(owner) else { continue }
+                let .Some(file) = follow(s,f,link) else { continue }
+                if barrier(mut w,"$file/${link.path}") is .Some(shape) {
+                    w.out.solids.walls.push(Wall { at:world.mul(local),shape,thing:.Some(thing) })
+                }
+            }
+        }
         note_stem(mut w,f,root,thing)
     }
 }

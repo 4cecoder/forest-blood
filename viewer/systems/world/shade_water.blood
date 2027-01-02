@@ -4,6 +4,19 @@ namespace viewer
 
 /// What is behind the water: `seen` and `deep` are copies of the picture and its depths.
 const BEHIND:str = """
+uniform vec4 wake[6];
+vec2 playerSlope(vec3 p) {
+    vec2 slope = vec2(0);
+    if (distance(p.xz,f[0].xz)>24.0) return slope;
+    for (int i=0;i<6;i++) {
+        if (wake[i].w<=0.0 || abs(p.y-wake[i].y)>0.9) continue;
+        vec2 offset = p.xz-wake[i].xz;
+        float r = length(offset);
+        float ring = r-0.55-3.5*(1.2-wake[i].w);
+        slope += offset/max(r,0.1)*cos(11.0*ring)*exp(-4.0*ring*ring)*wake[i].w*0.23;
+    }
+    return slope;
+}
 uniform sampler2D seen; uniform sampler2D deep;
 float away(vec2 uv) { return f[3].w/max(textureLod(deep,uv,0.0).r,1e-7); }
 """
@@ -33,8 +46,13 @@ void main() {
 /// over; refraction 1.8; fresnel from .02 by the power 5; roughness .2 of .02; edges fading by 16.4 a metre.
 const SEA_PIXEL:str = """
 uniform vec4 waves[32];
+uniform vec4 hull[3];
 in vec3 world; in vec2 rest; in float crest; out vec4 result;
 void main() {
+    vec4 point = vec4(world,1.0);
+    vec3 localHull = vec3(dot(hull[0],point),dot(hull[1],point),dot(hull[2],point));
+    if (localHull.y > -33.0 && localHull.y < -24.0 && localHull.x > -20.0 && localHull.x < 21.0 &&
+        abs(localHull.z) < min(5.9,7.0-0.32*max(localHull.x,0.0))) discard;
     float l = distance(world,f[0].xyz); vec3 v = (f[0].xyz-world)/max(l,1e-4);
     float dot_size = l*fwidth(gl_FragCoord.x)*1.2/float(textureSize(seen,0).y)/max(abs(v.y),0.08);
     vec2 g = vec2(0.0); float lost = 0.0;
@@ -43,6 +61,7 @@ void main() {
         lost += (1.0-w*w)*steep*steep*0.5;
         if (w > 0.0) g -= w*waves[i].xy*waves[i].z*sin(dot(waves[i].xy,rest)-waves[i].w*f[0].w);
     }
+    g += playerSlope(world);
     vec3 n = normalize(vec3(-g.x,1.0,-g.y));
     bool under = f[0].y < world.y && dot(n,v) < 0.0;
     if (under) n = -n;
@@ -101,6 +120,8 @@ void main() {
     float far = clamp(l/n[11],0.0,1.0);
     vec3 flat_n = ripples(ripple0,0,n[13],vec3(0.0,0.0,1.0));
     if (n[16] > 1.0 && far < 0.7) flat_n = ripples(ripple1,4,n[14]*(1.0-clamp(far*2.85714-1.0,0.0,1.0)),flat_n);
+    flat_n.xy -= playerSlope(world);
+    flat_n = normalize(flat_n);
     vec3 up = vec3(flat_n.x,flat_n.z,flat_n.y);
     vec2 size = vec2(textureSize(seen,0)); vec2 uv = gl_FragCoord.xy/size;
     float here = dot(world-f[0].xyz,f[3].xyz);

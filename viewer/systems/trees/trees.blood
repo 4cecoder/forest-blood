@@ -103,7 +103,11 @@ fn fell_tree(mut ui:Ui,mut g:Game,i:u64) {
     g.trees.felled.push(stem)
     leave_stump(ui,mut g,stem)
     g.trees.falling.push(Falling { stem,thing,to:forest.rules.fall_way(gaze_of(g.session.eye).ahead),by:forest.rules.start_topple() })
-    play_cue(mut ui,.TreeFalls)
+    if forest.host.tree_kind(ui.cards[0].out,stem) is .Some(k) {
+        let w = ui.cards[0].out.trees.trees[k].fell
+        let at = ui.cards[0].out.things[thing].at.transform(be.core.Vec3.new(0.0,w.cut,0.0))
+        timber_sound(mut ui,.TreeFalls,w.long,at)
+    }
     tell_story(mut ui,mut g,.TreeFelled)
 }
 

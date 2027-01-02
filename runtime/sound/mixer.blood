@@ -4,6 +4,7 @@ namespace forest.host
 
 /// What can be asked of the mixer. A `tag` other than 0 names a sound that goes on, to move or stop it later.
 pub enum SoundOrder {
+    Impact { path:str, at:be.core.Vec3, gain_db:f32, semitones:f32 }
     Play { tag:u64, path:str, place:Option<be.core.Vec3>, values:Vec<(str,f32)>, over:bool }
     Move { tag:u64, place:be.core.Vec3 }
     Set { tag:u64, name:str, value:f32 }
@@ -36,21 +37,9 @@ pub fn sound_reach(m:SoundMixer,path:str) -> f32 { if forest.unity.event_named(m
 
 pub fn obey_sound(mut m:SoundMixer,order:SoundOrder) {
     match order {
-        .Play { tag,path,place,values,over } => {
-            let .Some(event) = forest.unity.event_named(m.lib.book,path) else {
-                m.unknown = path.clone()
-                return
-            }
-            if tag != 0 { for i in 0..m.all.len() { if m.all[i].tag == tag { end_playing(mut m,i,true) } } }
-            if m.all.len() >= PLAYING_MOST { let _ = try m.all.remove(0) }
-            let act = new_act(m.lib,mut m.desk,event,place,values)
-            act.once = tag == 0
-            // The mixer's own buses don't change, so what lies beyond the event is added up once.
-            let into = Flow {}
-            let input = m.lib.book.events[event].input
-            let none = forest.rules.Bearing { distance:0.0,side:0.0,degrees:0.0,height:0.0 }
-            through_buses(m.lib,act.state,mut into,input,0,none)
-            m.all.push(Playing { tag,act,into,music:path.starts_with("event:/music/"),over })
+        .Play { tag,path,place,values,over } => { begin_sound(mut m,tag,path,place,values,over,Flow {}) }
+        .Impact { path,at,gain_db,semitones } => {
+            begin_sound(mut m,0,path,.Some(at),[],false,Flow { dB:gain_db,pitch:semitones })
         }
         .Move { tag,place } => { for i in 0..m.all.len() { if m.all[i].tag == tag { m.all[i].act.place = .Some(place) } } }
         .Set { tag,name,value } => { for i in 0..m.all.len() { if m.all[i].tag == tag { set_value(m.lib,mut m.all[i].act.state,name,value) } } }
@@ -109,4 +98,21 @@ fn soft_top(x:f32) -> f32 {
 
 test "the top is soft and never passed" {
     assert soft_top(0.5) == 0.5 && soft_top(-0.8) == -0.8 && soft_top(1.0) < 1.0 && soft_top(50.0) < 1.0 && soft_top(-50.0) > -1.0 && soft_top(2.0) > soft_top(1.5)
+}
+
+fn begin_sound(mut m:SoundMixer,tag:u64,path:str,place:Option<be.core.Vec3>,values:Vec<(str,f32)>,over:bool,initial:Flow) {
+    let into = initial
+    let .Some(event) = forest.unity.event_named(m.lib.book,path) else {
+        m.unknown = path.clone()
+        return
+    }
+    if tag != 0 { for i in 0..m.all.len() { if m.all[i].tag == tag { end_playing(mut m,i,true) } } }
+    if m.all.len() >= PLAYING_MOST { let _ = try m.all.remove(0) }
+    let act = new_act(m.lib,mut m.desk,event,place,values)
+    act.once = tag == 0
+    // The mixer's own buses don't change, so what lies beyond the event is added up once.
+    let input = m.lib.book.events[event].input
+    let none = forest.rules.Bearing { distance:0.0,side:0.0,degrees:0.0,height:0.0 }
+    through_buses(m.lib,act.state,mut into,input,0,none)
+    m.all.push(Playing { tag,act,into,music:path.starts_with("event:/music/"),over })
 }
