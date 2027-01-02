@@ -10,7 +10,7 @@ pub struct Spot {
 }
 
 /// In the archives' own order, which a saved game counts by.
-pub struct Props { pub spots:Vec<Spot> = [] }
+pub struct Props { pub buckets:Vec<forest.rules.Ball> = [], pub spots:Vec<Spot> = [] }
 
 fn shift_spots(mut p:Props,by:be.core.Float4x4) {
     for i in 0..p.spots.len() {
@@ -34,6 +34,16 @@ fn read_props(data:str,s:Stock,mut w:Work,c:Cast,casts:Vec<Option<Cast>>,names:M
 fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentIndex,names:Map<str,str>,root:Option<u64>,story:bool) fails { std.Malformed } {
     let b:[u8] = s.crates[from].bytes
     let balls = trigger_balls(s,from)?
+    // Mud is shared with ordinary mud patches. Only paint-bucket parents
+    // identify red paint. Keep reusable triggers outside the saved item order.
+    let buckets = Set.new<str>()
+    if !story && from == 0 {
+        for e in c.scene.entities {
+            if e.name == "Paint_Bucket" || e.name.starts_with("Paint_Bucket (") {
+                if c.owners.lookup(e.id) is .Some(j) { buckets.insert(c.scene.transforms[j].id.clone()) }
+            }
+        }
+    }
     let markers = Map.new<str,be.core.Vec3>()
     if root.is_some() {
         for entity in c.scene.entities {
@@ -50,6 +60,16 @@ fn read_spots(s:Stock,mut w:Work,from:u64,c:Cast,index:forest.unity.ComponentInd
         // The setup component identifies the active wreck body. A disabled detail mesh shares its location.
         if !story && root.is_some() && name == "deadStewardessSetup" {
             if w.placed.contains("$from/${one.owner.path}") { w.out.figures.report.attendant = true }
+            continue
+        }
+        if name == "Mud" && !story && from == 0 {
+            let .Some(i) = c.owners.lookup(one.owner.path) else { continue }
+            let parent = c.scene.transforms[i].parent
+            if !c.live[i] || parent.file != 0 || !buckets.contains(parent.path) { continue }
+            let .Some(ball) = balls.lookup(one.owner.path) else { continue }
+            let m = c.matrices[i]
+            let size = be.core.max(m.c0.length(),be.core.max(m.c1.length(),m.c2.length()))
+            w.out.props.buckets.push(forest.rules.Ball { at:m.transform(ball.0),reach:ball.1*size })
             continue
         }
         if if story { name != "StoryPickUp" && name != "DrawingPickUp" } else { name != "PickUp" && name != "EdiblePickUp" } { continue }

@@ -239,3 +239,23 @@ test "a player at death's door gets one point over it back" {
     time_passes(mut v,Around {},13)
     assert v.health == 11.0
 }
+
+test "paint replaces mud, survives saving, and can be reapplied after washing" {
+    let v = first_day(.Normal,1)
+    v.harm.muddy = true
+    assert apply_red_paint(mut v) && red_painted(v) && !v.harm.muddy
+    assert !apply_red_paint(mut v)
+    let .Some(back) = read_vitals(vitals_text(v)) else { assert false; return }
+    assert red_painted(back)
+    wash(mut back)
+    assert !red_painted(back) && apply_red_paint(mut back)
+}
+
+pub fn red_painted(v:Vitals) -> bool { v.harm.red }
+
+pub fn apply_red_paint(mut v:Vitals) -> bool {
+    if v.harm.red { return false }
+    v.harm.muddy = false
+    v.harm.red = true
+    true
+}

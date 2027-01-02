@@ -26,6 +26,7 @@ void main() {
 struct FigureVert { at:be.core.Vec3, bone:u32 }
 
 struct FigureCard {
+    red_paint:bool = false,
     seats:Vec<Vec<f32>>, breath:forest.unity.Clip, lamps:i32, count:i32,
     cabin_center:be.core.Vec3 = be.core.Vec3.ZERO,
     updates:Vec<u32> = [],
