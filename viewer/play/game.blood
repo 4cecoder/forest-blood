@@ -6,6 +6,7 @@ namespace viewer
 struct Game {
     /// When the next step is due, for pictures between two steps.
     due:u64 = 0,
+    inspector:ItemPanel = ItemPanel {},
     session:forest.host.Session, run:Run, data:str,
     vitals:forest.rules.Vitals = forest.rules.Vitals {},
     bag:forest.rules.Satchel = forest.rules.Satchel {},
@@ -61,7 +62,7 @@ fn paint_game(mut ui:Ui,mut g:Game,mut pace:Pace,mut world:be.raster.Target) nee
         else if flicker { flicker_world(mut ui.cards[0],std.sys.Clock.now().to_f32()/SECOND.to_f32(),mut world) }
         stretch(world,mut ui.t,ui.set)
         draw_systems(mut ui,mut g)
-        figure_notice(mut ui,g)
+        if g.inspector.open { draw_items_panel(mut ui,g) } else { figure_notice(mut ui,g) }
         keep_under_hud(ui.t,mut ui.hud.behind)
         if ui.set.hud && !care_dozes(g) { draw_hud(mut ui.t,mut ui.hud,g.vitals,std.sys.Clock.now()) }
         show_frame(ui.s,ui.t,"Forest Blood")
@@ -149,6 +150,7 @@ fn play_game(mut ui:Ui,mut g:Game) -> After needs { Display,Gl,std.sys.Clock,std
         for i in 0..64 {
             if !(idle && i == 0) && Display.pending(ui.s.display) == 0 { break }
             let event = next_event(ui.s)
+            if !event.release && inspect_key(mut ui,mut g,event.sym) { pace.dirty = true; continue }
             let key = press(mut ui.keys,event)
             if event.sym == 0xffc5 && !event.release { g.figures.expanded = !g.figures.expanded; pace.dirty = true; continue }
             feel(mut g.hands,ui.set,event,(ui.w/2).to_i32(),(ui.h/2).to_i32())
